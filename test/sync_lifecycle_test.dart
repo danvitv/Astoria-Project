@@ -739,6 +739,7 @@ class InMemoryManifestProvider implements SyncManifestProvider {
   SyncManifest _cached = const SyncManifest(deviceId: '', createdAt: 0);
   final Map<String, String> _storage = {};
   Future<void> Function(bool applyAcceptedHashes)? beforeBuild;
+  void Function(Duration elapsed)? onBuildMeasured;
   Future<void> Function(SyncManifest manifest)? beforeWrite;
 
   InMemoryManifestProvider({
@@ -757,6 +758,10 @@ class InMemoryManifestProvider implements SyncManifestProvider {
     SyncTrackerValueStore? trackerValueStore,
     SyncStudioConfigStore? studioConfigStore,
     SyncStudioPresetStore? studioPresetStore,
+    SyncChatSummaryStore? chatSummaryStore,
+    SyncCharacterFolderStore? characterFolderStore,
+    SyncMemoryGraphStore? memoryGraphStore,
+    SyncCharacterKnowledgeStore? characterKnowledgeStore,
     SyncSessionLorebookOverlayStore? sessionLorebookOverlayStore,
     SyncReconciliationStateStore? reconciliationStateStore,
     SyncRewriteJobHistoryStore? rewriteJobHistoryStore,
@@ -780,6 +785,10 @@ class InMemoryManifestProvider implements SyncManifestProvider {
          trackerValueStore: trackerValueStore ?? FakeTrackerValueStore(),
          studioConfigStore: studioConfigStore ?? FakeStudioConfigStore(),
          studioPresetStore: studioPresetStore,
+         chatSummaryStore: chatSummaryStore,
+         characterFolderStore: characterFolderStore,
+         memoryGraphStore: memoryGraphStore,
+         characterKnowledgeStore: characterKnowledgeStore,
          sessionLorebookOverlayStore: sessionLorebookOverlayStore,
          reconciliationStateStore: reconciliationStateStore,
          rewriteJobHistoryStore: rewriteJobHistoryStore,
@@ -802,10 +811,20 @@ class InMemoryManifestProvider implements SyncManifestProvider {
     } else {
       await prefs.remove('gz_sync_manifest_v2');
     }
-    return _builder.buildLocalManifest(
+    final onMeasured = onBuildMeasured;
+    if (onMeasured == null) {
+      return _builder.buildLocalManifest(
+        cloudManifest: cloudManifest,
+        applyAcceptedHashes: applyAcceptedHashes,
+      );
+    }
+    final watch = Stopwatch()..start();
+    final manifest = await _builder.buildLocalManifest(
       cloudManifest: cloudManifest,
       applyAcceptedHashes: applyAcceptedHashes,
     );
+    onMeasured(watch.elapsed);
+    return manifest;
   }
 
   @override
