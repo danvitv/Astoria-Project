@@ -244,7 +244,7 @@ class SyncEngine {
       'memory_event_registry',
     ], (folder) => _adapter.ensureFolder('$cloudBase/$folder'));
 
-    onProgress(const SyncProgress(message: 'Building sync manifest...'));
+    onProgress(const SyncProgress(message: 'Downloading cloud manifest...'));
     final previousManifest = await _read(_manifestBuilder.readLocalManifest);
     SyncManifest? cloudManifest;
     try {
@@ -258,6 +258,7 @@ class SyncEngine {
       debugPrint('[sync] cloud manifest download failed: $e\n$st');
       rethrow;
     }
+    onProgress(const SyncProgress(message: 'Preparing local data for push...'));
     final missingAvatarKeys = cloudManifest == null
         ? <String>{}
         : await _repairPreviouslySyncedAvatars(cloudManifest, previousManifest);
@@ -267,6 +268,7 @@ class SyncEngine {
     // local prefix must not replace a longer cloud history.
     await _mergeCloudRewriteJobHistory(cloudManifest);
     await _mergeCloudMemoryEventRegistry(cloudManifest, previousManifest);
+    onProgress(const SyncProgress(message: 'Building sync manifest...'));
     var localManifest = await _read(
       () => _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
     );

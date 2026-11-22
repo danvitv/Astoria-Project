@@ -56,6 +56,7 @@ class SyncService {
   final SyncCharacterKnowledgeStore? _characterKnowledgeStore;
   final SyncSessionLorebookOverlayStore? _sessionLorebookOverlayStore;
   final SyncReconciliationStateStore? _reconciliationStateStore;
+  final Future<Map<String, String>?> Function()? readReconciliationIndex;
   final SyncRewriteJobHistoryStore? _rewriteJobHistoryStore;
   final SessionDeletionStore _sessionDeletionStore;
   final CharacterDeletionStore _characterDeletionStore;
@@ -256,6 +257,7 @@ class SyncService {
     this._characterKnowledgeStore,
     this._sessionLorebookOverlayStore,
     this._reconciliationStateStore,
+    this.readReconciliationIndex,
     this._rewriteJobHistoryStore,
     required SessionDeletionStore sessionDeletionStore,
     required CharacterDeletionStore characterDeletionStore,
@@ -319,6 +321,7 @@ class SyncService {
     characterKnowledgeStore: _characterKnowledgeStore,
     sessionLorebookOverlayStore: _sessionLorebookOverlayStore,
     reconciliationStateStore: _reconciliationStateStore,
+    readReconciliationIndex: readReconciliationIndex,
     rewriteJobHistoryStore: _rewriteJobHistoryStore,
     imageStore: _imageStorage,
   );

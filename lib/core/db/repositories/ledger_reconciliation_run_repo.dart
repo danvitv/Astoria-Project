@@ -1004,8 +1004,15 @@ class LedgerReconciliationRunRepo {
       final beforeKnowledge = _decodeCanonicalRowList(
         effect.beforeKnowledgeJson,
       );
-      final afterLedger = _decodeCanonicalRowList(effect.afterLedgerJson);
-      final afterKnowledge = _decodeCanonicalRowList(effect.afterKnowledgeJson);
+      // Equal canonical text represents the same validated state. Reuse its
+      // decoded rows, but still verify all stored hashes and the exact diff.
+      final afterLedger = effect.afterLedgerJson == effect.beforeLedgerJson
+          ? beforeLedger
+          : _decodeCanonicalRowList(effect.afterLedgerJson);
+      final afterKnowledge =
+          effect.afterKnowledgeJson == effect.beforeKnowledgeJson
+          ? beforeKnowledge
+          : _decodeCanonicalRowList(effect.afterKnowledgeJson);
       final before = ReconciliationStateSnapshot._canonical(
         ledgerJson: effect.beforeLedgerJson,
         knowledgeJson: effect.beforeKnowledgeJson,
@@ -1814,6 +1821,9 @@ Map<String, dynamic> _diffRows(
   List<dynamic> after, {
   required String identityKey,
 }) {
+  if (identical(before, after)) {
+    return {'added': <Object>[], 'removed': <Object>[], 'changed': <Object>[]};
+  }
   Map<String, Map<String, dynamic>> index(List<dynamic> rows) => {
     for (final row in rows.whereType<Map<Object?, Object?>>())
       if (row[identityKey] is String)

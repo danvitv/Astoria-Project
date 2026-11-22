@@ -13,6 +13,14 @@ import '../sync_repo_interfaces.dart';
 import '../../../core/application/sync_reconciliation_source.dart';
 import '../../../core/utils/time_helpers.dart';
 
+enum SyncManifestBuildPhase {
+  metadata,
+  trackers,
+  aggregates,
+  reconciliation,
+  finalization,
+}
+
 class SyncManifestBuilder implements SyncManifestProvider {
   final SyncCharacterStore _characterRepo;
   final SyncChatStore _chatRepo;
@@ -36,9 +44,11 @@ class SyncManifestBuilder implements SyncManifestProvider {
   final SyncCharacterKnowledgeStore? _characterKnowledgeStore;
   final SyncSessionLorebookOverlayStore? _sessionLorebookOverlayStore;
   final SyncReconciliationStateStore? _reconciliationStateStore;
+  final Future<Map<String, String>?> Function()? readReconciliationIndex;
   final SyncRewriteJobHistoryStore? _rewriteJobHistoryStore;
   final SyncImageStore? _imageStore;
   final void Function()? _checkOriginal;
+  final void Function(SyncManifestBuildPhase, Duration)? onPhaseMeasured;
   int _acknowledgedWrites = 0;
   void _check() {
     try {
@@ -91,8 +101,10 @@ class SyncManifestBuilder implements SyncManifestProvider {
     this._characterKnowledgeStore,
     this._sessionLorebookOverlayStore,
     this._reconciliationStateStore,
+    this.readReconciliationIndex,
     this._rewriteJobHistoryStore,
     this._imageStore,
+    this.onPhaseMeasured,
     void Function()? checkCurrent,
   }) : _checkOriginal = checkCurrent;
 
@@ -115,6 +127,15 @@ class SyncManifestBuilder implements SyncManifestProvider {
     SyncManifest? cloudManifest,
     bool applyAcceptedHashes = true,
   }) async {
+    final onMeasured = onPhaseMeasured;
+    final phaseWatch = onMeasured == null ? null : (Stopwatch()..start());
+    void finishPhase(SyncManifestBuildPhase phase) {
+      if (phaseWatch == null) return;
+      final elapsed = phaseWatch.elapsed;
+      phaseWatch.reset();
+      onMeasured!(phase, elapsed);
+    }
+
     final deviceId = await getDeviceId();
     final now = DateTime.now().millisecondsSinceEpoch;
     final entries = <String, SyncManifestEntry>{};
@@ -302,6 +323,7 @@ class SyncManifestBuilder implements SyncManifestProvider {
       );
     }
 
+    finishPhase(SyncManifestBuildPhase.metadata);
     final chatSessionIds = sessions.map((session) => session.sessionId).toSet();
     final trackerSnapshotSessionIds = {
       ...chatSessionIds,
@@ -361,6 +383,7 @@ class SyncManifestBuilder implements SyncManifestProvider {
       );
     }
 
+    finishPhase(SyncManifestBuildPhase.trackers);
     final studioConfigs = await _read(_studioConfigStore.getAll);
     for (final config in studioConfigs) {
       final id = config.sessionId;
@@ -572,12 +595,21 @@ class SyncManifestBuilder implements SyncManifestProvider {
       }
     }
 
+    finishPhase(SyncManifestBuildPhase.aggregates);
     if (_reconciliationStateStore != null) {
       final store = _reconciliationStateStore;
-      final sessionIds = await _read(store.getAllSessionIds);
+      // The optional index supplies raw fingerprints, not accepted cloud
+      // entries. All manifest policy below remains shared with the full scan.
+      final readIndex = readReconciliationIndex;
+      final indexed = readIndex == null ? null : await _read(readIndex);
+      final Iterable<String> sessionIds = indexed != null
+          ? indexed.keys
+          : await _read(store.getAllSessionIds);
       for (final sessionId in sessionIds) {
         final String? hash;
-        if (store is SyncPagedReconciliationStateStore) {
+        if (indexed != null) {
+          hash = indexed[sessionId];
+        } else if (store is SyncPagedReconciliationStateStore) {
           hash = (await _read(
             () => store.fingerprintBySessionId(sessionId),
           ))?.hash;
@@ -630,6 +662,7 @@ class SyncManifestBuilder implements SyncManifestProvider {
       }
     }
 
+    finishPhase(SyncManifestBuildPhase.reconciliation);
     if (_rewriteJobHistoryStore != null) {
       final sessionIds = await _read(_rewriteJobHistoryStore.getAllSessionIds);
       for (final sessionId in sessionIds) {
@@ -696,6 +729,7 @@ class SyncManifestBuilder implements SyncManifestProvider {
       }
     }
 
+    finishPhase(SyncManifestBuildPhase.finalization);
     return SyncManifest(
       version: SyncManifest.currentVersion,
       deviceId: deviceId,

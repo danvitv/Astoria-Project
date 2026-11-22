@@ -767,6 +767,8 @@ class InMemoryManifestProvider implements SyncManifestProvider {
     SyncRewriteJobHistoryStore? rewriteJobHistoryStore,
     SyncMemoryEventRegistryStore? memoryEventRegistryStore,
     SyncImageStore? imageStore,
+    void Function(SyncManifestBuildPhase, Duration)? onPhaseMeasured,
+    Future<Map<String, String>?> Function()? readReconciliationIndex,
   }) : _builder = SyncManifestBuilder(
          characterRepo: characterRepo,
          chatRepo: chatRepo,
@@ -794,6 +796,8 @@ class InMemoryManifestProvider implements SyncManifestProvider {
          rewriteJobHistoryStore: rewriteJobHistoryStore,
          memoryEventRegistryStore: memoryEventRegistryStore,
          imageStore: imageStore,
+         onPhaseMeasured: onPhaseMeasured,
+         readReconciliationIndex: readReconciliationIndex,
        );
 
   @override
@@ -3729,8 +3733,13 @@ void main() {
         isFalse,
       );
       expect(
-        progressList.any((p) => p.message == 'Checking cloud files...'),
-        isTrue,
+        progressList.map((p) => p.message),
+        containsAllInOrder([
+          'Downloading cloud manifest...',
+          'Preparing local data for push...',
+          'Building sync manifest...',
+          'Checking cloud files...',
+        ]),
       );
     },
   );

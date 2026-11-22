@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:drift/drift.dart'
+    show BatchedStatements, QueryExecutor, QueryInterceptor;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +15,7 @@ import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/state/character_folder_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/features/cloud_sync/adapters/ext_blocks_sync_stores.dart';
+import 'package:glaze_flutter/features/cloud_sync/adapters/reconciliation_manifest_index.dart';
 import 'package:glaze_flutter/features/cloud_sync/cloud_adapter.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_engine.dart';
 import 'package:glaze_flutter/features/cloud_sync/sync_models.dart';
@@ -185,6 +188,8 @@ Future<void> _benchmarkSnapshot(String path) async {
   final themes = fixture.FakeThemePresetStore();
   final images = _SnapshotImages(marker.path);
   final cloud = _PagedCloud();
+  final phaseTimes = <String, String>{};
+  ReconciliationManifestIndex? activeIndex;
   final manifest = fixture.InMemoryManifestProvider(
     characterRepo: characters,
     chatRepo: chats,
@@ -210,6 +215,9 @@ Future<void> _benchmarkSnapshot(String path) async {
     rewriteJobHistoryStore: history,
     memoryEventRegistryStore: registry,
     imageStore: images,
+    onPhaseMeasured: (phase, elapsed) =>
+        phaseTimes[phase.name] = _seconds(elapsed),
+    readReconciliationIndex: () async => activeIndex?.readHashes(),
   );
   final engine = SyncEngine(
     cloud,
@@ -250,12 +258,73 @@ Future<void> _benchmarkSnapshot(String path) async {
   );
   final manifestPath = cloudPath('manifest', 'manifest');
   final seedWatch = Stopwatch()..start();
-  final seed = (await manifest.buildLocalManifest()).copyWith(
-    lastSync: DateTime.now().millisecondsSinceEpoch,
-  );
+  final sql = _ManifestSqlProbe();
+  final seed = (await db.runWithInterceptor(
+    () => manifest.buildLocalManifest(),
+    interceptor: sql,
+  )).copyWith(lastSync: DateTime.now().millisecondsSinceEpoch);
   stdout.writeln(
-    'SNAPSHOT seed_s=${_seconds(seedWatch.elapsed)} entries=${seed.entries.length} chats=${seed.entries.values.where((e) => e.type == 'chat').length}',
+    'SNAPSHOT seed_s=${_seconds(seedWatch.elapsed)} entries=${seed.entries.length} chats=${seed.entries.values.where((e) => e.type == 'chat').length} phases_s=$phaseTimes sql_count=${sql.counts} sql_wait_s=${sql.elapsed.map((key, value) => MapEntry(key, _seconds(value)))}',
   );
+  if (Platform.environment['ASTORIA_SYNC_BENCH_SHADOW_INDEX'] == '1') {
+    final shadow = ReconciliationManifestIndex.forDatabase(db);
+    final expected = {
+      for (final entry in seed.entries.values)
+        if (entry.type == 'reconciliation_state' && !entry.deleted)
+          entry.id: entry.hash,
+    };
+    final watch = Stopwatch()..start();
+    final cold = await shadow.readHashes();
+    final coldElapsed = watch.elapsed;
+    expect(cold, expected);
+    final warmSql = _ManifestSqlProbe();
+    watch.reset();
+    final warm = await db.runWithInterceptor(
+      shadow.readHashes,
+      interceptor: warmSql,
+    );
+    watch.stop();
+    expect(warm, expected);
+    expect(warmSql.counts.keys, unorderedEquals(['other_select']));
+    stdout.writeln(
+      'SHADOW sessions=${expected.length} cold_s=${_seconds(coldElapsed)} warm_s=${_seconds(watch.elapsed)} warm_sql=${warmSql.counts}',
+    );
+    activeIndex = shadow;
+    await manifest.writeLocalManifest(seed);
+    final builderSql = _ManifestSqlProbe();
+    watch
+      ..reset()
+      ..start();
+    final indexed = await db.runWithInterceptor(
+      () => manifest.buildLocalManifest(),
+      interceptor: builderSql,
+    );
+    watch.stop();
+    expect(
+      indexed.entries.map((key, entry) => MapEntry(key, entry.toJson())),
+      seed.entries.map((key, entry) => MapEntry(key, entry.toJson())),
+    );
+    expect(indexed.acceptedLocalHashes, seed.acceptedLocalHashes);
+    expect(
+      indexed.trackerSnapshotRestoreHashes,
+      seed.trackerSnapshotRestoreHashes,
+    );
+    expect(
+      builderSql.counts.keys.toSet().intersection({
+        'paged_select',
+        'effects',
+        'paged_stage',
+      }),
+      isEmpty,
+    );
+    stdout.writeln(
+      'INDEXED MANIFEST total_s=${_seconds(watch.elapsed)} entries=${indexed.entries.length} phases_s=$phaseTimes',
+    );
+  }
+  if (activeIndex == null &&
+      Platform.environment['ASTORIA_SYNC_BENCH_BUILD_ONLY'] == '1') {
+    return;
+  }
   await manifest.writeLocalManifest(seed);
   for (final entry in seed.entries.values.where((entry) => !entry.deleted)) {
     cloud.files[entry.path] =
@@ -293,6 +362,7 @@ Future<void> _benchmarkSnapshot(String path) async {
         'Verifying sync',
         'Finalizing sync',
         'Downloading cloud',
+        'Preparing local',
         'Applying pulled',
       ].contains(phase)) {
         phases.putIfAbsent(phase, () => _seconds(run.clock.elapsed));
@@ -315,6 +385,10 @@ Future<void> _benchmarkSnapshot(String path) async {
     final payloadReads = run.downloads.keys
         .where((key) => key != manifestPath)
         .length;
+    if (label.startsWith('unchanged_')) {
+      expect(payloadWrites, 0);
+      expect(payloadReads, 0);
+    }
     stdout.writeln(
       'SNAPSHOT $label total_s=${_seconds(run.clock.elapsed)} builds_s=$builds list_pages=${run.pages} list_files=${run.files} list_s=${_seconds(Duration(microseconds: run.listingEndUs - (run.listingStartUs ?? 0)))} payload_writes=$payloadWrites payload_reads=$payloadReads manifest_b=${cloud.files[manifestPath]!.length} phase_starts_s=$phases',
     );
@@ -345,6 +419,57 @@ Future<void> _benchmarkSnapshot(String path) async {
 
 String _seconds(Duration elapsed) =>
     (elapsed.inMicroseconds / 1000000).toStringAsFixed(3);
+
+class _ManifestSqlProbe extends QueryInterceptor {
+  final counts = <String, int>{};
+  final elapsed = <String, Duration>{};
+
+  Future<T> _measure<T>(String category, Future<T> Function() read) async {
+    final watch = Stopwatch()..start();
+    try {
+      return await read();
+    } finally {
+      counts.update(category, (count) => count + 1, ifAbsent: () => 1);
+      elapsed.update(
+        category,
+        (total) => total + watch.elapsed,
+        ifAbsent: () => watch.elapsed,
+      );
+    }
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) => _measure(
+    statement.contains('ledger_reconciliation_effects')
+        ? 'effects'
+        : statement.contains('__reconciliation_export_page_')
+        ? 'paged_select'
+        : 'other_select',
+    () => super.runSelect(executor, statement, args),
+  );
+
+  @override
+  Future<void> runCustom(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) => _measure(
+    statement.contains('__reconciliation_export_page_')
+        ? 'paged_stage'
+        : 'other_custom',
+    () => super.runCustom(executor, statement, args),
+  );
+
+  @override
+  Future<void> runBatched(
+    QueryExecutor executor,
+    BatchedStatements statements,
+  ) => _measure('batch', () => super.runBatched(executor, statements));
+}
 
 class _SnapshotImages extends fixture.FakeImageStore {
   final String marker;

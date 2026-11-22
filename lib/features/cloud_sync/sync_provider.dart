@@ -22,6 +22,7 @@ import '../../core/state/character_folder_provider.dart'
 import '../../core/state/lorebook_provider.dart' show saveLorebookActivations;
 import '../../shared/theme/theme_preset_storage.dart';
 import 'adapters/ext_blocks_sync_stores.dart';
+import 'adapters/reconciliation_manifest_index.dart';
 import 'services/sync_conflict.dart';
 import 'services/sync_engine.dart';
 import 'services/sync_service.dart';
@@ -122,6 +123,9 @@ final syncServiceProvider = FutureProvider<SyncService>((ref) async {
     reconciliationStateStore: ReconciliationStateSyncStore(
       ref.watch(appDbProvider),
     ),
+    readReconciliationIndex: ReconciliationManifestIndex.forDatabase(
+      appDb,
+    ).readHashes,
     rewriteJobHistoryStore: RewriteJobHistorySyncRepo(ref.watch(appDbProvider)),
     sessionDeletionStore: ref.watch(sessionDeletionRepoProvider),
     characterDeletionStore: ref.watch(characterDeletionRepoProvider),

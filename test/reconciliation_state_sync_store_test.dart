@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNotNull;
 import 'package:drift/native.dart';
@@ -11,7 +12,9 @@ import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_rep
 import 'package:glaze_flutter/core/models/card_evolution_observation.dart';
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:glaze_flutter/features/cloud_sync/adapters/ext_blocks_sync_stores.dart';
+import 'package:glaze_flutter/features/cloud_sync/adapters/reconciliation_manifest_index.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_serialization.dart';
+
 
 void main() {
   late AppDatabase sourceDb;
@@ -72,6 +75,100 @@ void main() {
       ).validateEffect(await _storedRun(targetDb, sourceRun.id)),
       isA<ReconciliationEffectValid>(),
     );
+  });
+
+  test('shadow index refreshes committed edits and forgets deleted sessions', () async {
+    final shadow = ReconciliationManifestIndex(sourceDb);
+    await shadow.install();
+    expect((await shadow.refresh()).hashes, isEmpty);
+
+    final runs = await _appendChain(sourceDb, 1);
+    final first = await shadow.refresh();
+    expect(first.recomputed, ['session']);
+    expect(first.hashes['session'], (await sourceStore.fingerprintBySessionId('session'))!.hash);
+    expect((await shadow.refresh()).recomputed, isEmpty);
+
+    final repo = LedgerReconciliationRunRepo(sourceDb);
+    final state = await repo.captureState('session');
+    Future<void> writeEffect() => repo.recordEffect(
+      runId: runs.single.id,
+      sessionId: 'session',
+      before: state,
+      after: state,
+      createdAt: 1,
+    );
+
+    final rollback = StateError('roll back effect');
+    await expectLater(sourceDb.transaction(() async {
+      await writeEffect();
+      throw rollback;
+    }), throwsA(same(rollback)));
+    final unchanged = await shadow.refresh();
+    expect(unchanged.recomputed, isEmpty);
+    expect(unchanged.hashes, first.hashes);
+
+    await writeEffect();
+    final edited = await shadow.refresh();
+    expect(edited.recomputed, ['session']);
+    expect(edited.hashes, isNot(first.hashes));
+    expect(edited.hashes['session'], (await sourceStore.fingerprintBySessionId('session'))!.hash);
+
+    await sourceStore.deleteBySessionId('session');
+    final deleted = await shadow.refresh();
+    expect(deleted.recomputed, ['session']);
+    expect(deleted.hashes, isEmpty);
+  });
+
+  test('runtime index invalidates after silent REPLACE from a second connection', () async {
+    final scratch = Platform.environment['ASTORIA_SYNC_TEST_SCRATCH'];
+    final directory = await (scratch == null ? Directory.systemTemp : Directory(scratch))
+        .createTemp('astoria-sync-index-');
+    final file = File('${directory.path}${Platform.pathSeparator}index.db');
+    final sourceDb = AppDatabase.forTesting(NativeDatabase(file));
+    final writer = AppDatabase.forTesting(NativeDatabase(file));
+    final sourceStore = ReconciliationStateSyncStore(sourceDb);
+    addTearDown(() async {
+      await writer.close();
+      await sourceDb.close();
+      await directory.delete(recursive: true);
+    });
+    await _seedSession(sourceDb);
+    await _appendChain(sourceDb, 1);
+    final table = sourceDb.ledgerReconciliationSuccessfulRuns;
+    final columns = [for (final column in table.$columns) column.$name];
+    await sourceDb.customStatement(
+      'INSERT INTO ${table.actualTableName} (${columns.join(', ')}) '
+      'SELECT ${columns.map((name) => name == 'session_id' || name == 'id' ? '?' : name).join(', ')} '
+      'FROM ${table.actualTableName} WHERE session_id = ?',
+      [for (final name in columns) if (name == 'id') 'untouched-run' else if (name == 'session_id') 'untouched-session', 'session'],
+    );
+    final runtime = ReconciliationManifestIndex.forDatabase(sourceDb);
+    final initial = (await runtime.readHashes())!;
+    expect(initial.keys, unorderedEquals(['session', 'untouched-session']));
+
+    await writer.customStatement('PRAGMA recursive_triggers = OFF');
+    await writer.customStatement('PRAGMA trusted_schema = OFF');
+    await writer.customStatement(
+      'INSERT OR REPLACE INTO ${table.actualTableName} (${columns.join(', ')}) '
+      'SELECT ${columns.map((name) => name == 'session_id' ? '?' : name).join(', ')} '
+      'FROM ${table.actualTableName} WHERE session_id = ?',
+      ['other-session', 'session'],
+    );
+
+    final expected = {
+      'other-session': (await sourceStore.fingerprintBySessionId('other-session'))!.hash,
+      'untouched-session': initial['untouched-session'],
+    };
+    expect(await runtime.readHashes(), expected);
+    expect(await runtime.readHashes(), expected);
+    // A fresh handle (also used after native restore) has no derived tables
+    // and must seed its own index instead of inheriting the previous hashes.
+    final reopened = AppDatabase.forTesting(NativeDatabase(file));
+    try {
+      expect(await ReconciliationManifestIndex.forDatabase(reopened).readHashes(), expected);
+    } finally {
+      await reopened.close();
+    }
   });
 
   test(

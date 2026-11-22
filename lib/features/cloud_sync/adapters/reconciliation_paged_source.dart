@@ -27,7 +27,9 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
   ) {
     _requireOpen();
     if (section == ReconciliationSection.collectors) {
-      return _pages(_db.cardEvolutionCollectorRuns, ['collector_ordinal']);
+      return _pages(_db.cardEvolutionCollectorRuns, [
+        'collector_ordinal',
+      ], integerOrder: true);
     }
     return readSection(section);
   }
@@ -40,7 +42,9 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
     final Stream<Map<String, dynamic>> rows;
     switch (section) {
       case ReconciliationSection.runs:
-        rows = _pages(_db.ledgerReconciliationSuccessfulRuns, ['ordinal']);
+        rows = _pages(_db.ledgerReconciliationSuccessfulRuns, [
+          'ordinal',
+        ], integerOrder: true);
       case ReconciliationSection.effects:
         rows = _effects();
       case ReconciliationSection.invalidations:
@@ -59,6 +63,7 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
         rows = _pages(
           _db.cardEvolutionCollectorRuns,
           ['collector_ordinal'],
+          integerOrder: true,
           filter: "status = 'completed'",
           normalize: ReconciliationStateSyncStore._collectorForSync,
         );
@@ -104,7 +109,7 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
     final repo = LedgerReconciliationRunRepo(_db);
     await for (final json in _pages(_db.ledgerReconciliationSuccessfulRuns, [
       'ordinal',
-    ])) {
+    ], integerOrder: true)) {
       ReconciliationJsonCodec.encodeRow(json);
       final run = LedgerReconciliationSuccessfulRunRow.fromJson(json);
       final effect = await repo.readEffect(run.id);
@@ -121,6 +126,7 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
   Stream<Map<String, dynamic>> _pages<D extends DataClass>(
     TableInfo<Table, D> table,
     List<String> order, {
+    bool integerOrder = false,
     String? filter,
     Map<String, dynamic> Function(D row)? normalize,
   }) async* {
@@ -138,58 +144,70 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
       '(sequence INTEGER PRIMARY KEY, source_rowid INTEGER NOT NULL)',
     );
     try {
-      await _db.customStatement(
-        'CREATE TEMP TABLE $staging (source_rowid INTEGER PRIMARY KEY, '
-        '${columns.join(', ')})',
-      );
-      // First discover this session once using its existing indexes. Paging the
-      // raw scalar table by its integer PK cannot re-sort or scan other chats.
-      await _db.customStatement(
-        'CREATE TEMP TABLE $raw (source_rowid INTEGER PRIMARY KEY, '
-        '${columns.join(', ')})',
-      );
-      await _db.customStatement(
-        'INSERT INTO $raw (source_rowid, ${columns.join(', ')}) '
-        'SELECT rowid, ${order.join(', ')} FROM ${table.actualTableName} '
-        'WHERE session_id = ? ${filter == null ? '' : 'AND ($filter)'}',
-        [sessionId],
-      );
-      int? physicalCursor;
-      while (true) {
-        _requireOpen();
-        final metadata = await _db
-            .customSelect(
-              'SELECT source_rowid, ${columns.join(', ')} FROM $raw '
-              '${physicalCursor == null ? '' : 'WHERE source_rowid > ?'} '
-              'ORDER BY source_rowid LIMIT 8',
-              variables: [
-                if (physicalCursor != null) Variable.withInt(physicalCursor),
-              ],
-            )
-            .get();
-        if (metadata.isEmpty) break;
-        await _db.batch((batch) {
-          for (final row in metadata) {
-            batch.customStatement(
-              'INSERT INTO $staging (source_rowid, ${columns.join(', ')}) '
-              'VALUES (${List.filled(columns.length + 1, '?').join(', ')})',
-              [
-                row.read<int>('source_rowid'),
-                for (final column in columns)
-                  _utf16SortKey(row.data[column] as Object),
-              ],
-            );
-          }
-        });
-        physicalCursor = metadata.last.read<int>('source_rowid');
+      if (integerOrder) {
+        // Integer order already matches Dart's canonical order. Stage just
+        // the row IDs in SQLite without round-tripping keys through Drift.
+        await _db.customStatement(
+          'INSERT INTO $page (source_rowid) '
+          'SELECT rowid FROM ${table.actualTableName} '
+          'WHERE session_id = ? ${filter == null ? '' : 'AND ($filter)'} '
+          'ORDER BY ${order.join(', ')}, rowid',
+          [sessionId],
+        );
+      } else {
+        await _db.customStatement(
+          'CREATE TEMP TABLE $staging (source_rowid INTEGER PRIMARY KEY, '
+          '${columns.join(', ')})',
+        );
+        // First discover this session once using its existing indexes. Paging the
+        // raw scalar table by its integer PK cannot re-sort or scan other chats.
+        await _db.customStatement(
+          'CREATE TEMP TABLE $raw (source_rowid INTEGER PRIMARY KEY, '
+          '${columns.join(', ')})',
+        );
+        await _db.customStatement(
+          'INSERT INTO $raw (source_rowid, ${columns.join(', ')}) '
+          'SELECT rowid, ${order.join(', ')} FROM ${table.actualTableName} '
+          'WHERE session_id = ? ${filter == null ? '' : 'AND ($filter)'}',
+          [sessionId],
+        );
+        int? physicalCursor;
+        while (true) {
+          _requireOpen();
+          final metadata = await _db
+              .customSelect(
+                'SELECT source_rowid, ${columns.join(', ')} FROM $raw '
+                '${physicalCursor == null ? '' : 'WHERE source_rowid > ?'} '
+                'ORDER BY source_rowid LIMIT 8',
+                variables: [
+                  if (physicalCursor != null) Variable.withInt(physicalCursor),
+                ],
+              )
+              .get();
+          if (metadata.isEmpty) break;
+          await _db.batch((batch) {
+            for (final row in metadata) {
+              batch.customStatement(
+                'INSERT INTO $staging (source_rowid, ${columns.join(', ')}) '
+                'VALUES (${List.filled(columns.length + 1, '?').join(', ')})',
+                [
+                  row.read<int>('source_rowid'),
+                  for (final column in columns)
+                    _utf16SortKey(row.data[column] as Object),
+                ],
+              );
+            }
+          });
+          physicalCursor = metadata.last.read<int>('source_rowid');
+        }
+        await _db.customStatement('DROP TABLE $raw');
+        await _db.customStatement(
+          'INSERT INTO $page (source_rowid) '
+          'SELECT source_rowid FROM $staging '
+          'ORDER BY ${columns.join(', ')}, source_rowid',
+        );
+        await _db.customStatement('DROP TABLE $staging');
       }
-      await _db.customStatement('DROP TABLE $raw');
-      await _db.customStatement(
-        'INSERT INTO $page (source_rowid) '
-        'SELECT source_rowid FROM $staging '
-        'ORDER BY ${columns.join(', ')}, source_rowid',
-      );
-      await _db.customStatement('DROP TABLE $staging');
       var cursor = 0;
       while (true) {
         _requireOpen();
@@ -209,8 +227,10 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
         yield normalize?.call(mapped) ?? mapped.toJson();
       }
     } finally {
-      await _db.customStatement('DROP TABLE IF EXISTS $raw');
-      await _db.customStatement('DROP TABLE IF EXISTS $staging');
+      if (!integerOrder) {
+        await _db.customStatement('DROP TABLE IF EXISTS $raw');
+        await _db.customStatement('DROP TABLE IF EXISTS $staging');
+      }
       await _db.customStatement('DROP TABLE IF EXISTS $page');
     }
   }
