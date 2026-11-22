@@ -248,6 +248,50 @@ abstract final class _SnapshotSqlite {
     }
   }
 
+  // After verifying the exact page copy, remove only the known local cache
+  // objects from the private destination. Restore's schema admission stays
+  // unchanged, and neither source data nor source DDL is modified.
+  static int omitSyncIndex(
+    Database db,
+    _SnapshotSchema schema,
+    _SnapshotGuard guard,
+  ) {
+    final tables = SyncIndexSchema.tables
+        .where(schema.counts.containsKey)
+        .toList();
+    final watchers = {
+      for (final source in SyncIndexSchema.sources)
+        for (final event in SyncIndexSchema.events)
+          SyncIndexSchema.watcher(source, event): source,
+    };
+    final triggers = schema.entities.where(
+      (row) =>
+          row[0] == 'trigger' &&
+          watchers.containsKey(row[1]) &&
+          watchers[row[1]] == row[2],
+    );
+    if (tables.isEmpty && triggers.isEmpty) return schema.counts.length;
+    // DROP TABLE must not cascade into application tables in the copy.
+    db.execute('PRAGMA foreign_keys = OFF');
+    db.execute('BEGIN');
+    try {
+      for (final row in triggers) {
+        guard.check();
+        db.execute('DROP TRIGGER main."${row[1]}"');
+      }
+      for (final table in tables) {
+        guard.check();
+        db.execute('DROP TABLE main."$table"');
+      }
+      guard.check();
+      db.execute('COMMIT');
+    } catch (_) {
+      if (!db.autocommit) db.execute('ROLLBACK');
+      rethrow;
+    }
+    return schema.counts.length - tables.length;
+  }
+
   static void checkIntegrityRows(
     Database db,
     String sql,

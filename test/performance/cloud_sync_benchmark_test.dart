@@ -289,6 +289,25 @@ Future<void> _benchmarkSnapshot(String path) async {
     stdout.writeln(
       'SHADOW sessions=${expected.length} cold_s=${_seconds(coldElapsed)} warm_s=${_seconds(watch.elapsed)} warm_sql=${warmSql.counts}',
     );
+    final reopened = AppDatabase.forTesting(
+      NativeDatabase.createInBackground(file),
+    );
+    try {
+      final reopenedSql = _ManifestSqlProbe();
+      final reopenedWatch = Stopwatch()..start();
+      final hashes = await reopened.runWithInterceptor(
+        ReconciliationManifestIndex.forDatabase(reopened).readHashes,
+        interceptor: reopenedSql,
+      );
+      reopenedWatch.stop();
+      expect(hashes, expected);
+      expect(reopenedSql.counts.keys, unorderedEquals(['other_select']));
+      stdout.writeln(
+        'REOPENED INDEX total_s=${_seconds(reopenedWatch.elapsed)} sql=${reopenedSql.counts}',
+      );
+    } finally {
+      await reopened.close();
+    }
     activeIndex = shadow;
     await manifest.writeLocalManifest(seed);
     final builderSql = _ManifestSqlProbe();

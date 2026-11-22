@@ -140,7 +140,11 @@ final class _BackgroundSnapshotWorker {
         context.tables,
         context.guard,
       );
-      final count = context.schema.counts.length;
+      final count = _SnapshotSqlite.omitSyncIndex(
+        context.copy!,
+        context.schema,
+        context.guard,
+      );
       return _retire('verified', tableCount: count);
     } on _SnapshotFailure catch (error) {
       final status = switch (error.status) {

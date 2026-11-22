@@ -24,7 +24,9 @@ final class SnapshotFixture {
 
   Future<void> create({bool malformed = false}) async {
     // Explicit approved root, no system-temp/env/platform/default DB lookup.
-    root = await Directory(approvedRoot).createTemp('snapshot-');
+    root = await Directory(
+      Platform.environment['ASTORIA_SYNC_TEST_SCRATCH'] ?? approvedRoot,
+    ).createTemp('snapshot-');
     created = true;
     sourcePath = p.join(root.path, 'source.db');
     destinationPath = p.join(root.path, 'verified.db');

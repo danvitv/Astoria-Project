@@ -1,17 +1,19 @@
 # Cloud sync performance repair
 
-**Status: local performance repair delivered for dev preview.** The runtime
-reuses reconciliation fingerprints for unchanged sessions while the database
-connection is open. The persistent whole-manifest journal, redundant pull
+**Status: local performance repair for dev preview.** The runtime stores
+reconciliation fingerprints and a transactional dirty queue in SQLite so
+ordinary app restarts don't require the cache to be rebuilt. The persistent
+whole-manifest journal, redundant pull
 build elimination, and live provider measurements are deferred follow-ups,
 not part of this delivery. Cloud file-existence checks remain enabled.
 
-Final run on the disposable dev copy (189 chats, 1,304 entries): the
+Final run on the disposable dev copy (190 chats, 1,307 entries): the
 standard and indexed manifest matched, including local comparison metadata.
-The build dropped from 64.4 s to 7.4 s with a warm index; the cold index took
-54.6 s. With simulated cloud, unchanged push/pull took 11.1/15.5 s with no
-entity transfers. A new synthetic chat pushed in 11.0 s and restored in
-14.9 s. These are not live provider timings.
+The build dropped from 63.5 s to 7.6 s with a warm index; the cold index took
+58.1 s, and a new SQLite handle read the existing index in 6 ms without
+reconciliation payload reads. With simulated cloud, unchanged push/pull took
+11.4/15.2 s with no entity transfers. A new synthetic chat pushed in 12.1 s
+and restored in 15.1 s. These are not live provider timings.
 
 On a 2.35 GB copy of the dev database (186 chats, 1,291 manifest entries),
 building the initial local manifest took 63–79 seconds in two runs without a
@@ -100,17 +102,18 @@ on one build, not the no-change sync target or a live provider timing.
   build 7.4 s. Unchanged push/pull took 10.7/14.9 s without entity transfers;
   a synthetic chat pushed and restored successfully in 11.0/14.8 s. These
   are fake-cloud timings; pull still builds the manifest twice.
-- The app provider now uses a connection-scoped index for reconciliation only.
-  The index is temporary, so backup, restore, app restart, and DB reopen do
-  not carry cached hashes forward. Writes through that connection enqueue
-  the affected owners; changes through another connection require a full
-  refresh. If the index cannot be trusted, use the existing streaming path.
+- The app provider uses a persistent local index for reconciliation only.
+  Writes enqueue affected owners in the same transaction on any connection,
+  even when sync has not run in that process. Normal reopen reuses the index;
+  schema or cache format changes force rebuild. Logical and native backups
+  omit derived objects, so restoring builds a fresh cache on first sync.
+  If the index cannot be trusted, use the existing streaming path.
   Refresh commits one owner at a time rather than holding the app database
   for the entire cold build. The final read verifies an empty queue and reads
   the cached hashes in the same transaction.
-  This first shipping slice does not add a schema migration or a durable
+  This slice does not bump the database's `user_version` or add a durable
   journal for the rest of the manifest.
-- The temporary runtime index tracks same-connection replacement victims before
+- The runtime index tracks replacement victims before
   the write using rowid and cross-owner unique keys. Ambiguous keys cause a
   conservative reset. Focused tests also cover cross-connection replacement,
   rollback, committed updates, deletion, and building the index on a fresh

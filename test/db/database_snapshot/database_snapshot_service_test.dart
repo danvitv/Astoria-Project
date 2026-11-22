@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/core/db/sync_index_schema.dart';
 import 'package:glaze_flutter/core/services/database_snapshot_service.dart';
+import 'package:glaze_flutter/features/cloud_sync/adapters/reconciliation_manifest_index.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'snapshot_fixture.dart';
@@ -134,6 +136,39 @@ void main() {
       expect(await File(f.destinationPath).readAsBytes(), originalSnapshot);
     },
   );
+
+  snapshotTest('native snapshot omits only the local sync index', (f) async {
+    final expected = f.schema(f.writer!);
+    expect(
+      await ReconciliationManifestIndex.forDatabase(
+        f.registration!,
+      ).readHashes(),
+      isNotNull,
+    );
+    final indexed = f.schema(f.writer!);
+    expect(indexed, isNot(expected));
+    final service = f.build();
+    final result = await service.create(
+      control: DatabaseSnapshotControl(isCurrent: () => true),
+    );
+    f.expectStatus(result, DatabaseSnapshotStatus.verified);
+    // Release the Windows publication pin before SQLite opens the output.
+    service.dispose();
+    final copy = sqlite3.open(f.destinationPath, mode: OpenMode.readOnly);
+    try {
+      expect(f.schema(copy), expected);
+      expect(copy.select('PRAGMA integrity_check').single.values.single, 'ok');
+      expect(
+        copy.select('SELECT name FROM sqlite_schema WHERE name GLOB ?', [
+          '${SyncIndexSchema.prefix}*',
+        ]),
+        isEmpty,
+      );
+    } finally {
+      copy.close();
+    }
+    expect(f.schema(f.writer!), indexed);
+  });
 
   snapshotTest('existing destination preserved and source alias refused', (
     f,

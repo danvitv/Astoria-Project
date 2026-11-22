@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:sqlite3/unstable/ffi_bindings.dart' as nsql;
+import '../db/sync_index_schema.dart';
 import 'android_snapshot_namespace.dart';
 
 part 'database_snapshot/snapshot_models.dart';
@@ -141,6 +142,7 @@ final class DatabaseSnapshotService {
       // inherit WAL mode; it must have no required sidecars before publication.
       copy.execute('PRAGMA journal_mode = DELETE');
       _SnapshotSqlite.verify(copy, expected, _native._registeredTables, guard);
+      final tableCount = _SnapshotSqlite.omitSyncIndex(copy, expected, guard);
       copy.close();
       copy = null;
       if (source != null) {
@@ -165,7 +167,7 @@ final class DatabaseSnapshotService {
         pin: pin,
         digest: digest,
         verifiedAt: DateTime.now().toUtc(),
-        tableCount: expected.counts.length,
+        tableCount: tableCount,
       );
       return DatabaseSnapshotResult(
         DatabaseSnapshotStatus.verified,
