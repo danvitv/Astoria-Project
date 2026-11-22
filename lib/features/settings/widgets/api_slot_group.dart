@@ -79,6 +79,8 @@ class _ApiSlotGroupState extends ConsumerState<ApiSlotGroup> {
   /// Models are scoped to the complete connection identity, including credentials.
   final Map<String, List<String>> _fetchedModels = {};
 
+  final Map<String, TextEditingController> _modelControllers = {};
+
   /// Cache keys currently in flight, so a second tap does not refetch.
   final Set<String> _fetching = {};
 
@@ -95,17 +97,58 @@ class _ApiSlotGroupState extends ConsumerState<ApiSlotGroup> {
           onTap: () => _pickApiConfig(configs),
         ),
         for (final row in widget.modelRows)
-          MenuSelectorItem(
+          MenuFieldItem(
             label: row.label ?? 'studio_slot_model'.tr(),
             description: row.description,
-            currentValue: row.value.isEmpty
-                ? 'studio_slot_model_auto'.tr()
-                : row.value,
-            onTap: () => _openModelSelector(row),
+            controller: _controllerFor(row),
+            placeholder: 'studio_slot_model_auto'.tr(),
+            onChanged: row.onChanged,
+            suffix: IconButton(
+              icon: Icon(
+                Icons.keyboard_arrow_down_rounded,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                size: 22,
+              ),
+              tooltip: 'settings_select_model'.tr(),
+              onPressed: () => _openModelSelector(row),
+            ),
           ),
         ...widget.trailingItems,
       ],
     );
+  }
+
+  TextEditingController _controllerFor(ApiSlotModelRow row) {
+    final controller = _modelControllers.putIfAbsent(
+      row.cacheTag,
+      () => TextEditingController(text: row.value),
+    );
+    if (controller.text != row.value) {
+      controller.value = TextEditingValue(
+        text: row.value,
+        selection: TextSelection.collapsed(offset: row.value.length),
+      );
+    }
+    return controller;
+  }
+
+  void _setModelValue(ApiSlotModelRow row, String value) {
+    final controller = _modelControllers[row.cacheTag];
+    if (controller != null && controller.text != value) {
+      controller.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+    }
+    row.onChanged(value);
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _modelControllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
   }
 
   String _apiName(List<ApiConfig> configs, String id) {
@@ -238,7 +281,7 @@ class _ApiSlotGroupState extends ConsumerState<ApiSlotGroup> {
                   cacheKey) {
             return;
           }
-          row.onChanged('');
+          _setModelValue(row, '');
         },
       ),
       for (final m in models)
@@ -256,7 +299,7 @@ class _ApiSlotGroupState extends ConsumerState<ApiSlotGroup> {
                     cacheKey) {
               return;
             }
-            row.onChanged(m);
+            _setModelValue(row, m);
           },
         ),
     ];
