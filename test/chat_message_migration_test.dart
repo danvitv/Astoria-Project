@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -41,6 +42,166 @@ Future<void> migrate(
 );
 
 void main() {
+  test(
+    'opening migrates only the requested session and resumes its staging',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seed(db);
+      await db.customStatement(
+        "INSERT INTO chat_sessions(session_id, character_id, session_index, messages_json) VALUES ('candidate','character',1,?), ('empty','character',2,'[]'), ('paused','character',3,?)",
+        [jsonEncode(messages), jsonEncode(messages)],
+      );
+      final repo = ChatMessageMigrationRepo(db);
+      var pause = false;
+      await repo.migrate(
+        'paused',
+        freeBytes: () async => 1 << 30,
+        shouldPause: () => pause,
+        onProgress: (copied, _) => pause = copied > 0,
+      );
+      final stagedBefore = (await db.select(db.chatMessageRows).get()).length;
+      expect(stagedBefore, greaterThan(0));
+      await repo.migrateOnOpen(
+        'paused',
+        shouldPause: () => false,
+        freeBytes: () async => 1 << 30,
+      );
+      expect(await repo.status('candidate'), ChatMessageMigrationStatus.legacy);
+      expect(await repo.status('chat'), ChatMessageMigrationStatus.legacy);
+      expect(await repo.status('empty'), ChatMessageMigrationStatus.legacy);
+      expect(await repo.status('paused'), ChatMessageMigrationStatus.rows);
+      expect(
+        await ChatMessageStorageRepo(db).loadRawMessagesBySessionId('paused'),
+        messages,
+      );
+    },
+  );
+
+  test('insufficient space leaves the chat legacy until next open', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await seed(db);
+    final repo = ChatMessageMigrationRepo(db);
+    await repo.migrateOnOpen(
+      'chat',
+      shouldPause: () => false,
+      freeBytes: () async => 0,
+    );
+    expect(await repo.status('chat'), ChatMessageMigrationStatus.legacy);
+    await repo.migrateOnOpen(
+      'chat',
+      shouldPause: () => false,
+      freeBytes: () async => 1 << 30,
+    );
+    expect(await repo.status('chat'), ChatMessageMigrationStatus.rows);
+  });
+
+  test('automatic stop during admission leaves original history', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await seed(db);
+    final repo = ChatMessageMigrationRepo(db);
+    var pause = false;
+    await repo.migrateOnOpen(
+      'chat',
+      shouldPause: () => pause,
+      freeBytes: () async {
+        pause = true;
+        return 1 << 30;
+      },
+    );
+    expect(await repo.status('chat'), ChatMessageMigrationStatus.legacy);
+    expect(
+      await ChatMessageStorageRepo(db).loadRawMessagesBySessionId('chat'),
+      messages,
+    );
+  });
+
+  test(
+    'new chat waits for previous migration; a closed waiter never starts',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seed(db);
+      await db.customStatement(
+        "INSERT INTO chat_sessions(session_id, character_id, session_index, messages_json) VALUES ('next','character',1,?), ('skipped','character',2,?)",
+        [jsonEncode(messages), jsonEncode(messages)],
+      );
+      final repo = ChatMessageMigrationRepo(db);
+      final probing = Completer<void>();
+      final available = Completer<int>();
+      var pauseFirst = false;
+      final automatic = repo.migrateOnOpen(
+        'chat',
+        shouldPause: () => pauseFirst,
+        freeBytes: () {
+          probing.complete();
+          return available.future;
+        },
+      );
+      await probing.future;
+      pauseFirst = true;
+      var pauseSkipped = false;
+      final skipped = repo.migrateOnOpen(
+        'skipped',
+        shouldPause: () => pauseSkipped,
+        freeBytes: () async => throw StateError('closed chat must not start'),
+      );
+      pauseSkipped = true;
+      final next = repo.migrateOnOpen(
+        'next',
+        shouldPause: () => false,
+        freeBytes: () async => 1 << 30,
+      );
+      expect(await repo.status('next'), ChatMessageMigrationStatus.legacy);
+      available.complete(1 << 30);
+      await automatic;
+      await skipped;
+      await next;
+      expect(await repo.status('chat'), ChatMessageMigrationStatus.legacy);
+      expect(await repo.status('skipped'), ChatMessageMigrationStatus.legacy);
+      expect(await repo.status('next'), ChatMessageMigrationStatus.rows);
+    },
+  );
+
+  test('automatic never stages a message larger than one batch', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await seed(db);
+    await db.customStatement('UPDATE chat_sessions SET messages_json=?', [
+      jsonEncode([
+        messages.first,
+        {...messages.last, 'content': 'x' * (2 << 20)},
+      ]),
+    ]);
+    final repo = ChatMessageMigrationRepo(db);
+    await repo.migrateOnOpen(
+      'chat',
+      shouldPause: () => false,
+      freeBytes: () async => 1 << 30,
+    );
+    expect(await repo.status('chat'), ChatMessageMigrationStatus.legacy);
+    expect(await db.select(db.chatMessageRows).get(), isEmpty);
+  });
+
+  test('malformed decoder fields are reported as a format exception', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await seed(db);
+    await db.customStatement("UPDATE chat_sessions SET messages_json='[{}]'");
+    final repo = ChatMessageMigrationRepo(db);
+    await expectLater(
+      repo.migrateOnOpen(
+        'chat',
+        shouldPause: () => false,
+        freeBytes: () async => 1 << 30,
+      ),
+      throwsFormatException,
+    );
+    expect(await repo.status('chat'), ChatMessageMigrationStatus.legacy);
+  });
+
   test('v145 database gains working staging triggers on upgrade', () async {
     final root = Directory(
       Platform.environment['OPENCODE_TEST_SCRATCH'] ??
@@ -350,7 +511,7 @@ void main() {
       await expectLater(migrate(db, bytes: 0), throwsStateError);
       expect(await db.select(db.chatMessageRows).get(), isEmpty);
       await db.customStatement("UPDATE chat_sessions SET messages_json='[{}]'");
-      await expectLater(migrate(db), throwsA(isA<TypeError>()));
+      await expectLater(migrate(db), throwsFormatException);
       expect(
         (await db.select(db.chatSessions).getSingle()).messagesJson,
         '[{}]',

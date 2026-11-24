@@ -53,6 +53,7 @@ import '../settings/app_settings_provider.dart';
 import 'chat_drawer_controller.dart'
     show ChatDrawerController, kKeyboardHeightPref;
 import 'chat_provider.dart';
+import 'services/chat_open_migration.dart';
 import 'state/context_budget_notice.dart';
 import 'controllers/chat_message_selection_controller.dart';
 import 'chat_search_delegate.dart';
@@ -223,6 +224,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     super.dispose();
   }
 
+  bool _migrationPreferenceConfirmed = false;
+
   Future<void> _applySessionPreference() async {
     if (_sessionApplied) return;
     _sessionApplied = true;
@@ -235,7 +238,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     try {
       // Wait for chatProvider's initial build to complete before switching,
       // otherwise the build's final state may overwrite our switchSession.
-      await ref.read(chatProvider(widget.charId).future);
+      final initial = await ref.read(chatProvider(widget.charId).future);
       if (!mounted || epoch != _applyEpoch) return;
       final notifier = ref.read(chatProvider(widget.charId).notifier);
       if (widget.forceNewSession) {
@@ -246,6 +249,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .timeout(const Duration(seconds: 30));
       }
       if (!mounted || epoch != _applyEpoch) return;
+      final selected = ref.read(chatProvider(widget.charId)).value?.session;
+      _migrationPreferenceConfirmed =
+          selected != null &&
+          (widget.forceNewSession
+              ? selected.id != initial.session?.id
+              : selected.sessionIndex == widget.initialSessionIndex);
     } on TimeoutException catch (e) {
       if (mounted && epoch == _applyEpoch) {
         GlazeErrorDialog.show(
@@ -276,6 +285,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         widget.forceNewSession != old.forceNewSession ||
         widget.charId != old.charId) {
       _sessionApplied = false;
+      _applyEpoch++;
+      _migrationPreferenceConfirmed = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _applySessionPreference();
       });
@@ -416,7 +427,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 widget.initialSessionIndex != null &&
                 chatState.session?.sessionIndex != widget.initialSessionIndex));
     if (chatState != null && !awaitingInitialSession) _everBuiltBody = true;
-    return SessionLifecycleTracker(
+    final screen = SessionLifecycleTracker(
       charId: charId,
       // Chat is always reached via `context.go('/chat/...')`, which replaces the
       // navigation stack — so a real pop has nothing beneath it and the OS would
@@ -615,6 +626,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           },
         ),
       ),
+    );
+    if (!chatOpenMigrationEnabled) return screen;
+    final awaitingMigrationPreference =
+        !_migrationPreferenceConfirmed &&
+        (widget.forceNewSession || widget.initialSessionIndex != null);
+    return ChatOpenMigration(
+      key: ValueKey(charId),
+      characterId: charId,
+      sessionId:
+          awaitingInitialSession ||
+              awaitingMigrationPreference ||
+              chatStateAsync.isLoading ||
+              chatStateAsync.hasError
+          ? null
+          : session?.id,
+      child: screen,
     );
   }
 

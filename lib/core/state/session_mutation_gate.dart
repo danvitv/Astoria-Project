@@ -11,7 +11,18 @@ final class SessionMutationGate {
   final _applyCharacters = <Object, String>{};
   final _applySettled = <Object, Completer<void>>{};
   final _selections = <String, Set<Object>>{};
+  final _selectionListeners = <String, Set<void Function()>>{};
   bool _disposed = false;
+
+  /// Notify best-effort work synchronously when this character starts switching.
+  void Function() onSelectionStarted(String characterId, void Function() stop) {
+    (_selectionListeners[characterId] ??= {}).add(stop);
+    return () {
+      final listeners = _selectionListeners[characterId];
+      listeners?.remove(stop);
+      if (listeners?.isEmpty == true) _selectionListeners.remove(characterId);
+    };
+  }
 
   SessionMutationLease? tryForeground(String sessionId) {
     if (_disposed || _applies.containsKey(sessionId)) return null;
@@ -51,6 +62,10 @@ final class SessionMutationGate {
     if (_disposed || _applyCharacters.containsValue(characterId)) return null;
     final identity = Object();
     (_selections[characterId] ??= {}).add(identity);
+    for (final stop
+        in _selectionListeners[characterId]?.toList() ?? <void Function()>[]) {
+      stop();
+    }
     return SessionMutationLease._(() {
       final active = _selections[characterId];
       active?.remove(identity);
@@ -83,6 +98,7 @@ final class SessionMutationGate {
     }
     _applySettled.clear();
     _selections.clear();
+    _selectionListeners.clear();
   }
 }
 

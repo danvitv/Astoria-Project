@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
@@ -13,17 +14,51 @@ import 'chat_message_storage_sql.dart';
 
 enum ChatMessageMigrationStatus { missing, legacy, paused, rows }
 
-/// Explicit preview operation. Until state is published, generation 1 is
+final class _PausePublication implements Exception {
+  const _PausePublication();
+}
+
+/// Until state is published, generation 1 is
 /// invisible to transcript readers. Its committed prefix is the resume record.
 final class ChatMessageMigrationRepo {
   ChatMessageMigrationRepo(this.db);
 
   final AppDatabase db;
   static final _running = Expando<Set<String>>();
+  static final _automaticRun = Expando<Completer<void>>();
+  static const _automaticMaxBytes = 96 * 1024 * 1024;
   static const _generation = 1;
   static const _batchCount = 32;
   static const _batchBytes = 2 * 1024 * 1024;
   static const _reserve = 64 * 1024 * 1024;
+
+  /// Best effort for the currently opened session; no scan of other chats.
+  /// A newly opened chat may wait for the previous attempt to reach a safe
+  /// boundary, without keeping its screen waiting.
+  Future<void> migrateOnOpen(
+    String sessionId, {
+    required bool Function() shouldPause,
+    required Future<int> Function() freeBytes,
+  }) async {
+    while (!shouldPause() && _automaticRun[db] != null) {
+      await _automaticRun[db]!.future;
+    }
+    if (shouldPause() || (_running[db]?.isNotEmpty ?? false)) return;
+    final done = Completer<void>();
+    _automaticRun[db] = done;
+    try {
+      await _migrate(
+        sessionId,
+        freeBytes: freeBytes,
+        shouldPause: shouldPause,
+        onProgress: (_, _) {},
+        automatic: true,
+      );
+    } finally {
+      _automaticRun[db] = null;
+      done.complete();
+    }
+  }
 
   /// Drops only an unpublished copy. The legacy source remains canonical.
   Future<void> discard(String sessionId) async {
@@ -67,6 +102,19 @@ final class ChatMessageMigrationRepo {
     required Future<int> Function() freeBytes,
     required bool Function() shouldPause,
     required void Function(int copied, int total) onProgress,
+  }) => _migrate(
+    sessionId,
+    freeBytes: freeBytes,
+    shouldPause: shouldPause,
+    onProgress: onProgress,
+  );
+
+  Future<void> _migrate(
+    String sessionId, {
+    required Future<int> Function() freeBytes,
+    required bool Function() shouldPause,
+    required void Function(int copied, int total) onProgress,
+    bool automatic = false,
   }) async {
     final running = _running[db] ??= <String>{};
     if (running.isNotEmpty) throw StateError('Chat history migration is busy');
@@ -77,7 +125,7 @@ final class ChatMessageMigrationRepo {
           .customSelect(
             '''
         SELECT s.rowid AS source_id, h.incarnation, h.revision,
-          length(CAST(s.messages_json AS BLOB)) AS bytes
+          octet_length(s.messages_json) AS bytes
         FROM chat_sessions s JOIN history_source_generations h USING(session_id)
         WHERE s.session_id=? AND h.alive=1 AND NOT EXISTS (
           SELECT 1 FROM chat_message_storage_rows st WHERE st.session_id=s.session_id)
@@ -89,6 +137,7 @@ final class ChatMessageMigrationRepo {
       final sourceId = owner.read<int>('source_id');
       final incarnation = owner.read<int>('incarnation');
       final revision = owner.read<int>('revision');
+      final sourceBytes = owner.read<int>('bytes');
       Future<void> requireSource() async {
         final current = await db
             .customSelect(
@@ -111,27 +160,42 @@ final class ChatMessageMigrationRepo {
         }
       }
 
+      if (automatic) {
+        if (sourceBytes <= 2 || sourceBytes > _automaticMaxBytes) return;
+        final staged =
+            await status(sessionId) == ChatMessageMigrationStatus.paused;
+        if (shouldPause() ||
+            await freeBytes() <
+                _reserve + (staged ? sourceBytes : 3 * sourceBytes)) {
+          return;
+        }
+      }
       if (shouldPause()) return;
       final source = await db
           .customSelect(
             '''
-        SELECT messages_json FROM chat_sessions WHERE session_id=? AND rowid=?
+        SELECT s.messages_json FROM chat_sessions s
+        JOIN history_source_generations h USING(session_id)
+        WHERE s.session_id=? AND s.rowid=? AND h.alive=1
+          AND h.incarnation=? AND h.revision=?
         ''',
             variables: [
               Variable.withString(sessionId),
               Variable.withInt(sourceId),
+              Variable.withInt(incarnation),
+              Variable.withInt(revision),
             ],
           )
           .getSingleOrNull();
-      if (source == null) return;
+      if (source == null || shouldPause()) return;
       final blob = source.read<String>('messages_json');
       final rows = await Isolate.run(_prepareSource(blob));
       if (shouldPause()) return;
+      if (automatic && rows.any((row) => row.bytes > _batchBytes)) return;
       // Credit only the exact prefix verified against this source. A count or
       // SUM over arbitrary staging could credit a stale or corrupted copy.
       final credited = await _verifiedPrefixBytes(sessionId, rows, shouldPause);
       if (shouldPause()) return;
-      final sourceBytes = owner.read<int>('bytes');
       final remaining = (sourceBytes - credited).clamp(0, sourceBytes);
       final available = await freeBytes();
       // Keep one full source-sized allowance for clearing the blob in WAL;
@@ -152,15 +216,17 @@ final class ChatMessageMigrationRepo {
         if (shouldPause()) return;
         var end = copied;
         var bytes = 0;
-        while (end < rows.length &&
-            end - copied < _batchCount &&
-            bytes < _batchBytes) {
-          bytes += rows[end].json.length * 3;
+        while (end < rows.length && end - copied < _batchCount) {
+          final next = rows[end].bytes;
+          if (end > copied && bytes + next > _batchBytes) break;
+          bytes += next;
           end++;
         }
         final start = copied;
-        final result = await db.transaction<List<int>>(() async {
+        final result = await db.transaction<List<int>?>(() async {
+          if (shouldPause()) return null;
           await requireSource();
+          if (shouldPause()) return null;
           final query = db.select(db.chatMessageRows)
             ..where(
               (r) =>
@@ -170,6 +236,7 @@ final class ChatMessageMigrationRepo {
             ..orderBy([(r) => OrderingTerm.asc(r.positionKey)])
             ..limit(end - start);
           final staged = await query.get();
+          if (shouldPause()) return null;
           var matching = 0;
           while (matching < staged.length &&
               _matches(
@@ -205,6 +272,7 @@ final class ChatMessageMigrationRepo {
           );
           return _stageIds(sessionId, after: start, through: end);
         });
+        if (result == null) return;
         verifiedRowIds.addAll(result);
         copied = end;
         onProgress(copied, rows.length);
@@ -256,6 +324,7 @@ final class ChatMessageMigrationRepo {
             'Chat history is not readable by SQL consumers',
           );
         }
+        if (shouldPause()) throw const _PausePublication();
         final changed = await db.customUpdate(
           '''
           UPDATE chat_sessions SET messages_json='[]' WHERE session_id=? AND rowid=?
@@ -272,7 +341,10 @@ final class ChatMessageMigrationRepo {
         if (changed != 1) {
           throw StateError('Chat history changed; retry migration');
         }
+        if (shouldPause()) throw const _PausePublication();
       });
+    } on _PausePublication {
+      // Throw inside the transaction, so readers cannot see half a switch.
     } finally {
       running.remove(sessionId);
     }
@@ -301,7 +373,7 @@ final class ChatMessageMigrationRepo {
         if (count >= rows.length || !_matches(row, rows[count], count)) {
           return bytes;
         }
-        bytes += utf8.encode(rows[count].json).length + 1;
+        bytes += rows[count].bytes + 1;
         count++;
       }
     }
@@ -358,7 +430,13 @@ final class ChatMessageMigrationRepo {
       row.messageJson == message.json;
 }
 
-typedef _Prepared = ({String id, String role, int? timestamp, String json});
+typedef _Prepared = ({
+  String id,
+  String role,
+  int? timestamp,
+  String json,
+  int bytes,
+});
 
 // Return a closure whose isolate captures only the source, not the database.
 List<_Prepared> Function() _prepareSource(String blob) => () {
@@ -373,7 +451,12 @@ _Prepared _prepareMessage(Object? raw) {
   if (raw is! Map<String, dynamic>) {
     throw const FormatException('Expected a chat message object');
   }
-  final message = ChatMessage.fromJson(raw);
+  final ChatMessage message;
+  try {
+    message = ChatMessage.fromJson(raw);
+  } on TypeError {
+    throw const FormatException('Invalid chat message shape');
+  }
   final timestamp = raw['timestamp'];
   if (message.role.isEmpty ||
       (timestamp != null && timestamp is! int) ||
@@ -381,11 +464,18 @@ _Prepared _prepareMessage(Object? raw) {
     throw const FormatException('Invalid chat message projection');
   }
   // Retain original JSON values, including extensions unknown to the codec.
+  final String json;
+  try {
+    json = jsonEncode(raw);
+  } on JsonUnsupportedObjectError {
+    throw const FormatException('Invalid chat message JSON value');
+  }
   return (
     id: message.id,
     role: message.role,
     timestamp: message.timestamp,
-    json: jsonEncode(raw),
+    json: json,
+    bytes: utf8.encode(json).length,
   );
 }
 
@@ -428,10 +518,14 @@ Future<int> chatMessageMigrationFreeBytes(AppDatabase db) async {
   }
   if (!Platform.isAndroid && !Platform.isLinux && !Platform.isMacOS) return 0;
   final command = Platform.isAndroid ? '/system/bin/df' : '/bin/df';
-  final result = await Process.run(command, [
-    if (Platform.isAndroid) '-k' else '-kP',
-    path,
-  ]);
+  final result =
+      await Process.run(command, [
+        if (Platform.isAndroid) '-k' else '-kP',
+        path,
+      ]).timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => ProcessResult(0, 1, '', ''),
+      );
   if (result.exitCode != 0) return 0;
   final lines = (result.stdout as String).trim().split('\n');
   if (lines.length < 2) return 0;

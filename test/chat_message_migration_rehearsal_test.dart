@@ -235,18 +235,27 @@ Future<Map<String, Object?>> _run(
       final revisionBefore = await _sourceRevision(db, sessionId);
       var batches = 0;
       final watch = Stopwatch()..start();
-      await migration.migrate(
-        sessionId,
-        freeBytes: () async => free,
-        shouldPause: () => false,
-        onProgress: (copied, _) {
-          if (copied > 0) batches++;
-        },
-      );
+      if (Platform.environment['ASTORIA_CHAT_MIGRATION_REHEARSAL_AUTO'] ==
+          '1') {
+        await migration.migrateOnOpen(
+          sessionId,
+          freeBytes: () => chatMessageMigrationFreeBytes(db),
+          shouldPause: () => false,
+        );
+      } else {
+        await migration.migrate(
+          sessionId,
+          freeBytes: () async => free,
+          shouldPause: () => false,
+          onProgress: (copied, _) {
+            if (copied > 0) batches++;
+          },
+        );
+        report['batches'] = batches;
+      }
       final revisionAfter = await _sourceRevision(db, sessionId);
       report
         ..['migrate_ms'] = watch.elapsedMilliseconds
-        ..['batches'] = batches
         ..['status_after'] = (await migration.status(sessionId)).name
         ..['raw_after'] = _digest(
           (await storage.loadRawMessagesBySessionId(
