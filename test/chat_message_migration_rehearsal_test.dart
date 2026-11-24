@@ -241,7 +241,11 @@ Future<Map<String, Object?>> _run(
           sessionId,
           freeBytes: () => chatMessageMigrationFreeBytes(db),
           shouldPause: () => false,
+          onProgress: (copied, _) {
+            if (copied > 0) batches++;
+          },
         );
+        report['batches'] = batches;
       } else {
         await migration.migrate(
           sessionId,

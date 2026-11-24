@@ -225,6 +225,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   bool _migrationPreferenceConfirmed = false;
+  bool _chatMigrationBlocking = false;
 
   Future<void> _applySessionPreference() async {
     if (_sessionApplied) return;
@@ -514,6 +515,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     )
                   : null),
         onBack: () {
+          if (_chatMigrationBlocking) return;
           // Dismiss any open overlay first; only navigate up when nothing is
           // open. Order mirrors the precedence the back gesture should follow.
           //
@@ -633,10 +635,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         (widget.forceNewSession || widget.initialSessionIndex != null);
     return ChatOpenMigration(
       key: ValueKey(charId),
-      characterId: charId,
+      onBlockingChanged: (blocking) {
+        if (!mounted || _chatMigrationBlocking == blocking) return;
+        if (blocking) _drawerCtrl.inputFocus.unfocus();
+        setState(() => _chatMigrationBlocking = blocking);
+      },
       sessionId:
           awaitingInitialSession ||
               awaitingMigrationPreference ||
+              chatState?.isGenerating == true ||
               chatStateAsync.isLoading ||
               chatStateAsync.hasError
           ? null

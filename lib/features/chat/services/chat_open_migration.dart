@@ -1,11 +1,11 @@
 import 'dart:async';
 
+import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/repositories/chat_message_migration_repo.dart';
 import '../../../core/state/db_provider.dart';
-import '../../../core/state/session_mutation_gate.dart';
 
 const chatOpenMigrationEnabled = bool.fromEnvironment(
   'ASTORIA_CHAT_AUTOMIGRATION',
@@ -13,33 +13,39 @@ const chatOpenMigrationEnabled = bool.fromEnvironment(
 );
 
 typedef ChatOpenMigrationRunner =
-    Future<void> Function(String sessionId, bool Function() shouldPause);
+    Future<ChatMessageMigrationStatus> Function(
+      String sessionId,
+      bool Function() shouldPause,
+      void Function(int copied, int total) onProgress,
+    );
 
 final chatOpenMigrationRunnerProvider = Provider<ChatOpenMigrationRunner>((
   ref,
 ) {
   final db = ref.watch(appDbProvider);
-  return (id, shouldPause) => ChatMessageMigrationRepo(db).migrateOnOpen(
-    id,
-    shouldPause: () =>
-        shouldPause() || !ref.mounted || ref.read(appDbProvider) != db,
-    freeBytes: () => chatMessageMigrationFreeBytes(db),
-  );
+  return (id, shouldPause, onProgress) =>
+      ChatMessageMigrationRepo(db).migrateOnOpen(
+        id,
+        shouldPause: () =>
+            shouldPause() || !ref.mounted || ref.read(appDbProvider) != db,
+        freeBytes: () => chatMessageMigrationFreeBytes(db),
+        onProgress: onProgress,
+      );
 });
 
-/// Starts only after the selected chat has rendered; never awaits storage work
-/// in the chat load path or changes the widget's visible state.
+/// Starts only after the selected chat has rendered; the chat remains visible
+/// but is temporarily blocked until the best-effort copy is complete.
 class ChatOpenMigration extends ConsumerStatefulWidget {
   const ChatOpenMigration({
     super.key,
-    required this.characterId,
     required this.sessionId,
     required this.child,
+    this.onBlockingChanged,
   });
 
-  final String characterId;
   final String? sessionId;
   final Widget child;
+  final ValueChanged<bool>? onBlockingChanged;
 
   @override
   ConsumerState<ChatOpenMigration> createState() => _ChatOpenMigrationState();
@@ -48,21 +54,25 @@ class ChatOpenMigration extends ConsumerStatefulWidget {
 class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   final _binding = WidgetsBinding.instance;
   late final AppLifecycleListener _lifecycle;
-  late final void Function() _unlistenSelection;
   bool _visible = false;
   bool _started = false;
+  bool _blocking = false;
+  bool _preparing = false;
+  bool _failed = false;
+  bool _finishedForSession = false;
+  int _copied = 0;
+  int _total = 0;
   int _epoch = 0;
 
   @override
   void initState() {
     super.initState();
-    _unlistenSelection = ref
-        .read(sessionMutationGateProvider)
-        .onSelectionStarted(widget.characterId, () => _epoch++);
     _lifecycle = AppLifecycleListener(
       onStateChange: (state) {
         if (state != AppLifecycleState.resumed) {
           _epoch++;
+          _started = false;
+          _setBlocking(false);
         } else {
           _schedule();
         }
@@ -85,6 +95,11 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     if (oldWidget.sessionId == widget.sessionId) return;
     _epoch++;
     _started = false;
+    _failed = false;
+    _finishedForSession = false;
+    _copied = 0;
+    _total = 0;
+    _setBlocking(false);
     _schedule();
   }
 
@@ -92,6 +107,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     final id = widget.sessionId;
     if (id == null ||
         _started ||
+        _finishedForSession ||
         !_visible ||
         _binding.lifecycleState != AppLifecycleState.resumed) {
       return;
@@ -100,6 +116,9 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     _binding.addPostFrameCallback((_) {
       if (!mounted || _started || epoch != _epoch) return;
       _started = true;
+      _failed = false;
+      _preparing = true;
+      _setBlocking(true);
       unawaited(_run(id, epoch));
     });
     _binding.ensureVisualUpdate();
@@ -107,28 +126,135 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
 
   Future<void> _run(String id, int epoch) async {
     try {
-      await ref.read(chatOpenMigrationRunnerProvider)(
+      await _binding.endOfFrame;
+      if (!mounted || epoch != _epoch) return;
+      final result = await ref.read(chatOpenMigrationRunnerProvider)(
         id,
         () =>
             !mounted ||
             epoch != _epoch ||
             !_visible ||
             _binding.lifecycleState != AppLifecycleState.resumed,
+        (copied, total) {
+          if (!mounted || epoch != _epoch) return;
+          setState(() {
+            _preparing = false;
+            _copied = copied;
+            _total = total;
+          });
+        },
       );
+      if (!mounted || epoch != _epoch) return;
+      if (result != ChatMessageMigrationStatus.rows) {
+        _failed = true;
+      } else {
+        _failed = false;
+      }
     } catch (_) {
-      // A best-effort storage optimization must never surface as a chat error.
-      debugPrint('Chat history migration stopped; will retry on reopen.');
+      if (mounted && epoch == _epoch) _failed = true;
+    } finally {
+      if (mounted && epoch == _epoch) {
+        _started = true;
+        _finishedForSession = true;
+        _preparing = false;
+        if (_failed) {
+          setState(() {});
+        } else {
+          _setBlocking(false);
+        }
+      }
     }
+  }
+
+  void _continueLegacy() {
+    _failed = false;
+    _setBlocking(false);
+  }
+
+  void _setBlocking(bool value) {
+    if (_blocking == value) return;
+    _blocking = value;
+    widget.onBlockingChanged?.call(value);
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _epoch++;
-    _unlistenSelection();
+    widget.onBlockingChanged?.call(false);
     _lifecycle.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    if (!_blocking) return widget.child;
+    final scheme = Theme.of(context).colorScheme;
+    final progress = _total > 0 ? (_copied / _total).clamp(0.0, 1.0) : null;
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (_, _) => KeyEventResult.handled,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          const ModalBarrier(dismissible: false, color: Color(0x99000000)),
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Material(
+                color: scheme.surface,
+                borderRadius: BorderRadius.circular(18),
+                elevation: 12,
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'chat_message_migration.blocking_title'.tr(),
+                        style: Theme.of(context).textTheme.titleMedium,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 18),
+                      LinearProgressIndicator(value: progress),
+                      const SizedBox(height: 12),
+                      Text(
+                        _preparing || _total == 0
+                            ? 'chat_message_migration.blocking_preparing'.tr()
+                            : 'chat_message_migration.progress'.tr(
+                                namedArgs: {
+                                  'copied': '$_copied',
+                                  'total': '$_total',
+                                },
+                              ),
+                        textAlign: TextAlign.center,
+                      ),
+                      if (_failed) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          'chat_message_migration.blocking_failed'.tr(),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: scheme.error),
+                        ),
+                        const SizedBox(height: 14),
+                        TextButton(
+                          key: const ValueKey('continue-legacy'),
+                          onPressed: _continueLegacy,
+                          child: Text(
+                            'chat_message_migration.continue_legacy'.tr(),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

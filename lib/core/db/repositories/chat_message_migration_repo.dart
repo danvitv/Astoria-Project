@@ -35,15 +35,28 @@ final class ChatMessageMigrationRepo {
   /// Best effort for the currently opened session; no scan of other chats.
   /// A newly opened chat may wait for the previous attempt to reach a safe
   /// boundary, without keeping its screen waiting.
-  Future<void> migrateOnOpen(
+  Future<ChatMessageMigrationStatus> migrateOnOpen(
     String sessionId, {
     required bool Function() shouldPause,
     required Future<int> Function() freeBytes,
+    void Function(int copied, int total)? onProgress,
   }) async {
+    final beforeWaiting = await status(sessionId);
+    if (beforeWaiting == ChatMessageMigrationStatus.rows ||
+        beforeWaiting == ChatMessageMigrationStatus.missing) {
+      return beforeWaiting;
+    }
     while (!shouldPause() && _automaticRun[db] != null) {
       await _automaticRun[db]!.future;
     }
-    if (shouldPause() || (_running[db]?.isNotEmpty ?? false)) return;
+    final current = await status(sessionId);
+    if (current == ChatMessageMigrationStatus.rows ||
+        current == ChatMessageMigrationStatus.missing) {
+      return current;
+    }
+    if (shouldPause() || (_running[db]?.isNotEmpty ?? false)) {
+      return status(sessionId);
+    }
     final done = Completer<void>();
     _automaticRun[db] = done;
     try {
@@ -51,9 +64,10 @@ final class ChatMessageMigrationRepo {
         sessionId,
         freeBytes: freeBytes,
         shouldPause: shouldPause,
-        onProgress: (_, _) {},
+        onProgress: onProgress ?? (_, _) {},
         automatic: true,
       );
+      return status(sessionId);
     } finally {
       _automaticRun[db] = null;
       done.complete();
@@ -161,7 +175,7 @@ final class ChatMessageMigrationRepo {
       }
 
       if (automatic) {
-        if (sourceBytes <= 2 || sourceBytes > _automaticMaxBytes) return;
+        if (sourceBytes > _automaticMaxBytes) return;
         final staged =
             await status(sessionId) == ChatMessageMigrationStatus.paused;
         if (shouldPause() ||

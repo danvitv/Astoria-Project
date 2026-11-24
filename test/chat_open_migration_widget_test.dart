@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:glaze_flutter/core/state/session_mutation_gate.dart';
+import 'package:glaze_flutter/core/db/repositories/chat_message_migration_repo.dart';
 import 'package:glaze_flutter/features/chat/services/chat_open_migration.dart';
 
 void main() {
@@ -12,20 +12,24 @@ void main() {
     (tester) async {
       final attempts = <String>[];
       final pauses = <bool Function()>[];
-      final migration = Completer<void>();
-      final gate = SessionMutationGate();
-      addTearDown(gate.dispose);
+      final migration = Completer<ChatMessageMigrationStatus>();
+      final blocking = <bool>[];
+      var actions = 0;
       final session = ValueNotifier<String?>(null);
       addTearDown(session.dispose);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            sessionMutationGateProvider.overrideWithValue(gate),
-            chatOpenMigrationRunnerProvider.overrideWithValue((id, pause) {
+            chatOpenMigrationRunnerProvider.overrideWithValue((
+              id,
+              pause,
+              progress,
+            ) {
               expect(find.text('Open chat'), findsOneWidget);
               attempts.add(id);
               pauses.add(pause);
+              progress(1, 3);
               return migration.future;
             }),
           ],
@@ -33,9 +37,20 @@ void main() {
             home: ValueListenableBuilder(
               valueListenable: session,
               builder: (_, id, _) => ChatOpenMigration(
-                characterId: 'character',
                 sessionId: id,
-                child: const Scaffold(body: Text('Open chat')),
+                onBlockingChanged: blocking.add,
+                child: Scaffold(
+                  body: Column(
+                    children: [
+                      const Text('Open chat'),
+                      TextButton(
+                        key: const ValueKey('chat-action'),
+                        onPressed: () => actions++,
+                        child: const Text('Action'),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -43,30 +58,68 @@ void main() {
       );
       expect(attempts, isEmpty);
       session.value = 'first';
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(attempts, ['first']);
+      expect(blocking.last, isTrue);
       expect(pauses.first(), isFalse);
+      await tester.tap(
+        find.byKey(const ValueKey('chat-action')),
+        warnIfMissed: false,
+      );
+      expect(actions, 0);
       await tester.pump();
       expect(attempts, ['first']);
-      final selection = gate.trySelection('character')!;
-      expect(pauses.first(), isTrue);
-      selection.release();
       session.value = 'second';
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(attempts, ['first', 'second']);
       expect(pauses.first(), isTrue);
       expect(pauses.last(), isFalse);
+      expect(blocking.last, isTrue);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       expect(pauses.last(), isTrue);
+      expect(blocking.last, isFalse);
       session.value = 'third';
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(attempts, ['first', 'second']);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(attempts, ['first', 'second', 'third']);
+      migration.complete(ChatMessageMigrationStatus.rows);
+      await tester.pumpAndSettle();
+      expect(blocking.last, isFalse);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(pauses.last(), isTrue);
-      migration.complete();
     },
   );
+
+  testWidgets('failed migration can unlock chat without changing storage', (
+    tester,
+  ) async {
+    var blocking = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          chatOpenMigrationRunnerProvider.overrideWithValue(
+            (_, _, _) async => ChatMessageMigrationStatus.legacy,
+          ),
+        ],
+        child: MaterialApp(
+          home: ChatOpenMigration(
+            sessionId: 'legacy',
+            onBlockingChanged: (value) => blocking = value,
+            child: const Scaffold(body: Text('Original history')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(blocking, isTrue);
+    expect(find.byKey(const ValueKey('continue-legacy')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('continue-legacy')));
+    expect(blocking, isFalse);
+    expect(find.text('Original history'), findsOneWidget);
+  });
 }

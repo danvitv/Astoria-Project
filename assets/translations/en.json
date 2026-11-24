@@ -755,6 +755,10 @@
   "btn_reload": "Reload",
   "action_export_chat": "Export Chat (JSONL)",
   "chat_message_migration": {
+    "blocking_title": "Preparing this chat",
+    "blocking_preparing": "Checking and moving messages…",
+    "blocking_failed": "The messages were not moved. The original chat is safe.",
+    "continue_legacy": "Continue with original chat",
     "session_menu": "Session",
     "title": "Message storage",
     "legacy": "This chat uses the older storage format.",

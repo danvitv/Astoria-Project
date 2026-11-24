@@ -755,6 +755,10 @@
   "btn_reload": "Перезагрузить",
   "action_export_chat": "Экспорт чата (JSONL)",
   "chat_message_migration": {
+    "blocking_title": "Подготавливаем чат",
+    "blocking_preparing": "Проверяем и переносим сообщения…",
+    "blocking_failed": "Не удалось перенести сообщения. Исходный чат сохранён.",
+    "continue_legacy": "Продолжить со старой историей",
     "session_menu": "Сессия",
     "title": "Хранение сообщений",
     "legacy": "Этот чат использует старый формат хранения.",
