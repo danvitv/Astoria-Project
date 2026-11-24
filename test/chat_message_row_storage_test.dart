@@ -22,6 +22,73 @@ void main() {
 
   tearDown(() async => db.close());
 
+  test(
+    'bounded reads keep transcript order and reject a same-count edit',
+    () async {
+      final session = _session().copyWith(
+        messages: [
+          for (var i = 0; i < 8; i++)
+            ChatMessage(id: 'm$i', role: 'user', content: '$i'),
+        ],
+      );
+      await chats.insertIfAbsent(session);
+      final storage = ChatMessageStorageRepo(db);
+      final state = (await storage.stateFor(session.id))!;
+      await db
+          .into(db.chatMessageRows)
+          .insert(
+            ChatMessageRowsCompanion.insert(
+              sessionId: session.id,
+              storageGeneration: state.activeGeneration + 1,
+              positionKey: 1024,
+              messageId: 'm1',
+              role: 'user',
+              messageJson: '{}',
+            ),
+          );
+      final tail = (await storage.readPageBefore(state, limit: 2))!;
+      Iterable<String> ids(List<StoredChatMessage>? entries) =>
+          entries!.map((e) => e.message.id);
+      expect(ids(tail), ['m6', 'm7']);
+      expect(
+        ids(
+          await storage.readPageBefore(
+            state,
+            position: tail.first.row.positionKey,
+            limit: 2,
+          ),
+        ),
+        ['m4', 'm5'],
+      );
+      final exact = (await storage.readByIds(state, {'m6', 'absent', 'm1'}))!;
+      expect(ids(exact), ['m1', 'm6']);
+      expect(
+        ids(
+          await storage.readPageAfter(
+            state,
+            position: exact.first.row.positionKey,
+            limit: 2,
+          ),
+        ),
+        ['m2', 'm3'],
+      );
+      await chats.mutateMessage(
+        sessionId: session.id,
+        messageId: 'm1',
+        updatedAt: 42,
+        mutate: (message) => message.copyWith(content: 'edited'),
+      );
+      final current = (await storage.stateFor(session.id))!;
+      expect(current.messageCount, state.messageCount);
+      expect(await storage.readPageBefore(state, limit: 1), isNull);
+      expect(await storage.readByIds(state, {'m1'}), isNull);
+      expect(
+        (await storage.readByIds(current, {'m1'}))!.single.message.content,
+        'edited',
+      );
+    },
+  );
+
   test('insertIfAbsent creates an exact row-backed session', () async {
     final session = _session();
 
@@ -229,37 +296,41 @@ void main() {
     },
   );
 
-  test('backend-neutral reads and SQL projections reject damaged rows', () async {
-    final session = _session();
-    await chats.insertIfAbsent(session);
-    final storage = ChatMessageStorageRepo(db);
+  test(
+    'backend-neutral reads and SQL projections reject damaged rows',
+    () async {
+      final session = _session();
+      await chats.insertIfAbsent(session);
+      final storage = ChatMessageStorageRepo(db);
 
-    expect(
-      (await storage.loadMessagesBySessionId(session.id))!
-          .map((message) => message.content),
-      ['first', 'second'],
-    );
-    await (db.update(db.chatMessageRows)
-          ..where((row) => row.sessionId.equals(session.id))
-          ..where((row) => row.positionKey.equals(2048)))
-        .write(const ChatMessageRowsCompanion(role: Value('system')));
+      expect(
+        (await storage.loadMessagesBySessionId(
+          session.id,
+        ))!.map((message) => message.content),
+        ['first', 'second'],
+      );
+      await (db.update(db.chatMessageRows)
+            ..where((row) => row.sessionId.equals(session.id))
+            ..where((row) => row.positionKey.equals(2048)))
+          .write(const ChatMessageRowsCompanion(role: Value('system')));
 
-    await expectLater(
-      storage.loadMessagesBySessionId(session.id),
-      throwsA(isA<StateError>()),
-    );
-    final projected = await db
-        .customSelect(
-          '''
+      await expectLater(
+        storage.loadMessagesBySessionId(session.id),
+        throwsA(isA<StateError>()),
+      );
+      final projected = await db
+          .customSelect(
+            '''
           WITH ${ChatMessageStorageSql.targetPayloadCte('?')}
           SELECT integrity_ok, messages_json FROM chat_message_payloads
           ''',
-          variables: [Variable.withString(session.id)],
-        )
-        .getSingle();
-    expect(projected.read<int>('integrity_ok'), 0);
-    expect(projected.readNullable<String>('messages_json'), isNull);
-  });
+            variables: [Variable.withString(session.id)],
+          )
+          .getSingle();
+      expect(projected.read<int>('integrity_ok'), 0);
+      expect(projected.readNullable<String>('messages_json'), isNull);
+    },
+  );
 }
 
 ChatSession _session({String id = 'session'}) => ChatSession(

@@ -49,6 +49,93 @@ final class ChatMessageStorageRepo {
     _db.chatMessageStorageRows,
   )..where((table) => table.sessionId.equals(sessionId))).getSingleOrNull();
 
+  static const maxReadPage = 128;
+
+  /// Reads an active-generation page in chronological order. Passing a
+  /// position excludes that row; null starts at the newest message. A null
+  /// result means the captured storage state is no longer current.
+  Future<List<StoredChatMessage>?> readPageBefore(
+    ChatMessageStorageStateRow state, {
+    int? position,
+    required int limit,
+  }) => _readWindow(state, position: position, limit: limit, backwards: true);
+
+  /// Reads the next rows after a known position, for recall continuity.
+  Future<List<StoredChatMessage>?> readPageAfter(
+    ChatMessageStorageStateRow state, {
+    required int position,
+    required int limit,
+  }) => _readWindow(state, position: position, limit: limit, backwards: false);
+
+  Future<List<StoredChatMessage>?> _readWindow(
+    ChatMessageStorageStateRow state, {
+    required int? position,
+    required int limit,
+    required bool backwards,
+  }) {
+    RangeError.checkValueInInterval(limit, 1, maxReadPage, 'limit');
+    return _readPartial(state, (query) async {
+      if (position != null) {
+        query.where(
+          (t) => backwards
+              ? t.positionKey.isSmallerThanValue(position)
+              : t.positionKey.isBiggerThanValue(position),
+        );
+      }
+      query
+        ..orderBy([
+          (t) => backwards
+              ? OrderingTerm.desc(t.positionKey)
+              : OrderingTerm.asc(t.positionKey),
+        ])
+        ..limit(limit);
+      final rows = await query.get();
+      return backwards ? rows.reversed : rows;
+    });
+  }
+
+  /// Fetches only the requested source rows, with positions and in transcript
+  /// order. Absent IDs are omitted; an obsolete state returns null instead.
+  Future<List<StoredChatMessage>?> readByIds(
+    ChatMessageStorageStateRow state,
+    Set<String> ids,
+  ) {
+    RangeError.checkValueInInterval(ids.length, 0, maxReadPage, 'ids.length');
+    final requested = List<String>.of(ids);
+    return _readPartial(state, (query) async {
+      if (requested.isEmpty) return const [];
+      query
+        ..where((t) => t.messageId.isIn(requested))
+        ..orderBy([(t) => OrderingTerm.asc(t.positionKey)])
+        ..limit(maxReadPage + 1);
+      final rows = await query.get();
+      if (rows.length > maxReadPage) {
+        throw StateError('Too many rows for the requested chat message IDs');
+      }
+      return rows;
+    });
+  }
+
+  Future<List<StoredChatMessage>?> _readPartial(
+    ChatMessageStorageStateRow state,
+    Future<Iterable<ChatMessageRow>> Function(
+      SimpleSelectStatement<$ChatMessageRowsTable, ChatMessageRow>,
+    )
+    read,
+  ) async {
+    final rows = await _db.transaction(() async {
+      if (await stateFor(state.sessionId) != state) return null;
+      return read(
+        _db.select(_db.chatMessageRows)..where(
+          (t) =>
+              t.sessionId.equals(state.sessionId) &
+              t.storageGeneration.equals(state.activeGeneration),
+        ),
+      );
+    });
+    return rows == null ? null : _decodeOrderedRows(state.sessionId, rows);
+  }
+
   Future<List<ChatMessage>?> loadMessagesBySessionId(String sessionId) async {
     final rawMessages = await loadRawMessagesBySessionId(sessionId);
     if (rawMessages == null) return null;
@@ -445,13 +532,18 @@ final class ChatMessageStorageRepo {
     if (rows.length != state.messageCount) {
       throw StateError('Chat message count mismatch for ${state.sessionId}');
     }
+    return _decodeOrderedRows(state.sessionId, rows);
+  }
+
+  List<StoredChatMessage> _decodeOrderedRows(
+    String sessionId,
+    Iterable<ChatMessageRow> rows,
+  ) {
     var previousPosition = 0;
     final stored = <StoredChatMessage>[];
     for (final row in rows) {
       if (row.positionKey <= previousPosition) {
-        throw StateError(
-          'Chat message order is invalid for ${state.sessionId}',
-        );
+        throw StateError('Chat message order is invalid for $sessionId');
       }
       previousPosition = row.positionKey;
       final decoded = jsonDecode(row.messageJson);
@@ -462,9 +554,7 @@ final class ChatMessageStorageRepo {
       if (message.id != row.messageId ||
           message.role != row.role ||
           message.timestamp != row.messageTimestamp) {
-        throw StateError(
-          'Chat message projection mismatch for ${state.sessionId}',
-        );
+        throw StateError('Chat message projection mismatch for $sessionId');
       }
       stored.add(StoredChatMessage(row, message));
     }
