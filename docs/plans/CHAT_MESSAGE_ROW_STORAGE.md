@@ -304,7 +304,9 @@ consumer либо намеренный metadata reader. Просто замен�
 - Добавить parity-тесты; production sessions всё ещё legacy.
 
 **Выход:** обе формы дают идентичный упорядоченный `List<ChatMessage>`, schema
-upgrade быстрый и не зависит от размера истории.
+upgrade быстрый и не зависит от размера истории. **Sync-проверка:** export/hash
+legacy и row-backed сессии совпадает по протоколу; pull каждой формы в пустую
+копию восстанавливает тот же список и anchors.
 
 ### Срез B — row writes для новых сессий
 
@@ -318,6 +320,8 @@ upgrade быстрый и не зависит от размера истории
 
 **Выход:** полный пользовательский chat flow работает без `messages_json` у
 новой сессии; mutation одного сообщения не декодирует и не пишет остальные.
+**Sync-проверка:** push/pull новой row-backed сессии, повторный merge без drift,
+Delete/Clear tombstone и повторный sync без восстановления удалённых сообщений.
 
 ### Срез C — lazy migration legacy-сессий
 
@@ -347,7 +351,11 @@ native executor на Windows и в Android x86_64 rehearsal. Автомигра�
   один раз вместо тихого завершения без staging.
 
 **Выход:** копия реальной 89-МБ сессии мигрируется, повторно открывается и
-проходит Delete → Regenerate без semantic drift.
+проходит Delete → Regenerate без semantic drift. **Sync-проверка:** push migrated
+row-backed payload, pull/merge в отдельную БД, сравнение сообщений и
+tracker/canon/provenance; проверить, что прежний cloud hash/page set не оставляет
+восстанавливаемый устаревший transcript. Отдельно подтвердить политику `.pages`
+GC; сама миграция не должна удалять cloud pages.
 
 ### Срез D — bounded reads
 
@@ -370,6 +378,10 @@ native executor на Windows и в Android x86_64 rehearsal. Автомигра�
 
 **Выход:** preparation и пиковая память не обязаны масштабироваться со всем
 89-МБ payload, когда модель использует только ограниченное окно.
+**Sync-проверка:** bounded UI/prompt/Raw Recall не меняют sync contract; проверить
+push → pull → prompt candidate/source parity для legacy и row-backed history,
+включая удалённый кандидат, новый manifest и сохранение только достижимых
+pages до безопасного GC.
 
 ### Срез E — завершение перехода
 
@@ -378,6 +390,10 @@ native executor на Windows и в Android x86_64 rehearsal. Автомигра�
 - Удалены obsolete blob writers и совместимые только с ними triggers.
 - Legacy column удалять лишь отдельной table-rebuild миграцией, если выигрыш
   оправдывает риск; оставить неиспользуемую колонку допустимо.
+- **Sync-проверка:** обновление старого cloud payload и mixed-version
+  upload/download; проверить tombstones для явных удалений и отдельный GC
+  неиспользуемых page/blob объектов по подтверждённой reachability, не ручную
+  очистку каталога.
 
 ## 9. Проверки и конечный evidence budget
 

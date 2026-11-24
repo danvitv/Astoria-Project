@@ -186,7 +186,56 @@ Backup/cloud boundary пока собирает прежний MemoryBook JSON s
 идемпотентно публикует новую схему. Rollback требует сохранённого backup, а не
 устаревшего frozen copy, если оно может воскресить удалённые данные.
 
-### 4.3 Lorebooks и прочие агрегаты
+### 4.3 Ledger reconciliation effects — первый DB-growth implementation target
+
+На read-only snapshot v145 таблица `ledger_reconciliation_effects` занимает
+примерно 497 MB сериализованного payload в 701 строке; около 449 MB — полные
+before/after knowledge snapshots. Каждая операция записывает состояние всех
+knowledge facts, а не только изменения. Это O(R×F) по объёму хранения при R
+reconciliation runs и F накопленных facts, и сильнее соответствует приросту за
+ноябрь, чем один только transcript. 1,402 state occurrences содержат 1,024
+уникальных exact states: content-addressed deduplication сэкономила бы лишь
+около 135 MB на этой копии, поэтому это не полноценное решение роста.
+
+Первый implementation slice должен быть **versioned delta + bounded checkpoint**,
+а не удаление старых эффектов:
+
+```text
+reconciliation_state_checkpoint(
+  session_id, chain_ordinal, state_schema, canonical_state_json,
+  state_hash, created_at)
+  INDEX(session_id, chain_ordinal DESC)
+
+reconciliation_state_transition(
+  run_id PK, session_id, chain_ordinal, checkpoint_id NULL,
+  before_state_hash, after_state_hash, exact_delta_json, effect_hash,
+  created_at)
+  INDEX(session_id, chain_ordinal)
+```
+
+Схема концептуальная: сначала доказать, что delta описывает каждое поле
+`ledger` и `character_knowledge` без потери, включая изменения lifecycle,
+supersedes, cleanup journals и invalidations. Нельзя предполагать, что следующий
+run's `before` равен предыдущему `after`: снимок показал только 8 точных соседних
+совпадений. При внешних изменениях нужен явный bridge delta от прошлого `after`
+к текущему `before`, иначе реконструкция выдумает непрерывность. Каждые K
+переходов и на reset/branch boundary сохранять checkpoint; K выбирается по
+измеренным reconstruction latency и размеру checkpoint. Чтение эффекта
+реконструирует от ближайшего checkpoint, применяет bridge и effect delta и
+проверяет `before/after` hash; repair/restore может восстановить bounded chain.
+Существующий immutable v1 effect остаётся читаемым и backup-compatible до
+завершения versioned rollout; никаких destructive rewrite в текущей базе без
+resumable copy migration и rollback plan.
+
+**Sync gate для этого среза:** versioned export schema сохраняет logical v1
+meaning; проверить push, page-index/pages, pull в пустую БД, merge в БД с
+локальными facts, повторный sync, branch/rollback, explicit session tombstone и
+mixed old/new schema. При смене `.pages` наборов обычное обновление оставит старые
+pages; GC проектируется отдельно и запускается только с reachability+grace
+period. Сначала безопасный serializer/reader + differential parity tests, затем
+resumable migration на disposable копии; никакой cloud GC в первой поставке.
+
+### 4.4 Lorebooks и прочие агрегаты
 
 `lorebooks.entries_json` — следующий явный кандидат на entry rows, если замеры
 подтвердят частые точечные правки/поиск/большие книги. Возможная схема:
@@ -242,22 +291,75 @@ ID при раскрытии (часть уже устроена так, ост�
 0. **Базовые измерения/инвентаризация.** На согласованной disposable копии:
    main/WAL/SHM, `page_count/freelist`, per-table bytes/count/max row; slow
    operation trace: query, JSON, isolate, transaction wall/lock, reactive,
-   frame/RSS. Никакой VACUUM, очистки или правки live DB.
+   frame/RSS. **Sync-проверка:** зафиксировать локальные manifest/payload/page
+   counts и облачные counterparts для затронутых сущностей; сравнить upload,
+   remote manifest и pull на копию. Никакой VACUUM, очистки или правки live DB.
 1. **Единый DB access contract/instrumentation.** Репозиторные bounded API,
    operation labels, timing/row/byte counters; транзакционные правила,
-   cancellation/ownership/CAS и bulk progress. Не вводить общий ORM-wrapper или
-   глобальный cache.
+   cancellation/ownership/CAS и bulk progress. **Sync-проверка:** убедиться, что
+   instrumentation не меняет payload/hash; существующий entity round-trip и
+   tombstone tests остаются зелёными. Не вводить общий ORM-wrapper или глобальный
+   cache.
 2. **Довести chat C и bounded chat D.** C отвечает за безопасное row storage;
    D отделяет chat tail/UI pages от global Raw Recall retrieval, Agent Ops
-   anchor lookups и backup/export streaming. Замерять каждую границу отдельно.
-3. **Memory Book source normalization.** Сначала representative baseline и
+   anchor lookups и backup/export streaming. **Sync-проверка:** legacy и row
+   session дают одинаковый cloud payload/hash; проверить push, pull в пустую
+   копию, merge в уже заполненную, delete/clear tombstones и delete/restore
+   round-trip; проверить, что Raw Recall восстановит source IDs и текст после
+   pull. Замерять каждую границу отдельно.
+3. **Ledger reconciliation state compaction.** Сначала versioned delta/checkpoint
+   codec и точные reconstruction/parity tests; затем resumable local migration
+   и обновлённый sync/backup contract. **Sync gate:** push/pull/merge, hash parity,
+   rollback/branch, mixed schema, explicit tombstones; никакого GC старых cloud
+   pages до отдельной проверки reachability.
+4. **Memory Book source normalization.** Сначала representative baseline и
    contracts/tests; затем state/entry/draft/revision rows + resumable migration,
    backup/sync adapters, mutation APIs и complete lifecycle/branch/rollback.
-4. **Остальные подтверждённые горячие агрегаты.** Отдельные решения для lorebook
+   **Sync-проверка:** aggregate legacy и normalized local state сериализуются в
+   один совместимый/versioned cloud contract; проверить upload → remote
+   manifest/pages → pull/merge → approval/edit/delete/branch, tombstones и
+   повторный sync без resurrection дубликатов.
+5. **Остальные подтверждённые горячие агрегаты.** Отдельные решения для lorebook
    entries, тяжёлых Agent Ops payloads и любых иных кандидатов только после
-   таблицы evidence. Не трогать компактные/immutable JSON по умолчанию.
-5. **Удаление legacy paths.** Только после всех поддерживаемых legacy shapes,
+   таблицы evidence. **Sync-проверка обязательна отдельно для каждого выбранного
+   домена:** payload parity, pull/merge в disposable DB, точечное удаление и
+   tombstone/cleanup. Не трогать компактные/immutable JSON по умолчанию.
+6. **Удаление legacy paths.** Только после всех поддерживаемых legacy shapes,
    backup/restore/sync/downgrade, mixed-version policy и реальных device checks.
+   **Sync-проверка:** upgrade старого cloud payload, round-trip с актуальным и
+   предыдущим поддерживаемым schema/protocol, удаление legacy remote objects по
+   явному протоколу и подтверждение, что старый клиент не воскресит их.
+
+### Sync и облачная очистка — обязательный gate каждого среза
+
+Локальное удаление/компактизация **не означает**, что облачный объект удалён.
+Для reconciliation state текущий sync публикует один `reconciliation_state`
+manifest entry на сессию; большие payloads раскладываются в неизменяемые
+content-addressed `.pages`, а индекс указывает используемые страницы. Обычное
+обновление публикует новый индекс и намеренно оставляет старые страницы для
+параллельных/старых читателей. Удаление сущности с явным tombstone вызывает
+удаление основного cloud file и её `.pages`. Поэтому обычная компактизация
+может оставить orphan pages; sync сам не собирает их при каждом обновлении.
+
+Перед любым cloud GC нужно проектировать и тестировать: вычисление достижимых
+pages по подтверждённому опубликованному индексу, защитный срок/границу старых
+читателей, обработку конкурентной публикации, dry-run отчёт (количество/байты и
+объекты-кандидаты), retry и восстановление. Удалять разрешено только после
+публикации и проверки нового manifest и при доказанной недостижимости; tombstone
+удаление целой сущности остаётся отдельным путём. Не просить пользователя
+чистить облако вручную и не запускать cloud cleanup без отдельного dry-run,
+явного протокола и подтверждения.
+
+Для каждого среза синк-проверка — это не только unit test сериализатора:
+
+1. локальный source → экспортированный payload/hash/manifest;
+2. upload через существующий transport, включая paging и reusable pages;
+3. чтение cloud manifest и всех указанных страниц;
+4. pull/merge в пустую и в существующую disposable БД;
+5. повторный sync идемпотентен, не меняет смысл и не возвращает удалённые
+   строки;
+6. edit/delete/clear/branch порождают правильные tombstones/замены, а облачные
+   объекты удаляются только по правилам владельца.
 
 Срезы могут идти поэтапно и частично параллельно только при непересекающихся
 владельцах; schema/DB write ownership не дублируется. Существующие принятые
@@ -269,6 +371,9 @@ ID при раскрытии (часть уже устроена так, ост�
 oracle, race/failure cases, migration interruption/resume и один повторяемый
 до/после сценарий на одной копии. Измерять p50/p95, transaction duration,
 read/write bytes, decode/encode count, isolate payload, peak RSS, WAL/DB size.
+Критерий поставки включает соответствующий sync-gate из раздела выше: push/pull,
+merge, idempotency, deletion/tombstone и cloud-page retention/cleanup, когда они
+затронуты.
 Показывать host/test и physical-device/profile отдельно. Называть успехом только
 свой критерий; не требовать полного DB рефактора, чтобы принять независимую
 безопасную поставку. Если после двух целевых исправлений упираемся в один

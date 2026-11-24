@@ -74,7 +74,9 @@ instructions for the maintainer to gather these figures locally.
 **Decision output:** name the top contributors by bytes and classify growth as
 live payload, temporary staging/WAL, indexes/overhead, freelist, or unknown.
 Proceed to cleanup only for a confirmed derived/rebuildable category with a
-defined retention and recovery policy.
+defined retention and recovery policy. **Sync check:** compare local entity size/hash
+with its manifest and remote payload/page index; distinguish current reachable data
+from cloud-retained historical pages before proposing GC.
 
 ### 2. Measure screen latency independently from storage size
 
@@ -92,13 +94,14 @@ measure frame times and main-isolate work. No provider/network call is needed.
 **Decision output:** identify the dominant stage for each repro and the smallest
 bounded query/subscription/rendering boundary that can change it. If the DB query
 is fast but the screen still lags, do not redesign storage to treat a rendering
-problem.
+problem. **Sync check:** the read-only/performance path must not enqueue writes,
+change sync hashes or create remote work; verify manifest and cloud payload hashes
+are unchanged across the measurement.
 
 ### 3. Finish and evaluate the active message-row slice
 
-Coordinate with the agent already implementing
-`CHAT_MESSAGE_ROW_STORAGE.md`; do not edit its in-flight schema, migration, repo,
-or tests from this plan. At its slice boundaries, verify on a disposable copy:
+The chat row-storage implementation is accepted; do not restart A–C. For any
+follow-up boundary in `CHAT_MESSAGE_ROW_STORAGE.md`, verify on a disposable copy:
 
 - A successful migration removes the old large history blob after verified,
   atomic publication; interrupted staging remains resumable and invisible to
@@ -112,6 +115,10 @@ or tests from this plan. At its slice boundaries, verify on a disposable copy:
 - Large-chat open, Agent Ops reads, and prompt preparation are tested separately:
   row storage alone does not make full-list UI hydration or an unbounded prompt
   read cheap.
+- **Sync check:** legacy and row-backed sessions preserve the expected cloud
+  contract; verify push, page-index publication, pull/merge into a disposable DB,
+  delete/clear tombstones, and no resurrection on repeated sync. Old `.pages` are
+  not assumed to disappear on ordinary updates.
 
 Do not compact/normalize message JSON or drop compatibility data merely to make
 the file smaller until round-trip, backup/restore, sync, downgrade, and recovery
@@ -138,6 +145,11 @@ Prioritize according to evidence, in this order:
 
 Each change gets a before/after measurement on the same fixture and focused
 regression coverage for its affected repository, state, or rendering boundary.
+**Sync check for each change:** prove a read-path-only optimization leaves
+manifest/payload identity unchanged; a storage-shape change also passes
+upload/download/merge parity and explicit delete/tombstone handling. If it changes
+page/blob layout, account for unreachable remote objects and test planned GC rather
+than assuming sync prunes them.
 
 **Agent Ops first measurement:** the default Reconciler tab loads the full chat
 to compute message ordinals and find the next actionable Ledger target. It also
@@ -222,6 +234,10 @@ the screen opens.
   and (7) a message deletion/reorder invalidating the cursor and forcing a
   refresh. Assert both the displayed `messages N–M` label and the remaining
   count, not only row order.
+- **Sync check:** paging/cursor changes are read-only and do not alter snapshot
+  collection hashes. Push/pull into a disposable DB preserves snapshot anchors;
+  deleting a session still emits the owner tombstone, while page fetch/cursor
+  invalidation never does.
 - **To check before implementation:** keep the Reconciler debug-run semantics
   decision from section 4; and keep this off the files the chat-storage agent is
   editing.
@@ -242,6 +258,9 @@ the screen opens.
   a repeatable improvement; unrelated subsystems are not bundled into it.
 - The user-visible report distinguishes established results, hypotheses, and
   remaining device-only validation.
+- Every delivered item records its sync result: parity/hash, pull/merge and
+  idempotency where relevant, deletion tombstone behavior, and remote page/blob
+  retention or GC when the storage shape changes.
 
 ## Constraints and non-goals
 
