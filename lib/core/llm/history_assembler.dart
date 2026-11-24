@@ -8,39 +8,32 @@ class HistoryAssembler {
 
   HistoryAssembler(this.macroCtx);
 
-  List<PromptMessage> assemble(List<ChatMessage> history) {
-    if (history.isEmpty) return [];
+  List<PromptMessage> assemble(List<ChatMessage> history) => [
+    for (final message in history) ?assembleMessage(message),
+  ];
 
-    final messages = <PromptMessage>[];
-
-    for (int i = 0; i < history.length; i++) {
-      final msg = history[i];
-      if (msg.isHidden || msg.isTyping) continue;
-      // A finished image block is stored as an `<img data-iig-…>` element
-      // carrying paths into this device's data root. The model has no use for
-      // them, and a model that reads one writes one back — a block pointing at
-      // files that were never generated (INV-IG12). It reads the tag that asked
-      // for the picture instead.
-      final withoutImagePaths = ImageTagMarkup.reduceBlocksToInstructions(
-        msg.content,
-      );
-      final macroResult = replaceMacros(withoutImagePaths, macroCtx);
-      final normalized = _normalizeUnderscoreEmphasis(macroResult.text);
-      messages.add(
-        PromptMessage(
-          role: msg.role,
-          content: normalized,
-          reasoningContent: msg.reasoning,
-          isHistory: true,
-          sourceMessageId: msg.id,
-          // The eye toggle on an attachment hides it from the model only —
-          // the bubble keeps rendering it. Default is visible.
-          imagePaths: msg.imageHidden ? const [] : msg.attachments,
-        ),
-      );
-    }
-
-    return messages;
+  PromptMessage? assembleMessage(ChatMessage msg) {
+    if (msg.isHidden || msg.isTyping) return null;
+    // A finished image block is stored as an `<img data-iig-…>` element
+    // carrying paths into this device's data root. The model has no use for
+    // them, and a model that reads one writes one back — a block pointing at
+    // files that were never generated (INV-IG12). It reads the tag that asked
+    // for the picture instead.
+    final withoutImagePaths = ImageTagMarkup.reduceBlocksToInstructions(
+      msg.content,
+    );
+    final macroResult = replaceMacros(withoutImagePaths, macroCtx);
+    final normalized = _normalizeUnderscoreEmphasis(macroResult.text);
+    return PromptMessage(
+      role: msg.role,
+      content: normalized,
+      reasoningContent: msg.reasoning,
+      isHistory: true,
+      sourceMessageId: msg.id,
+      // The eye toggle on an attachment hides it from the model only —
+      // the bubble keeps rendering it. Default is visible.
+      imagePaths: msg.imageHidden ? const [] : msg.attachments,
+    );
   }
 }
 

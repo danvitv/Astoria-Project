@@ -253,31 +253,22 @@ class ContextCalculator {
     List<PromptMessage> messages,
     int budget,
   ) {
-    final kept = <PromptMessage>[];
-    var used = 0;
-    final includeAllReasoning = reasoningHistoryCount == -1;
-    var remainingReasoning = reasoningHistoryCount;
-
-    for (int i = messages.length - 1; i >= 0; i--) {
-      final message = messages[i];
-      var tokens = estimateTokens(message.content);
-      final reasoning = message.reasoningContent?.trim();
-      final includesReasoning =
-          (includeAllReasoning || remainingReasoning > 0) &&
-          message.role == 'assistant' &&
-          reasoning?.isNotEmpty == true;
-      if (includesReasoning && !excludeReasoningFromContextBudget) {
-        tokens += estimateTokens(reasoning!);
-      }
-      if (used + tokens > budget) break;
-      used += tokens;
-      kept.insert(0, message);
-      if (includesReasoning && !includeAllReasoning) remainingReasoning--;
+    final trim = startSlidingHistoryTrim(budget);
+    for (final message in messages.reversed) {
+      if (!trim.addOlder(message)) break;
     }
-
-    final cutoff = messages.length - kept.length;
-    return (kept, cutoff);
+    return (trim.keptHistory, messages.length - trim.keptCount);
   }
+
+  /// Starts the sliding trim primitive used by the full compiler. Callers
+  /// feeding pages must supply already-assembled messages, newest first, and
+  /// the resolved history budget (after static blocks and reserves).
+  SlidingHistoryTrim startSlidingHistoryTrim(int historyBudget) =>
+      SlidingHistoryTrim._(
+        historyBudget,
+        reasoningHistoryCount,
+        excludeReasoningFromContextBudget,
+      );
 
   int _historyTokens(List<PromptMessage> messages) {
     var tokens = 0;
@@ -295,6 +286,51 @@ class ContextCalculator {
       }
     }
     return tokens;
+  }
+}
+
+/// A contiguous compiled suffix. Once an older message does not fit, no
+/// earlier message may be kept, even when it would fit on its own.
+final class SlidingHistoryTrim {
+  SlidingHistoryTrim._(
+    int budget,
+    int reasoningHistoryCount,
+    this._excludeReasoning,
+  ) : _remainingBudget = budget,
+      _remainingReasoning = reasoningHistoryCount,
+      _includeAllReasoning = reasoningHistoryCount == -1,
+      _isComplete = budget <= 0;
+
+  final bool _excludeReasoning;
+  final bool _includeAllReasoning;
+  final _newestFirst = <PromptMessage>[];
+  int _remainingBudget;
+  int _remainingReasoning;
+  bool _isComplete;
+
+  bool get isComplete => _isComplete;
+  int get keptCount => _newestFirst.length;
+  List<PromptMessage> get keptHistory => _newestFirst.reversed.toList();
+
+  bool addOlder(PromptMessage message) {
+    if (_isComplete) return false;
+    var tokens = estimateTokens(message.content);
+    final reasoning = message.reasoningContent?.trim();
+    final includesReasoning =
+        (_includeAllReasoning || _remainingReasoning > 0) &&
+        message.role == 'assistant' &&
+        reasoning?.isNotEmpty == true;
+    if (includesReasoning && !_excludeReasoning) {
+      tokens += estimateTokens(reasoning!);
+    }
+    if (tokens > _remainingBudget) {
+      _isComplete = true;
+      return false;
+    }
+    _remainingBudget -= tokens;
+    _newestFirst.add(message);
+    if (includesReasoning && !_includeAllReasoning) _remainingReasoning--;
+    return true;
   }
 }
 
