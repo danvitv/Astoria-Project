@@ -41,6 +41,8 @@ class MessageRecallService {
     Set<String> visibleMessageIds = const {},
     Set<String>? allowedSourceMessageIds,
     Map<String, ChatMessage>? sourceMessages,
+    Future<Map<String, ChatMessage>?> Function(Set<String>)? readIndexedSources,
+    Future<bool> Function()? indexedSourcesCurrent,
     CancelToken? cancelToken,
     bool Function()? shouldAbort,
     Set<String> participantAliases = const {},
@@ -84,12 +86,34 @@ class MessageRecallService {
       if (aborted()) return finish(MessageRecallReason.cancelled);
       counters['rows'] = rows.length;
       if (rows.isEmpty) return finish(MessageRecallReason.emptyIndex);
+      final referencedIds = sourceMessages == null
+          ? null
+          : await collectRecallSourceIds(rows);
+      if (aborted()) return finish(MessageRecallReason.cancelled);
+      var verificationSources = sourceMessages;
+      if (referencedIds != null && readIndexedSources != null) {
+        final selected = await readIndexedSources(referencedIds);
+        if (selected == null || aborted()) {
+          return finish(MessageRecallReason.cancelled);
+        }
+        // Keep the original insertion order (including ordinal gaps), but
+        // use only the DB-proven rows for verification in the worker.
+        verificationSources = {
+          for (final entry in sourceMessages!.entries)
+            if (selected.containsKey(entry.key))
+              entry.key: selected[entry.key]!,
+        };
+      }
       final prepared = await prepare(
         RecallPreparationInput(
           rows: rows,
-          sources: sourceMessages,
+          sources: verificationSources,
           allowedIds: allowedSourceMessageIds,
           visibleIds: visibleMessageIds,
+          referencedIds: referencedIds,
+          sourceOrder: identical(verificationSources, sourceMessages)
+              ? null
+              : sourceMessages?.keys,
         ),
       );
       if (aborted()) return finish(MessageRecallReason.cancelled);
@@ -139,6 +163,10 @@ class MessageRecallService {
       // may change while its synchronous CPU job is executing.
       if (aborted()) return finish(MessageRecallReason.cancelled);
       counters.addAll(ranked.counters);
+      if (indexedSourcesCurrent != null && !await indexedSourcesCurrent()) {
+        return finish(MessageRecallReason.cancelled);
+      }
+      if (aborted()) return finish(MessageRecallReason.cancelled);
       if (ranked.matches.isNotEmpty) {
         return finish(
           MessageRecallReason.success,

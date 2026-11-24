@@ -5,6 +5,8 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/chat_message_storage_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/embedding_repo.dart';
 import 'package:glaze_flutter/core/llm/embedding_service.dart';
 import 'package:glaze_flutter/core/llm/chat_message_embedding_service.dart';
@@ -75,6 +77,79 @@ void main() {
         },
       );
     }
+
+    test(
+      'exact sources reject an edited hit and keep an older indexed hit',
+      () async {
+        for (final id in ['old', 'edited']) {
+          await putChunk(
+            entryId: id,
+            messageIds: [id],
+            text: 'user: $id',
+            vector: [1, 0],
+          );
+        }
+        const old = ChatMessage(id: 'old', role: 'user', content: 'old');
+        const edited = ChatMessage(
+          id: 'edited',
+          role: 'user',
+          content: 'changed',
+        );
+        const tail = ChatMessage(
+          id: 'tail',
+          role: 'user',
+          content: 'new query',
+        );
+        final chats = ChatRepo(db);
+        final storage = ChatMessageStorageRepo(db);
+        await chats.insertIfAbsent(
+          ChatSession(
+            id: 's1',
+            characterId: 'character',
+            sessionIndex: 0,
+            updatedAt: 1,
+            messages: [old, edited],
+          ),
+        );
+        final appended = (await chats.appendUserMessageAndClearDraft(
+          sessionId: 's1',
+          message: tail,
+          updatedAt: 2,
+        ))!;
+        final revision = ChatRepo.appendedStorageFor(db, appended)!;
+        Future<MessageRecallResult> recall() => service.recall(
+          sessionId: 's1',
+          currentText: 'new query',
+          recentHistory: [tail],
+          config: const EmbeddingConfig(endpoint: 'test'),
+          sourceMessages: {'old': old, 'edited': edited, 'tail': tail},
+          readIndexedSources: (ids) async {
+            expect(ids, {'old', 'edited'});
+            final rows = await storage.readByIds(revision, ids);
+            return rows == null
+                ? null
+                : {for (final row in rows) row.message.id: row.message};
+          },
+          indexedSourcesCurrent: () async =>
+              await storage.stateFor('s1') == revision,
+        );
+        final result = await recall();
+        expect(result.matches.single.messageIds, ['old']);
+        expect(result.counters['hashRejected'], 1);
+        embedder.beforeResponse = () async {
+          await chats.mutateMessage(
+            sessionId: 's1',
+            messageId: 'old',
+            updatedAt: 3,
+            mutate: (message) =>
+                message.copyWith(content: 'changed during embedding'),
+          );
+        };
+        final stale = await recall();
+        expect(stale.reason, MessageRecallReason.cancelled);
+        expect(stale.matches, isEmpty);
+      },
+    );
 
     test('excludes chunks overlapping visible message ids', () async {
       await putChunk(

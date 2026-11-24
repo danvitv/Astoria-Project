@@ -130,6 +130,15 @@ void main() {
         updatedAt: 10,
       );
       expect(appended?.messages.length, 3);
+      final appendState = ChatRepo.appendedStorageFor(db, appended!);
+      expect(
+        appendState,
+        await ChatMessageStorageRepo(db).stateFor(session.id),
+      );
+      expect(
+        ChatRepo.appendedStorageFor(db, appended.copyWith(draft: 'new')),
+        isNull,
+      );
       final afterAppend = await _rows(db, session.id);
       expect(
         afterAppend.take(2).map((row) => row.rowId),
@@ -143,6 +152,10 @@ void main() {
         mutate: (message) => message.copyWith(content: 'edited'),
       );
       expect(edited?.messages.last.content, 'edited');
+      expect(
+        await ChatMessageStorageRepo(db).readByIds(appendState!, {'tail'}),
+        isNull,
+      );
       final afterEdit = await _rows(db, session.id);
       expect(
         afterEdit.map((row) => row.rowId),

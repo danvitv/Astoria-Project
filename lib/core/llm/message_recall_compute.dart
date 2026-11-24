@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:math' as math;
@@ -15,29 +16,81 @@ import 'message_recall_selection.dart';
 class RecallPreparationInput {
   final List<EmbeddingRow> rows;
   final Map<String, ChatMessage>? sources;
+  final Map<String, int> sourceOrdinals;
   final Set<String>? allowedIds;
   final Set<String> visibleIds;
 
-  RecallPreparationInput({
-    required this.rows,
+  factory RecallPreparationInput({
+    required List<EmbeddingRow> rows,
     Map<String, ChatMessage>? sources,
     Set<String>? allowedIds,
     Set<String> visibleIds = const {},
-  }) : sources = sources == null
-           ? null
-           : Map.unmodifiable({
-               for (final entry in sources.entries)
-                 entry.key: ChatMessage(
-                   id: entry.value.id,
-                   role: entry.value.role,
-                   content: entry.value.content,
-                   isHidden: entry.value.isHidden,
-                   isTyping: entry.value.isTyping,
-                   isError: entry.value.isError,
-                 ),
-             }),
-       allowedIds = allowedIds == null ? null : Set.unmodifiable(allowedIds),
-       visibleIds = Set.unmodifiable(visibleIds);
+    Set<String>? referencedIds,
+    Iterable<String>? sourceOrder,
+  }) {
+    final selected = <String, ChatMessage>{};
+    final ordinals = <String, int>{};
+    if (sources != null) {
+      final referenced =
+          referencedIds ??
+          _referencedSourceIds(rows.map((row) => row.retrievalHintsJson));
+      for (final (ordinal, entry) in sources.entries.indexed) {
+        if (!referenced.contains(entry.key)) continue;
+        final message = entry.value;
+        selected[entry.key] = ChatMessage(
+          id: message.id,
+          role: message.role,
+          content: message.content,
+          isHidden: message.isHidden,
+          isTyping: message.isTyping,
+          isError: message.isError,
+        );
+        if (sourceOrder == null) ordinals[entry.key] = ordinal;
+      }
+      if (sourceOrder != null) {
+        for (final (ordinal, id) in sourceOrder.indexed) {
+          if (selected.containsKey(id)) ordinals[id] = ordinal;
+        }
+      }
+    }
+    return RecallPreparationInput._(
+      rows,
+      sources == null ? null : Map.unmodifiable(selected),
+      Map.unmodifiable(ordinals),
+      allowedIds == null ? null : Set.unmodifiable(allowedIds),
+      Set.unmodifiable(visibleIds),
+    );
+  }
+
+  RecallPreparationInput._(
+    this.rows,
+    this.sources,
+    this.sourceOrdinals,
+    this.allowedIds,
+    this.visibleIds,
+  );
+}
+
+Future<Set<String>> collectRecallSourceIds(List<EmbeddingRow> rows) {
+  // Only metadata crosses this worker boundary, not vectors or chat rows.
+  final hints = rows.map((row) => row.retrievalHintsJson).nonNulls.toList();
+  return Isolate.run(() => _referencedSourceIds(hints));
+}
+
+Set<String> _referencedSourceIds(Iterable<String?> hints) {
+  final ids = <String>{};
+  for (final hint in hints.nonNulls) {
+    try {
+      final decoded = jsonDecode(hint);
+      if (decoded is Map && decoded['messageIds'] is List) {
+        final group = decoded['messageIds'] as List;
+        ids.addAll(group.whereType<String>());
+      }
+    } on FormatException {
+      // The preparation worker remains responsible for rejecting bad metadata.
+    }
+  }
+  return ids;
 }
 
 class PreparedRecallCandidates {
@@ -67,9 +120,6 @@ PreparedRecallCandidates prepareRecallCandidates(RecallPreparationInput input) {
     'aboveThreshold': 0,
   };
   final candidates = <MessageRecallCandidate>[];
-  final sourceOrdinals = input.sources == null
-      ? const <String, int>{}
-      : {for (final (index, id) in input.sources!.keys.indexed) id: index};
   for (final row in input.rows) {
     if (row.errorJson != null) {
       counters['indexErrors'] = counters['indexErrors']! + 1;
@@ -204,7 +254,7 @@ PreparedRecallCandidates prepareRecallCandidates(RecallPreparationInput input) {
           messageIds: ids,
           sourceSpans: spans,
           sourceOrdinal: ids
-              .map((id) => sourceOrdinals[id] ?? -1)
+              .map((id) => input.sourceOrdinals[id] ?? -1)
               .fold(-1, math.max),
         ),
       );

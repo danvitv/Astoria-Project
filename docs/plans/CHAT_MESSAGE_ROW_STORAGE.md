@@ -368,10 +368,16 @@ GC; сама миграция не должна удалять cloud pages.
 - Raw Recall остаётся поиском по всей доступной истории, не только prompt tail:
   сначала ранжируются embedding candidates всей сессии, затем исходные сообщения
   читаются по точным ID (и по необходимости соседним continuity-репликам).
-  Текущая реализация всё ещё получает полный `session.messages` для source
-  validation и передаёт все embedding rows сессии; D должен убрать полную
-  материализацию source history, сохранив hash/source validation, visible-window
+  Текущая реализация всё ещё получает полный `session.messages`, но передаёт
+  в воркер проверки только сообщения, упомянутые в индексе, с их исходными
+  позициями. D должен убрать полную материализацию source history, сохранив
+  hash/source validation, visible-window
   exclusion, participant continuity и revision fences.
+  Для обычной отправки из row-backed чата есть экспериментальный путь
+  `ASTORIA_INDEXED_RECALL_DB_READS=true`: источники индекса читаются из SQLite
+  по ID под ревизией зафиксированной отправки. Смена ревизии отменяет выдачу
+  Recall. Пока ID выбираются до ранжирования, а порядок, continuity и обычный
+  промпт всё ещё используют снимок полной истории; ускорение не заявляется.
 - Обычное окно prompt и Raw Recall — независимые read paths. Token budget окна не
   должен ограничивать исторический поиск; resolver продолжает применять свой
   отдельный top-K/token budget к уже найденным evidence chunks.

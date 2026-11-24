@@ -67,6 +67,11 @@ void main() {
           _row('bad', 'assistant: obsolete'),
         ],
         sources: {
+          'not-indexed': const ChatMessage(
+            id: 'not-indexed',
+            role: 'user',
+            content: 'outside the index',
+          ),
           'old': selected,
           'bad': const ChatMessage(
             id: 'bad',
@@ -80,6 +85,9 @@ void main() {
       expect(input.sources!['old']!.swipes, isEmpty);
       expect(input.sources!['old']!.studioOutputs, isEmpty);
       expect(input.sources!['old']!.memoryCoverage, isEmpty);
+      expect(input.sources!.keys, ['old', 'bad']);
+      expect(input.sourceOrdinals, {'old': 1, 'bad': 2});
+      expect(await collectRecallSourceIds(input.rows), {'old', 'bad'});
       final expected = prepareRecallCandidates(input);
       final actual = await prepareRecallInIsolate(input);
       expect(actual.counters, expected.counters);

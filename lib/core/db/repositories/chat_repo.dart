@@ -56,6 +56,24 @@ class _GenerationCommitRetired implements Exception {
 }
 
 class ChatRepo implements SyncChatStore {
+  static final _appendedStorage =
+      Expando<({AppDatabase db, ChatMessageStorageStateRow state})>();
+
+  /// Only the exact in-memory session produced by a committed append is eligible.
+  static ChatMessageStorageStateRow? appendedStorageFor(
+    AppDatabase db,
+    ChatSession session,
+  ) {
+    final captured = _appendedStorage[session];
+    return identical(captured?.db, db) ? captured?.state : null;
+  }
+
+  Future<ChatSession> _bindAppendStorage(ChatSession session) async {
+    final state = await _messageStorage.stateFor(session.id);
+    if (state != null) _appendedStorage[session] = (db: _db, state: state);
+    return session;
+  }
+
   static const maxControlMetadataOffset = 0x7fffffff;
 
   final AppDatabase _db;
@@ -183,10 +201,11 @@ class ChatRepo implements SyncChatStore {
   /// Navigation only: do not hydrate the transcript just to address a session.
   Future<int?> getSessionIndex(String sessionId) async {
     final sessions = _db.chatSessions;
-    final row = await (_db.selectOnly(sessions)
-          ..addColumns([sessions.sessionIndex])
-          ..where(sessions.sessionId.equals(sessionId)))
-        .getSingleOrNull();
+    final row =
+        await (_db.selectOnly(sessions)
+              ..addColumns([sessions.sessionIndex])
+              ..where(sessions.sessionId.equals(sessionId)))
+            .getSingleOrNull();
     return row?.read(sessions.sessionIndex);
   }
 
@@ -704,9 +723,11 @@ ORDER BY $orderBy
         updatedAt: Value(updatedAt),
       ),
     );
-    return _toModel(
-      row.copyWith(draft: const Value(''), updatedAt: updatedAt),
-      messages: messages,
+    return _bindAppendStorage(
+      _toModel(
+        row.copyWith(draft: const Value(''), updatedAt: updatedAt),
+        messages: messages,
+      ),
     );
   });
 
@@ -789,9 +810,11 @@ ORDER BY $orderBy
         acceptedAt: updatedAt,
       );
     }
-    return _toModel(
-      row.copyWith(draft: const Value(''), updatedAt: updatedAt),
-      messages: messages,
+    return _bindAppendStorage(
+      _toModel(
+        row.copyWith(draft: const Value(''), updatedAt: updatedAt),
+        messages: messages,
+      ),
     );
   });
 

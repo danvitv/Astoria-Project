@@ -4,6 +4,8 @@ import 'package:dio/dio.dart';
 
 import '../models/api_config.dart';
 import '../db/repositories/session_lorebook_evolution_repo.dart';
+import '../db/repositories/chat_repo.dart';
+import '../db/repositories/chat_message_storage_repo.dart';
 import '../models/character.dart';
 import '../models/chat_message.dart';
 import '../models/historical_message_window.dart';
@@ -46,6 +48,12 @@ import 'prompt/prompt_build_stale_exception.dart';
 // Re-export for backward compat — tests import this from here.
 export 'prompt/studio_session_state_compiler.dart'
     show kCompileStudioSessionStateForTest;
+
+// Until prompt preparation stops materializing the transcript, the DB source
+// path adds reads. Keep it opt-in for parity and latency rehearsals.
+const _indexedRecallDbReads = bool.fromEnvironment(
+  'ASTORIA_INDEXED_RECALL_DB_READS',
+);
 
 class PromptPayloadBuilder {
   final Ref _ref;
@@ -387,6 +395,53 @@ class PromptPayloadBuilder {
               .where((String name) => name.isNotEmpty),
         );
       }
+      final recallSessionId = session.id;
+      final recallDb = _ref.read(appDbProvider);
+      final recallState =
+          _indexedRecallDbReads &&
+              allowRemoteRetrieval &&
+              !includeEffectiveCanon &&
+              continueInstruction == null &&
+              historicalWindow == null
+          ? ChatRepo.appendedStorageFor(recallDb, session)
+          : null;
+      final recallStorage = ChatMessageStorageRepo(recallDb);
+      Future<bool> recallCurrent() async =>
+          _ref.mounted &&
+          identical(_ref.read(appDbProvider), recallDb) &&
+          await recallStorage.stateFor(recallSessionId) == recallState &&
+          _ref.mounted &&
+          identical(_ref.read(appDbProvider), recallDb);
+      Future<Map<String, ChatMessage>?> readIndexedSources(
+        Set<String> ids,
+      ) async {
+        if (!await recallCurrent()) return null;
+        final result = <String, ChatMessage>{};
+        final keys = ids.toList(growable: false);
+        for (
+          var i = 0;
+          i < keys.length;
+          i += ChatMessageStorageRepo.maxReadPage
+        ) {
+          if (shouldAbort?.call() == true || cancelToken?.isCancelled == true) {
+            return null;
+          }
+          final end = (i + ChatMessageStorageRepo.maxReadPage).clamp(
+            0,
+            keys.length,
+          );
+          final batch = await recallStorage.readByIds(
+            recallState!,
+            keys.sublist(i, end).toSet(),
+          );
+          if (batch == null) return null;
+          for (final item in batch) {
+            result[item.message.id] = item.message;
+          }
+        }
+        return result;
+      }
+
       final recallFuture = allowRemoteRetrieval
           ? _ref
                 .read(messageRecallServiceProvider)
@@ -401,6 +456,12 @@ class PromptPayloadBuilder {
                   sourceMessages: {
                     for (final message in session.messages) message.id: message,
                   },
+                  readIndexedSources: recallState == null
+                      ? null
+                      : readIndexedSources,
+                  indexedSourcesCurrent: recallState == null
+                      ? null
+                      : recallCurrent,
                   participantAliases: recallParticipantAliases,
                 )
                 .timeout(
