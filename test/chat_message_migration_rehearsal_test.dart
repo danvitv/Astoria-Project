@@ -267,18 +267,29 @@ Future<Map<String, Object?>> _run(
     final stages = <String, _Stage>{};
     final chatRepo = container.read(chatRepoProvider);
     final service = container.read(_serviceProvider);
+    // The snapshot of every table is the harness's own work, not a write. It
+    // is timed apart so that it is never counted as an operation.
+    final stageMs = <String, int>{};
+    report['stage_ms'] = stageMs;
+    Future<_Stage> capture(String name, ChatSession session) async {
+      final timer = Stopwatch()..start();
+      final stage = await _stage(container, session, chatRepo);
+      stageMs[name] = timer.elapsedMilliseconds;
+      return stages[name] = stage;
+    }
+
     var watch = Stopwatch()..start();
     final loaded = (await chatRepo.getById(sessionId))!;
     report['load_ms'] = watch.elapsedMilliseconds;
     report['model_before'] = _messages(loaded.messages);
-    stages['before'] = await _stage(container, loaded, chatRepo);
+    await capture('before', loaded);
     final count = loaded.messages.length;
     final reply = loaded.messages.last;
 
     watch = Stopwatch()..start();
     final deleted = await service.deleteMessages(loaded, {count - 1});
     report['delete_ms'] = watch.elapsedMilliseconds;
-    stages['after_delete'] = await _stage(container, deleted, chatRepo);
+    await capture('after_delete', deleted);
     final deletedDigest = _messages(loaded.messages.take(count - 1));
     report['delete_prefix_kept'] =
         stages['after_delete']!.messages == deletedDigest;
@@ -307,11 +318,7 @@ Future<Map<String, Object?>> _run(
         committed.messages.last.id == appended.id &&
         _messages(committed.messages.take(count - 1)) == deletedDigest;
     if (committed != null) {
-      stages['after_regenerate_reply'] = await _stage(
-        container,
-        committed,
-        chatRepo,
-      );
+      await capture('after_regenerate_reply', committed);
       base = committed;
       final last = base.messages.last;
       final swipes = [...last.swipes, last.content];
@@ -320,6 +327,7 @@ Future<Map<String, Object?>> _run(
         swipes: swipes,
         swipeId: swipes.length - 1,
       );
+      watch = Stopwatch()..start();
       committed = await chatRepo.commitGenerationResult(
         baseSession: base,
         generatedSession: base.copyWith(
@@ -327,7 +335,7 @@ Future<Map<String, Object?>> _run(
         ),
         regenTargetId: last.id,
       );
-      report['regenerate_swipe_ms'] = watch.elapsedMilliseconds - replyMs;
+      report['regenerate_swipe_ms'] = watch.elapsedMilliseconds;
       report['regenerate_swipe_shape'] =
           committed != null &&
           committed.messages.length == count &&
@@ -336,11 +344,7 @@ Future<Map<String, Object?>> _run(
           _messages(committed.messages.take(count - 1)) == deletedDigest;
     }
     if (committed != null) {
-      stages['after_regenerate_swipe'] = await _stage(
-        container,
-        committed,
-        chatRepo,
-      );
+      await capture('after_regenerate_swipe', committed);
     }
 
     watch = Stopwatch()..start();
@@ -348,11 +352,7 @@ Future<Map<String, Object?>> _run(
       (committed ?? base).messages.length - 1,
     });
     report['second_delete_ms'] = watch.elapsedMilliseconds;
-    stages['after_second_delete'] = await _stage(
-      container,
-      deletedAgain,
-      chatRepo,
-    );
+    await capture('after_second_delete', deletedAgain);
     report['second_delete_restores_prefix'] =
         stages['after_second_delete']!.messages == deletedDigest;
     report['stages'] = {
