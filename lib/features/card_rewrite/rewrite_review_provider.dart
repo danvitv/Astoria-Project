@@ -143,8 +143,7 @@ List<CardPatchViolation> advisoryLorebookViolations(
 
 /// The durable job stores a session id, while chat navigation needs its index.
 final rewriteSessionIndexProvider = FutureProvider.family<int?, String>(
-  (ref, sessionId) async =>
-      (await ref.watch(chatRepoProvider).getById(sessionId))?.sessionIndex,
+  (ref, sessionId) => ref.watch(chatRepoProvider).getSessionIndex(sessionId),
 );
 
 /// Raw names of the session's manual canon controls (`canon_lock:<key>` /
@@ -451,9 +450,9 @@ class RewriteReviewController extends Notifier<RewriteReviewUiState> {
     )) {
       return const ManualRewriteApplyOutcome.blocked('sessionBusy');
     }
-    final lease = ref.read(sessionMutationGateProvider).tryApply(
-      sessionId, characterId: snap.job.characterId,
-    );
+    final lease = ref
+        .read(sessionMutationGateProvider)
+        .tryApply(sessionId, characterId: snap.job.characterId);
     if (lease == null) {
       return const ManualRewriteApplyOutcome.blocked('sessionBusy');
     }

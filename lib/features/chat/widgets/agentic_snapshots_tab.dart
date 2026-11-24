@@ -2,6 +2,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/db/repositories/tracker_snapshot_repo.dart';
 import '../../../core/models/tracker.dart';
 import '../../../shared/theme/app_colors.dart';
 import '../../../shared/widgets/glaze_expansion_tile.dart';
@@ -20,35 +21,61 @@ class AgenticSnapshotsTab extends ConsumerStatefulWidget {
 }
 
 class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
-  List<AgenticSnapshotView>? _snapshots;
-  bool _loaded = false;
-  bool _didLoad = false;
+  List<TrackerSnapshotListItem> _snapshots = [];
+  TrackerSnapshotPager? _pager;
+  bool _loading = false;
+  bool _failed = false;
+  bool _retryRefresh = false;
+  bool _restarted = false;
+  int _remaining = 0;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_didLoad) return;
-    _didLoad = true;
-    _load();
-  }
-
-  Future<void> _load() async {
     final sessionId = _sessionIdOf(context);
-    if (sessionId == null) {
-      if (mounted) setState(() => _loaded = true);
-      return;
-    }
-    final snapshots = await ref
-        .read(agenticSnapshotsServiceProvider)
-        .loadSnapshots(sessionId);
-    if (!mounted) return;
-    setState(() {
-      _snapshots = snapshots;
-      _loaded = true;
-    });
+    if (_pager?.sessionId == sessionId) return;
+    _pager = sessionId == null
+        ? null
+        : ref.read(agenticSnapshotsServiceProvider).openPager(sessionId);
+    _snapshots = [];
+    _loading = false;
+    _failed = false;
+    _restarted = false;
+    _remaining = 0;
+    _load(refresh: true);
   }
 
-  Future<void> _reload() => _load();
+  Future<void> _load({bool refresh = false}) async {
+    final pager = _pager;
+    if (pager == null || _loading) return;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final page = await pager.next(refresh: refresh);
+      if (!mounted || !identical(pager, _pager)) return;
+      setState(() {
+        _snapshots = refresh || page.restarted
+            ? page.items
+            : [..._snapshots, ...page.items];
+        _remaining = page.remaining;
+        _restarted = page.restarted;
+      });
+    } catch (_) {
+      if (!mounted || !identical(pager, _pager)) return;
+      setState(() {
+        _failed = true;
+        _retryRefresh = refresh;
+      });
+    } finally {
+      if (mounted && identical(pager, _pager)) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  Future<void> _reload() => _load(refresh: true);
 
   Future<void> _editClock() async {
     final sessionId = _sessionIdOf(context);
@@ -71,10 +98,10 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_loaded) {
+    if (_loading && _snapshots.isEmpty) {
       return const Center(child: GlazeSpinner());
     }
-    final snapshots = _snapshots ?? const <AgenticSnapshotView>[];
+    final snapshots = _snapshots;
     return Column(
       children: [
         if (snapshots.isNotEmpty)
@@ -84,7 +111,7 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
               children: [
                 Text(
                   'agent_ops_snapshot_count'.tr(
-                    namedArgs: {'count': '${snapshots.length}'},
+                    namedArgs: {'count': '${snapshots.length + _remaining}'},
                   ),
                   style: TextStyle(
                     color: context.cs.onSurfaceVariant,
@@ -106,6 +133,12 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
               ],
             ),
           ),
+        if (_restarted) Text('agent_ops_snapshot_restarted'.tr()),
+        if (_failed)
+          TextButton(
+            onPressed: () => _load(refresh: _retryRefresh),
+            child: Text('btn_retry'.tr()),
+          ),
         Expanded(
           child: snapshots.isEmpty
               ? Center(
@@ -126,7 +159,7 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
                     horizontal: 8,
                     vertical: 4,
                   ),
-                  itemCount: snapshots.length,
+                  itemCount: snapshots.length + (_remaining > 0 ? 1 : 0),
                   // The rows are one list, not cards: a hairline in the
                   // theme's own outline keeps them readable without giving
                   // each snapshot a surface of its own.
@@ -136,8 +169,27 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
                     endIndent: 12,
                     color: context.cs.outlineVariant.withValues(alpha: 0.5),
                   ),
-                  itemBuilder: (context, i) =>
-                      _SnapshotTile(view: snapshots[i]),
+                  itemBuilder: (context, i) {
+                    if (i == snapshots.length) {
+                      return TextButton(
+                        onPressed: _loading ? null : () => _load(),
+                        child: Text(
+                          'agent_ops_snapshot_load_more'.tr(
+                            namedArgs: {'count': '$_remaining'},
+                          ),
+                        ),
+                      );
+                    }
+                    final view = snapshots[i];
+                    return _SnapshotTile(
+                      key: ValueKey((
+                        view.snapshot.messageId,
+                        view.snapshot.swipeId,
+                        view.snapshot.agentSwipeId,
+                      )),
+                      view: view,
+                    );
+                  },
                 ),
         ),
       ],
@@ -146,9 +198,29 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
 }
 
 class _SnapshotTile extends ConsumerWidget {
-  final AgenticSnapshotView view;
+  final TrackerSnapshotListItem view;
 
-  const _SnapshotTile({required this.view});
+  const _SnapshotTile({super.key, required this.view});
+
+  String _label() => switch (view.anchor) {
+    SnapshotAnchorStatus.baseline => 'agent_ops_snapshot_baseline'.tr(),
+    SnapshotAnchorStatus.missing => 'agent_ops_snapshot_anchor_missing'.tr(),
+    SnapshotAnchorStatus.ambiguousLegacy =>
+      'agent_ops_snapshot_legacy_ambiguous'.tr(),
+    SnapshotAnchorStatus.ambiguous =>
+      'agent_ops_snapshot_anchor_ambiguous'.tr(),
+    SnapshotAnchorStatus.exact =>
+      view.startMessageNumber == view.endMessageNumber
+          ? 'agent_ops_snapshot_message'.tr(
+              namedArgs: {'number': '${view.endMessageNumber}'},
+            )
+          : 'agent_ops_snapshot_range'.tr(
+              namedArgs: {
+                'start': '${view.startMessageNumber}',
+                'end': '${view.endMessageNumber}',
+              },
+            ),
+  };
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -167,18 +239,7 @@ class _SnapshotTile extends ConsumerWidget {
         children: [
           Flexible(
             child: Text(
-              view.endMessageNumber == null
-                  ? snapshot.messageId
-                  : view.startMessageNumber == view.endMessageNumber
-                  ? 'agent_ops_snapshot_message'.tr(
-                      namedArgs: {'number': '${view.endMessageNumber}'},
-                    )
-                  : 'agent_ops_snapshot_range'.tr(
-                      namedArgs: {
-                        'start': '${view.startMessageNumber}',
-                        'end': '${view.endMessageNumber}',
-                      },
-                    ),
+              _label(),
               style: tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
               overflow: TextOverflow.ellipsis,
             ),

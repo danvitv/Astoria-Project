@@ -180,6 +180,16 @@ class ChatRepo implements SyncChatStore {
     return ChatNativeSelectionInventory._(this, identities, lifetime);
   }
 
+  /// Navigation only: do not hydrate the transcript just to address a session.
+  Future<int?> getSessionIndex(String sessionId) async {
+    final sessions = _db.chatSessions;
+    final row = await (_db.selectOnly(sessions)
+          ..addColumns([sessions.sessionIndex])
+          ..where(sessions.sessionId.equals(sessionId)))
+        .getSingleOrNull();
+    return row?.read(sessions.sessionIndex);
+  }
+
   Future<List<({String sessionId, String characterId, int sessionIndex})>>
   _selectionInventoryIdentities() async {
     final rows =

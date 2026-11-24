@@ -19,6 +19,17 @@ final class CardEvolutionCollectorClaimOutcome {
 
 const collectorReconciliationBatchSize = 3;
 
+typedef CollectorRunSummary = ({
+  String id,
+  int ordinal,
+  String status,
+  String reconciliationRunId,
+  int reconciliationRunOrdinal,
+});
+
+typedef CollectorRunPage = ({List<CollectorRunSummary> rows, int remaining});
+typedef CollectorBlockingFailure = ({String id, int ordinal, String? code});
+
 final class CardEvolutionCollectorBatch {
   CardEvolutionCollectorBatch(List<LedgerReconciliationSuccessfulRunRow> runs)
     : assert(runs.length == collectorReconciliationBatchSize),
@@ -54,6 +65,86 @@ class CardEvolutionCollectorRunRepo {
               (row) => OrderingTerm.desc(row.createdAt),
             ]))
           .get();
+
+  /// The session/collector-ordinal unique key also defines the display order.
+  /// Keep the count and slice on the same read snapshot.
+  Future<CollectorRunPage> readPage(String sessionId, {int? beforeOrdinal}) =>
+      db.transaction(() async {
+        final table = db.cardEvolutionCollectorRuns;
+        final query = db.selectOnly(table)
+          ..addColumns([
+            table.id,
+            table.collectorOrdinal,
+            table.status,
+            table.reconciliationRunId,
+            table.reconciliationRunOrdinal,
+          ])
+          ..where(
+            table.sessionId.equals(sessionId) &
+                (beforeOrdinal == null
+                    ? const Constant(true)
+                    : table.collectorOrdinal.isSmallerThanValue(beforeOrdinal)),
+          )
+          ..orderBy([OrderingTerm.desc(table.collectorOrdinal)])
+          ..limit(10);
+        final rows = await query
+            .map<CollectorRunSummary>(
+              (row) => (
+                id: row.read(table.id)!,
+                ordinal: row.read(table.collectorOrdinal)!,
+                status: row.read(table.status)!,
+                reconciliationRunId: row.read(table.reconciliationRunId)!,
+                reconciliationRunOrdinal: row.read(
+                  table.reconciliationRunOrdinal,
+                )!,
+              ),
+            )
+            .get();
+        final remaining = rows.isEmpty
+            ? 0
+            : await _count(sessionId, beforeOrdinal: rows.last.ordinal);
+        return (rows: rows, remaining: remaining);
+      });
+
+  Future<int> countCompleted(String sessionId) =>
+      _count(sessionId, status: 'completed');
+
+  Future<int> _count(String sessionId, {int? beforeOrdinal, String? status}) {
+    final table = db.cardEvolutionCollectorRuns;
+    final count = countAll();
+    final query = db.selectOnly(table)
+      ..addColumns([count])
+      ..where(
+        table.sessionId.equals(sessionId) &
+            (beforeOrdinal == null
+                ? const Constant(true)
+                : table.collectorOrdinal.isSmallerThanValue(beforeOrdinal)) &
+            (status == null
+                ? const Constant(true)
+                : table.status.equals(status)),
+      );
+    return query.map((row) => row.read(count)!).getSingle();
+  }
+
+  /// History pagination must not hide a failed run that blocks later batches.
+  Future<CollectorBlockingFailure?> readBlockingFailure(String sessionId) {
+    final table = db.cardEvolutionCollectorRuns;
+    return (db.selectOnly(table)
+          ..addColumns([table.id, table.collectorOrdinal, table.failureCode])
+          ..where(
+            table.sessionId.equals(sessionId) & table.status.equals('failed'),
+          )
+          ..orderBy([OrderingTerm.desc(table.collectorOrdinal)])
+          ..limit(1))
+        .map<CollectorBlockingFailure>(
+          (row) => (
+            id: row.read(table.id)!,
+            ordinal: row.read(table.collectorOrdinal)!,
+            code: row.read(table.failureCode),
+          ),
+        )
+        .getSingleOrNull();
+  }
 
   Future<CardEvolutionCollectorRunRow?> getById(String id) => (db.select(
     db.cardEvolutionCollectorRuns,
@@ -402,35 +493,41 @@ class CardEvolutionCollectorRunRepo {
     return batches;
   });
 
-  /// Valid reconciliation batches that can be started from the Collector UI.
-  /// Failed and live in-flight rows use their dedicated recovery paths.
-  Future<List<CardEvolutionCollectorBatch>> unclaimedValidPairs(
+  /// Exact count of batches the Collector can start. Failed and live in-flight
+  /// claims use their dedicated recovery paths. The caller must supply the
+  /// validated logical chain, never physical counts or ordinal arithmetic.
+  Future<int> countUnclaimedValidBatches(
     String sessionId, {
-    List<LedgerReconciliationSuccessfulRunRow>? validatedRuns,
+    required List<LedgerReconciliationSuccessfulRunRow> validatedRuns,
   }) async {
-    final runs = validatedRuns ?? await _validOrLegacyRuns(sessionId);
-    final collectors = await (db.select(
-      db.cardEvolutionCollectorRuns,
-    )..where((row) => row.sessionId.equals(sessionId))).get();
+    if (validatedRuns.length < collectorReconciliationBatchSize) return 0;
+    final table = db.cardEvolutionCollectorRuns;
     final now = currentTimestampSeconds();
-    final batches = <CardEvolutionCollectorBatch>[];
+    final claims =
+        await (db.selectOnly(table)
+              ..addColumns([table.reconciliationRunId, table.rangeHash])
+              ..where(
+                table.sessionId.equals(sessionId) &
+                    (table.status.equals('claimed').not() |
+                        table.leaseExpiresAt.isBiggerThanValue(now)),
+              ))
+            .get();
+    final rangeByBoundary = {
+      for (final claim in claims)
+        claim.read(table.reconciliationRunId)!: claim.read(table.rangeHash)!,
+    };
+    var count = 0;
     for (
       var index = 0;
-      index + collectorReconciliationBatchSize <= runs.length;
+      index + collectorReconciliationBatchSize <= validatedRuns.length;
       index += collectorReconciliationBatchSize
     ) {
       final batch = CardEvolutionCollectorBatch(
-        runs.sublist(index, index + collectorReconciliationBatchSize),
+        validatedRuns.sublist(index, index + collectorReconciliationBatchSize),
       );
-      final hasCompatibleClaim = collectors.any(
-        (collector) =>
-            collector.reconciliationRunId == batch.boundary.id &&
-            collector.rangeHash == batch.rangeHash &&
-            (collector.status != 'claimed' || collector.leaseExpiresAt > now),
-      );
-      if (!hasCompatibleClaim) batches.add(batch);
+      if (rangeByBoundary[batch.boundary.id] != batch.rangeHash) count++;
     }
-    return batches;
+    return count;
   }
 
   /// Resolves collector boundaries back to their exact logical batches.

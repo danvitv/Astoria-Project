@@ -74,6 +74,25 @@ final class LedgerReconciliationSessionAudit {
   final ReconciliationRunIntegrity integrity;
 }
 
+typedef ReconciliationCommitCursor = ({int createdAt, String id});
+
+typedef ReconciliationCommitSummary = ({
+  String id,
+  int ordinal,
+  int createdAt,
+  String anchorsJson,
+  String opsAppliedJson,
+  String rangeHash,
+  String chainHash,
+  String? invalidationReason,
+});
+
+typedef ReconciliationEffectDetail = ({
+  String beforeStateHash,
+  String afterStateHash,
+  String actualEffectsJson,
+});
+
 final class LedgerReconciliationRun {
   const LedgerReconciliationRun({
     required this.id,
@@ -966,6 +985,167 @@ class LedgerReconciliationRunRepo {
             ]))
           .get();
 
+  /// UI summaries, not evidence for authorizing a Ledger action.
+  Future<({List<ReconciliationCommitSummary> rows, int remaining})> commitPage(
+    String sessionId, {
+    ReconciliationCommitCursor? before,
+    required int limit,
+  }) => _db.transaction(
+    () => _commitPage(sessionId, before: before, limit: limit),
+  );
+
+  Future<({List<ReconciliationCommitSummary> rows, int remaining})> _commitPage(
+    String sessionId, {
+    ReconciliationCommitCursor? before,
+    required int limit,
+  }) async {
+    final window =
+        'FROM reconciliation_successful_runs AS r '
+        'WHERE r.session_id = ? '
+        '${before == null ? '' : 'AND (r.created_at, r.id) < (?, ?)'}';
+    final variables = [
+      Variable.withString(sessionId),
+      if (before != null) ...[
+        Variable.withInt(before.createdAt),
+        Variable.withString(before.id),
+      ],
+    ];
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    final invalidations = _db.ledgerReconciliationRunInvalidations;
+    final rows = await _db
+        .customSelect(
+          '''
+      SELECT r.id, r.ordinal, r.created_at, r.anchors_json, r.ops_applied_json,
+        r.range_hash, r.chain_hash, (
+          SELECT i.reason FROM reconciliation_run_invalidations AS i
+          WHERE i.session_id = r.session_id AND i.run_id = r.id
+          ORDER BY i.id DESC LIMIT 1
+        ) AS invalidation_reason
+      $window ORDER BY r.created_at DESC, r.id DESC LIMIT ?
+      ''',
+          variables: [...variables, Variable.withInt(limit)],
+          readsFrom: {runs, invalidations},
+        )
+        .map<ReconciliationCommitSummary>(
+          (row) => (
+            id: row.read<String>('id'),
+            ordinal: row.read<int>('ordinal'),
+            createdAt: row.read<int>('created_at'),
+            anchorsJson: row.read<String>('anchors_json'),
+            opsAppliedJson: row.read<String>('ops_applied_json'),
+            rangeHash: row.read<String>('range_hash'),
+            chainHash: row.read<String>('chain_hash'),
+            invalidationReason: row.readNullable<String>('invalidation_reason'),
+          ),
+        )
+        .get();
+    final count = await _db
+        .customSelect(
+          'SELECT count(*) AS n $window',
+          variables: variables,
+          readsFrom: {runs},
+        )
+        .getSingle();
+    return (rows: rows, remaining: count.read<int>('n') - rows.length);
+  }
+
+  Future<ReconciliationEffectDetail?> readEffectDetail(
+    String sessionId,
+    String runId,
+  ) async {
+    final table = _db.ledgerReconciliationEffects;
+    final row =
+        await (_db.selectOnly(table)
+              ..addColumns([
+                table.beforeStateHash,
+                table.afterStateHash,
+                table.actualEffectsJson,
+              ])
+              ..where(
+                table.sessionId.equals(sessionId) & table.runId.equals(runId),
+              ))
+            .getSingleOrNull();
+    return row == null
+        ? null
+        : (
+            beforeStateHash: row.read(table.beforeStateHash)!,
+            afterStateHash: row.read(table.afterStateHash)!,
+            actualEffectsJson: row.read(table.actualEffectsJson)!,
+          );
+  }
+
+  Future<bool> hasEffect(String sessionId, String runId) async {
+    final table = _db.ledgerReconciliationEffects;
+    return await (_db.selectOnly(table)
+              ..addColumns([table.runId])
+              ..where(
+                table.sessionId.equals(sessionId) & table.runId.equals(runId),
+              ))
+            .getSingleOrNull() !=
+        null;
+  }
+
+  Future<
+    (
+      ReconciliationRunIntegrity,
+      ({List<ReconciliationCommitSummary> rows, int remaining}),
+    )
+  >
+  openCommitHistory(String sessionId, {required int limit}) => _db.transaction(
+    () async => (
+      await _auditPhysicalHistory(sessionId),
+      await _commitPage(sessionId, limit: limit),
+    ),
+  );
+
+  /// The opening view audits the entire physical chain but doesn't hydrate
+  /// the transcript. Keep the canonical validator and orphan-invalidation
+  /// precedence identical to [readSessionAudit], reading runs in batches.
+  Future<ReconciliationRunIntegrity> _auditPhysicalHistory(
+    String sessionId,
+  ) async {
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    final invalidations = _db.ledgerReconciliationRunInvalidations;
+    final orphan = await _db
+        .customSelect(
+          '''
+          SELECT 1 AS orphan FROM reconciliation_run_invalidations AS i
+          WHERE i.session_id = ? AND NOT EXISTS (
+            SELECT 1 FROM reconciliation_successful_runs AS r
+            WHERE r.session_id = i.session_id AND r.id = i.run_id
+          ) LIMIT 1
+          ''',
+          variables: [Variable.withString(sessionId)],
+          readsFrom: {runs, invalidations},
+        )
+        .getSingleOrNull();
+    if (orphan != null) return _unknownInvalidation;
+    int? ordinal;
+    var predecessor = '';
+    const batchSize = 20;
+    while (true) {
+      final rows =
+          await (_db.select(runs)
+                ..where((r) => r.sessionId.equals(sessionId))
+                ..where(
+                  (r) => ordinal == null
+                      ? const Constant(true)
+                      : r.ordinal.isBiggerThanValue(ordinal),
+                )
+                ..orderBy([(r) => OrderingTerm.asc(r.ordinal)])
+                ..limit(batchSize))
+              .get();
+      for (final row in rows) {
+        if (!await _physicalRowFollows(row, (ordinal ?? 0) + 1, predecessor)) {
+          return _nonCanonicalChain;
+        }
+        ordinal = row.ordinal;
+        predecessor = row.chainHash;
+      }
+      if (rows.length < batchSize) return const ReconciliationRunValid();
+    }
+  }
+
   Future<LedgerReconciliationEffectRow?> readEffect(String runId) =>
       (_db.select(
         _db.ledgerReconciliationEffects,
@@ -1178,11 +1358,7 @@ class LedgerReconciliationRunRepo {
         physical: rows,
         logical: const [],
         invalidations: invalidated,
-        integrity: validInvalidations
-            ? integrity
-            : const ReconciliationRunChainGap(
-                'invalidation references an unknown reconciliation run',
-              ),
+        integrity: validInvalidations ? integrity : _unknownInvalidation,
       );
     }
     if (rows.isEmpty) {
@@ -1288,17 +1464,29 @@ class LedgerReconciliationRunRepo {
     var predecessor = '';
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
-      if (row.ordinal != i + 1 ||
-          row.predecessorChainHash != predecessor ||
-          !await _isCanonicalRunRow(row)) {
-        return const ReconciliationRunChainGap(
-          'non-canonical reconciliation chain',
-        );
+      if (!await _physicalRowFollows(row, i + 1, predecessor)) {
+        return _nonCanonicalChain;
       }
       predecessor = row.chainHash;
     }
     return const ReconciliationRunValid();
   }
+
+  static const _unknownInvalidation = ReconciliationRunChainGap(
+    'invalidation references an unknown reconciliation run',
+  );
+  static const _nonCanonicalChain = ReconciliationRunChainGap(
+    'non-canonical reconciliation chain',
+  );
+
+  Future<bool> _physicalRowFollows(
+    LedgerReconciliationSuccessfulRunRow row,
+    int expectedOrdinal,
+    String predecessor,
+  ) async =>
+      row.ordinal == expectedOrdinal &&
+      row.predecessorChainHash == predecessor &&
+      await _isCanonicalRunRow(row);
 
   Future<ReconciliationRunIntegrity> _validate(
     LedgerReconciliationRun run,

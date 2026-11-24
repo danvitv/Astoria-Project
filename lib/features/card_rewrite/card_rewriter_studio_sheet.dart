@@ -1,15 +1,16 @@
-import 'dart:convert';
-
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/db/app_db.dart'
-    show CardEvolutionWriterCallRow, RewriteJobRow;
+import '../../core/db/app_db.dart' show CardEvolutionWriterCallRow;
+import '../../core/db/repositories/card_evolution_repo.dart';
+import '../../core/db/repositories/card_evolution_writer_call_repo.dart';
+import '../../core/db/repositories/manual_rewrite_job_repo.dart';
 import '../../core/models/api_config.dart';
 import '../../core/models/card_rewriter_settings.dart';
 import '../../core/state/card_rewriter_providers.dart';
 import '../../core/state/active_studio_preset_provider.dart';
+import '../../core/state/db_provider.dart';
 import '../../shared/theme/app_colors.dart';
 import '../../shared/utils/time_formatter.dart';
 import '../../shared/widgets/glass_surface.dart';
@@ -82,12 +83,9 @@ class _CardRewriterStudioSheetState
     return true;
   }
 
-  Future<void> _run(
-    CardRewriterSettings settings, {
-    CardRewriterRecoveryView? recovery,
-  }) async {
+  Future<void> _run(CardRewriterSettings settings, {String? recoveryId}) async {
     if (_running) return;
-    if (recovery == null &&
+    if (recoveryId == null &&
         (!settings.enabled || settings.apiConfigId.isEmpty)) {
       return;
     }
@@ -97,9 +95,9 @@ class _CardRewriterStudioSheetState
     final service = ref.read(automatedCardEvolutionServiceProvider);
     if (!await jobs.startWithForeground(_runKey)) return;
     try {
-      final outcome = recovery == null
+      final outcome = recoveryId == null
           ? await service.runOneBatch(widget.sessionId)
-          : await service.resumeFailedWriter(recovery.claim.id);
+          : await service.resumeFailedWriter(recoveryId);
       if (!mounted) return;
       _refreshRecovery();
       if (outcome.isPersisted && _popToReview(outcome.job?.id)) return;
@@ -274,7 +272,7 @@ class _CardRewriterStudioSheetState
     final recoveryViews = ref.watch(
       cardRewriterRecoveryViewsProvider(widget.sessionId),
     );
-    final firstRecovery = recoveryViews.value?.firstOrNull;
+    final firstRecovery = recoveryViews.value?.items.firstOrNull;
     final studioPreset = ref.watch(studioPresetProvider).value;
     final ledgerEnabled =
         studioPreset != null && studioPreset.agentEnabled['ledger'] != false;
@@ -304,9 +302,10 @@ class _CardRewriterStudioSheetState
               ? 'card_rewriter_studio_run_now'.tr()
               : 'card_rewriter_studio_continue_chain'.tr(),
           onTap:
-              !recoveryViews.isLoading &&
+              recoveryViews.hasValue &&
+                  !recoveryViews.isLoading &&
                   (firstRecovery != null || blocker == null)
-              ? () => _run(settings, recovery: firstRecovery)
+              ? () => _run(settings, recoveryId: firstRecovery?.id)
               : null,
         ),
         const SizedBox(height: 20),
@@ -315,21 +314,9 @@ class _CardRewriterStudioSheetState
           loading: _loading,
           error: (_, _) =>
               _empty('card_rewriter_studio_interrupted_load_failed'.tr()),
-          data: (items) => items.isEmpty
+          data: (page) => page.items.isEmpty
               ? _empty('card_rewriter_studio_no_interrupted'.tr())
-              : Column(
-                  children: [
-                    for (final recovery in items)
-                      CardRewriterRecoveryTile(
-                        recovery: recovery,
-                        busy: _running || _recovering,
-                        onContinue: () => _run(settings, recovery: recovery),
-                        onRetry: _retryWriterCall,
-                        onCorrect: _correctWriterCall,
-                        onDelete: () => _deleteWriterRecovery(recovery),
-                      ),
-                  ],
-                ),
+              : _recoveryList(page, settings),
         ),
         const SizedBox(height: 20),
         _SectionLabel('card_rewriter_studio_diagnostics'.tr()),
@@ -340,6 +327,109 @@ class _CardRewriterStudioSheetState
         _buildProposals(),
       ],
     );
+  }
+
+  WriterRecoveryPage? _recoveryHead;
+  WriterRecoveryPage? _recoveryTail;
+  bool _loadingRecovery = false;
+
+  Widget _recoveryList(WriterRecoveryPage head, CardRewriterSettings settings) {
+    final tail = identical(_recoveryHead, head) ? _recoveryTail : null;
+    final remaining = tail?.remaining ?? head.remaining;
+    final sessionId = widget.sessionId;
+    return Column(
+      children: [
+        for (final item in [...head.items, ...?tail?.items])
+          GlazeExpansionTile(
+            key: ValueKey((sessionId, item.id)),
+            title: Text(item.id),
+            childrenBuilder: (_) => [
+              Consumer(
+                builder: (context, ref, _) {
+                  return ref
+                      .watch(
+                        cardRewriterRecoveryDetailsProvider((
+                          sessionId,
+                          item.id,
+                        )),
+                      )
+                      .when(
+                        loading: _loading,
+                        error: (_, _) => _empty(
+                          'card_rewriter_studio_interrupted_load_failed'.tr(),
+                        ),
+                        data: (recovery) => recovery == null
+                            ? _empty('card_rewriter_studio_no_interrupted'.tr())
+                            : CardRewriterRecoveryTile(
+                                recovery: recovery,
+                                busy: _running || _recovering,
+                                onContinue: () =>
+                                    _run(settings, recoveryId: item.id),
+                                onRetry: _retryWriterCall,
+                                onCorrect: _correctWriterCall,
+                                onDelete: () => _deleteWriterRecovery(recovery),
+                              ),
+                      );
+                },
+              ),
+            ],
+          ),
+        if (remaining > 0)
+          TextButton(
+            onPressed: _loadingRecovery
+                ? null
+                : () => _moreRecovery(
+                    head,
+                    tail?.items.lastOrNull ?? head.items.last,
+                  ),
+            child: Text(
+              'agent_ops_snapshot_load_more'.tr(
+                namedArgs: {'count': '$remaining'},
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _moreRecovery(
+    WriterRecoveryPage head,
+    WriterRecoveryHeader after,
+  ) async {
+    final sessionId = widget.sessionId;
+    setState(() => _loadingRecovery = true);
+    try {
+      final page = await ref
+          .read(cardEvolutionWriterCallRepoProvider)
+          .readRecoveryPage(sessionId, after: after);
+      if (!mounted ||
+          widget.sessionId != sessionId ||
+          !identical(
+            ref.read(cardRewriterRecoveryViewsProvider(sessionId)).value,
+            head,
+          )) {
+        return;
+      }
+      setState(() {
+        final previous = identical(_recoveryHead, head)
+            ? _recoveryTail?.items
+            : null;
+        _recoveryHead = head;
+        _recoveryTail = (
+          items: [...?previous, ...page.items],
+          remaining: page.remaining,
+        );
+      });
+    } catch (_) {
+      if (mounted && widget.sessionId == sessionId) {
+        GlazeToast.show(
+          context,
+          'card_rewriter_studio_interrupted_load_failed'.tr(),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingRecovery = false);
+    }
   }
 
   /// Why the run button is dead, or null when the lane is ready. Each line
@@ -364,66 +454,85 @@ class _CardRewriterStudioSheetState
               _empty('card_rewriter_studio_diagnostics_load_failed'.tr()),
           data: (items) => items.isEmpty
               ? _empty('card_rewriter_studio_no_calls'.tr())
-              : Column(
-                  children: [
-                    for (final run in items)
-                      GlazeExpansionTile(
-                        showDivider: true,
-                        leading: Icon(
-                          run.status == 'ok'
-                              ? Icons.check_circle_outline
-                              : Icons.error_outline,
-                          size: 18,
-                          color: run.status == 'ok'
-                              ? context.cs.primary
-                              : context.cs.error,
-                        ),
-                        title: Text(
-                          '${cardRewriterDebugStageLabel(run.stage)} · '
-                          '${cardRewriterDebugStatusLabel(run.status)}',
-                        ),
-                        subtitle: Text(
-                          run.model.isEmpty
-                              ? 'card_rewriter_studio_model_unavailable'.tr()
-                              : run.model,
-                        ),
-                        children: [
-                          CardRewriterRawBlock(
-                            label: cardRewriterDebugStageLabel(run.stage),
-                            body:
-                                run.output ??
-                                'card_rewriter_studio_raw_output_unavailable'
-                                    .tr(),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'card_rewriter_studio_legacy_stage_note'.tr(),
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: context.cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                  ],
-                ),
+              : _buildDiagnosticRows(items),
         );
+  }
+
+  Widget _buildDiagnosticRows(List<CardEvolutionDebugSummary> items) {
+    return Column(
+      children: [
+        for (final run in items)
+          GlazeExpansionTile(
+            key: ValueKey((run.stage, run.updatedAt)),
+            showDivider: true,
+            leading: Icon(
+              run.status == 'ok'
+                  ? Icons.check_circle_outline
+                  : Icons.error_outline,
+              size: 18,
+              color: run.status == 'ok' ? context.cs.primary : context.cs.error,
+            ),
+            title: Text(
+              '${cardRewriterDebugStageLabel(run.stage)} · '
+              '${cardRewriterDebugStatusLabel(run.status)}',
+            ),
+            subtitle: Text(
+              run.model.isEmpty
+                  ? 'card_rewriter_studio_model_unavailable'.tr()
+                  : run.model,
+            ),
+            childrenBuilder: (_) => [
+              Consumer(
+                builder: (context, ref, _) {
+                  final output = ref.watch(
+                    cardRewriteDebugOutputProvider((
+                      widget.sessionId,
+                      run.stage,
+                      run.updatedAt,
+                    )),
+                  );
+                  return output.when(
+                    loading: _loading,
+                    error: (_, _) => _empty(
+                      'card_rewriter_studio_diagnostics_load_failed'.tr(),
+                    ),
+                    data: (text) => CardRewriterRawBlock(
+                      label: cardRewriterDebugStageLabel(run.stage),
+                      body:
+                          text ??
+                          'card_rewriter_studio_raw_output_unavailable'.tr(),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'card_rewriter_studio_legacy_stage_note'.tr(),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: context.cs.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
   }
 
   Widget _buildLorebookOverlays() {
     return ref
-        .watch(cardRewriteLorebookOverlaysProvider(widget.sessionId))
+        .watch(cardRewriteLorebookOverlayCountProvider(widget.sessionId))
         .when(
           loading: () => const SizedBox.shrink(),
           error: (_, _) => const SizedBox.shrink(),
-          data: (items) => items.isEmpty
+          data: (count) => count == 0
               ? const SizedBox.shrink()
               : Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: _LaneNotice(
                     icon: Icons.menu_book_outlined,
                     message: 'card_rewriter_studio_active_lorebook_changes'.tr(
-                      namedArgs: {'count': '${items.length}'},
+                      namedArgs: {'count': '$count'},
                     ),
                     detail: 'card_rewriter_studio_synced_history_note'.tr(),
                   ),
@@ -433,35 +542,101 @@ class _CardRewriterStudioSheetState
 
   Widget _buildProposals() {
     final overlays = ref.watch(
-      cardRewriteLorebookOverlaysProvider(widget.sessionId),
+      cardRewriteLorebookOverlayCountProvider(widget.sessionId),
     );
     return ref
-        .watch(cardRewriteJobsBySessionProvider(widget.sessionId))
+        .watch(cardRewriteProposalPageProvider(widget.sessionId))
         .when(
           loading: _loading,
           error: (_, _) =>
               _empty('card_rewriter_studio_history_load_failed'.tr()),
-          data: (items) {
-            final automated = items.where(_isAutomated).toList();
-            if (automated.isEmpty) {
+          data: (head) {
+            final tail = identical(_proposalHead, head) ? _proposalTail : null;
+            final seen = <String>{};
+            final items = [
+              for (final row in [...head.items, ...?tail?.items])
+                if (seen.add(row.id)) row,
+            ];
+            final remaining = tail?.remaining ?? head.remaining;
+            if (items.isEmpty) {
               return _empty(
-                overlays.value?.isNotEmpty == true
+                (overlays.value ?? 0) > 0
                     ? 'card_rewriter_studio_no_local_proposals'.tr()
                     : 'card_rewriter_studio_no_proposals'.tr(),
               );
             }
             return Column(
               children: [
-                for (final job in automated)
+                for (final job in items)
                   _ProposalRow(
                     status: cardRewriterJobStatusLabel(job.status),
                     updatedAt: formatRelativeTimeFromSeconds(job.updatedAt),
                     onTap: () => _popToReview(job.id),
                   ),
+                if (remaining > 0)
+                  TextButton(
+                    onPressed: _loadingProposals
+                        ? null
+                        : () => _moreProposals(
+                            head,
+                            tail?.items.lastOrNull ?? head.items.last,
+                          ),
+                    child: Text(
+                      'agent_ops_snapshot_load_more'.tr(
+                        namedArgs: {'count': '$remaining'},
+                      ),
+                    ),
+                  ),
               ],
             );
           },
         );
+  }
+
+  RewriteProposalPage? _proposalHead;
+  RewriteProposalPage? _proposalTail;
+  bool _loadingProposals = false;
+
+  Future<void> _moreProposals(
+    RewriteProposalPage head,
+    RewriteProposalSummary after,
+  ) async {
+    if (_loadingProposals) return;
+    final sessionId = widget.sessionId;
+    setState(() => _loadingProposals = true);
+    try {
+      final next = await ref
+          .read(manualRewriteJobRepoProvider)
+          .watchProposalPage(sessionId, after: after)
+          .first;
+      if (!mounted ||
+          widget.sessionId != sessionId ||
+          !identical(
+            ref.read(cardRewriteProposalPageProvider(sessionId)).value,
+            head,
+          )) {
+        return;
+      }
+      setState(() {
+        final previous = identical(_proposalHead, head)
+            ? _proposalTail?.items
+            : null;
+        _proposalHead = head;
+        _proposalTail = (
+          items: [...?previous, ...next.items],
+          remaining: next.remaining,
+        );
+      });
+    } catch (_) {
+      if (mounted && widget.sessionId == sessionId) {
+        GlazeToast.show(
+          context,
+          'card_rewriter_studio_history_load_failed'.tr(),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingProposals = false);
+    }
   }
 
   Widget _loading() => const Padding(
@@ -621,14 +796,5 @@ class _ProposalRow extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-bool _isAutomated(RewriteJobRow job) {
-  try {
-    final request = jsonDecode(job.requestJson);
-    return request is Map && request['provenance'] == 'automatedEvolution';
-  } catch (_) {
-    return false;
   }
 }

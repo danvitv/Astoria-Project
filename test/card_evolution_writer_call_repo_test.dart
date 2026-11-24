@@ -16,6 +16,51 @@ void main() {
 
   tearDown(() => db.close());
 
+  test('recovery pages exclude superseded claims and scope details', () async {
+    await _insertClaim(db);
+    final fixture = await db.select(db.cardEvolutionClaims).getSingle();
+    await db
+        .into(db.cardEvolutionClaims)
+        .insert(
+          fixture.copyWith(
+            id: 'completed',
+            status: 'completed',
+            inputHash: computeHash('completed'),
+          ),
+        );
+    for (var i = 0; i < 13; i++) {
+      await db
+          .into(db.cardEvolutionClaims)
+          .insert(
+            fixture.copyWith(
+              id: 'failed-${i.toString().padLeft(2, '0')}',
+              inputHash: computeHash('failed-$i'),
+              status: 'failed',
+              predecessorRunOrdinal: i == 12 ? 1 : 2,
+              failedAt: i == 0 ? const Value(null) : const Value(10),
+            ),
+          );
+    }
+    final first = await repo.readRecoveryPage('session');
+    expect(first.items.length, 10);
+    expect(first.remaining, 2);
+    final second = await repo.readRecoveryPage(
+      'session',
+      after: first.items.last,
+    );
+    expect(second.items.length, 2);
+    expect(second.items.last.failedAt, isNull);
+    expect(second.remaining, 0);
+    final ids = [...first.items, ...second.items].map((row) => row.id).toSet();
+    expect(ids.length, 12);
+    expect(await repo.readFailedClaim('session', 'failed-12'), isNull);
+    expect(await repo.readFailedClaim('other', first.items.first.id), isNull);
+    expect(
+      await repo.readFailedClaim('session', first.items.first.id),
+      isNotNull,
+    );
+  });
+
   test('persists an ordered completed prefix and immutable result', () async {
     await _insertClaim(db);
     final first = await repo.prepareNextCall(

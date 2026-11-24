@@ -23,6 +23,77 @@ void main() {
   late AppDatabase db;
   late CardEvolutionRepo evolution;
 
+  test(
+    'proposal paging filters before limiting and breaks timestamp ties by ID',
+    () async {
+      for (var i = 0; i < 14; i++) {
+        await db
+            .into(db.rewriteJobs)
+            .insert(
+              RewriteJobsCompanion.insert(
+                id: 'job${i.toString().padLeft(2, '0')}',
+                chatSessionId: 'session',
+              characterId: 'character',
+              updatedAt: const Value(100),
+              status: const Value('applied'),
+                requestJson: Value(
+                  i < 12
+                      ? '{"provenance":"automatedEvolution"}'
+                      : i == 12
+                      ? '{'
+                      : '{}',
+                ),
+              ),
+            );
+      }
+      final repo = ManualRewriteJobRepo(
+        db: db,
+        rawTrackerStateReader: LedgerRawTrackerStateReader(db),
+      );
+      final head = await repo.watchProposalPage('session').first;
+      expect(head.items.length, 10);
+      expect(head.items.first.id, 'job11');
+      expect(head.remaining, 2);
+      final tail = await repo
+          .watchProposalPage('session', after: head.items.last)
+          .first;
+      expect(tail.items.map((row) => row.id), ['job01', 'job00']);
+      expect(tail.remaining, 0);
+    },
+  );
+
+  test(
+    'Studio diagnostics read stage summaries separately from scoped output',
+    () async {
+      for (final stage in ['selection', 'lorebook', 'card']) {
+        await evolution.saveDebugRun(
+          sessionId: 'session',
+          stage: stage,
+          status: 'ok',
+          model: 'm',
+          output: 'output $stage',
+          attemptsJson: '[]',
+          updatedAt: 100,
+        );
+      }
+      final items = await evolution.readDebugRunSummaries('session');
+      expect(items.map((row) => row.stage), ['card', 'lorebook', 'selection']);
+      final last = items.last;
+      expect(
+        await evolution.readDebugRunOutput('session', last.stage, 100),
+        'output selection',
+      );
+      expect(
+        await evolution.readDebugRunOutput('other', last.stage, 100),
+        isNull,
+      );
+      expect(
+        await evolution.readDebugRunOutput('session', last.stage, 99),
+        isNull,
+      );
+    },
+  );
+
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     final characters = CharacterRepo(db);

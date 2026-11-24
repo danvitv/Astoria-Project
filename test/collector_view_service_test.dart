@@ -17,16 +17,16 @@ import 'package:glaze_flutter/features/chat/services/collector_view_service.dart
 
 void main() {
   late AppDatabase db;
-  late LedgerReconciliationRunRepo reconciliationRepo;
-  late CardEvolutionCollectorRunRepo collectorRepo;
+  late _CountingReconciliationRepo reconciliationRepo;
+  late _CountingCollectorRepo collectorRepo;
   late CardEvolutionObservationRepo observationRepo;
   late CollectorViewService service;
   late LlmRequestCaptureRepo captureRepo;
 
   setUp(() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
-    reconciliationRepo = LedgerReconciliationRunRepo(db);
-    collectorRepo = CardEvolutionCollectorRunRepo(db);
+    reconciliationRepo = _CountingReconciliationRepo(db);
+    collectorRepo = _CountingCollectorRepo(db);
     observationRepo = CardEvolutionObservationRepo(db);
     captureRepo = LlmRequestCaptureRepo(db);
     service = CollectorViewService(
@@ -106,12 +106,15 @@ void main() {
 
       final snapshot = await service.load('session');
 
-      expect(snapshot.runs, hasLength(1));
-      expect(snapshot.unclaimedPairCount, 0);
-      expect(snapshot.runs.single.firstReconciliationOrdinal, 1);
-      expect(snapshot.runs.single.boundaryReconciliationOrdinal, 3);
+      expect(snapshot.runPage.rows, hasLength(1));
+      expect(reconciliationRepo.chainReads, 0);
+      final cadence = await service.loadCadence('session');
+      expect(reconciliationRepo.chainReads, 1);
+      expect(cadence.pending, 0);
+      expect(cadence.startOrdinals[third.id], 1);
+      expect(snapshot.runPage.rows.single.reconciliationRunOrdinal, 3);
       expect(snapshot.blockingFailedRun, isNull);
-      expect(snapshot.observations.map((item) => item.status), [
+      expect(snapshot.observationPage.rows.map((item) => item.status), [
         'expired',
         'active',
       ]);
@@ -152,10 +155,8 @@ void main() {
         ),
       );
 
-      final snapshot = await service.load('session');
-
-      expect(snapshot.unclaimedPairCount, 1);
-      expect(snapshot.runs, isEmpty);
+      expect((await service.loadCadence('session')).pending, 1);
+      expect((await service.load('session')).runPage.rows, isEmpty);
     },
   );
 
@@ -211,8 +212,8 @@ void main() {
 
     final snapshot = await service.load('session');
 
-    expect(snapshot.unclaimedPairCount, 1);
-    expect(snapshot.runs.single.row.id, 'collector-expired');
+    expect((await service.loadCadence('session')).pending, 1);
+    expect(snapshot.runPage.rows.single.id, 'collector-expired');
   });
 
   test('joins failed run with exact prompt and parser response', () async {
@@ -280,23 +281,143 @@ void main() {
     );
 
     final snapshot = await service.load('session');
-    final run = snapshot.runs.single;
+    expect(collectorRepo.byIdReads, isEmpty);
+    final id = snapshot.runPage.rows.single.id;
+    expect(await service.loadRunDetails((sessionId: 'other', id: id)), isNull);
+    final run = (await service.loadRunDetails((sessionId: 'session', id: id)))!;
     expect(run.canRetry, isTrue);
     expect(run.canRetryExact, isTrue);
     expect(run.exactCapture?.prompt, 'exact prompt');
     expect(run.latestResponse, 'bad response');
-    expect(snapshot.blockingFailedRun?.row.id, 'collector-failed');
+    expect(snapshot.blockingFailedRun?.id, 'collector-failed');
+    expect(collectorRepo.byIdReads, ['collector-failed', 'collector-failed']);
+    expect(reconciliationRepo.chainReads, 0);
 
     final withoutExactCapture = CollectorRunView(
       row: run.row,
-      firstReconciliationOrdinal: run.firstReconciliationOrdinal,
-      boundaryReconciliationOrdinal: run.boundaryReconciliationOrdinal,
       exactCapture: null,
       callEvents: run.callEvents,
     );
     expect(withoutExactCapture.canRetry, isTrue);
     expect(withoutExactCapture.canRetryExact, isFalse);
   });
+
+  test(
+    'keysets both lists by tens and keeps an off-page blocker visible',
+    () async {
+      for (var ordinal = 1; ordinal <= 23; ordinal++) {
+        final id = ordinal.toString().padLeft(2, '0');
+        await db
+            .into(db.cardEvolutionCollectorRuns)
+            .insert(
+              CardEvolutionCollectorRunsCompanion.insert(
+                id: 'collector-$id',
+                sessionId: 'session',
+                characterId: 'character',
+                collectorOrdinal: ordinal,
+                reconciliationRunId: 'run-$id',
+                reconciliationRunOrdinal: ordinal * 3,
+                reconciliationChainHash: 'chain',
+                rangeHash: 'range',
+                inputHash: 'input',
+                ownerId: 'owner',
+                status: ordinal == 2 ? 'failed' : 'completed',
+                leaseExpiresAt: 0,
+                createdAt: 1,
+              ),
+            );
+        await observationRepo.insertObservation(_observation(id, 'promoted'));
+      }
+      final snapshot = await service.load('session');
+      expect(snapshot.completedCount, 22);
+      expect(snapshot.blockingFailedRun?.ordinal, 2);
+      expect(
+        snapshot.runPage.rows.map((row) => row.ordinal),
+        List.generate(10, (i) => 23 - i),
+      );
+      expect(snapshot.runPage.remaining, 13);
+      final second = await service.loadRuns(
+        'session',
+        beforeOrdinal: snapshot.runPage.rows.last.ordinal,
+      );
+      expect(
+        second.rows.map((row) => row.ordinal),
+        List.generate(10, (i) => 13 - i),
+      );
+      expect(second.remaining, 3);
+      final last = await service.loadRuns(
+        'session',
+        beforeOrdinal: second.rows.last.ordinal,
+      );
+      expect(last.rows.map((row) => row.ordinal), [3, 2, 1]);
+      expect(last.remaining, 0);
+
+      final initial = snapshot.observationPage;
+      expect(initial.rows, hasLength(10));
+      expect(initial.remaining, 13);
+      // All updatedAt values tie. The ID tiebreaker stays strict if a newer
+      // observation is inserted between reads.
+      await observationRepo.insertObservation(
+        _observation('new', 'active', updatedAt: 11),
+      );
+      final next = await service.loadObservations(
+        'session',
+        before: initial.rows.last.cursor,
+      );
+      final end = await service.loadObservations(
+        'session',
+        before: next.rows.last.cursor,
+      );
+      expect(next.rows, hasLength(10));
+      expect(next.remaining, 3);
+      expect(end.rows, hasLength(3));
+      expect(end.remaining, 0);
+      expect(
+        [
+          ...initial.rows,
+          ...next.rows,
+          ...end.rows,
+        ].map((row) => row.cursor.id),
+        List.generate(23, (i) => (23 - i).toString().padLeft(2, '0')),
+      );
+      final id = next.rows.first.cursor.id;
+      expect(
+        await service.loadObservationDetails((sessionId: 'other', id: id)),
+        isNull,
+      );
+      final details = await service.loadObservationDetails((
+        sessionId: 'session',
+        id: id,
+      ));
+      expect(details?.evidenceMessageIds, ['a1', 'u1']);
+    },
+  );
+}
+
+class _CountingReconciliationRepo extends LedgerReconciliationRunRepo {
+  _CountingReconciliationRepo(super.db);
+
+  int chainReads = 0;
+
+  @override
+  Future<List<LedgerReconciliationSuccessfulRunRow>> readSession(
+    String sessionId,
+  ) {
+    chainReads++;
+    return super.readSession(sessionId);
+  }
+}
+
+class _CountingCollectorRepo extends CardEvolutionCollectorRunRepo {
+  _CountingCollectorRepo(super.db);
+
+  final byIdReads = <String>[];
+
+  @override
+  Future<CardEvolutionCollectorRunRow?> getById(String id) {
+    byIdReads.add(id);
+    return super.getById(id);
+  }
 }
 
 LedgerReconciliationRun _run({

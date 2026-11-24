@@ -140,6 +140,13 @@ final class CardEvolutionObservationSnapshot {
 /// Owns eligibility, lease ownership and the all-or-nothing automated proposal
 /// commit. The immutable chat-history snapshot is the primary evidence; the
 /// current effective canon supplies Ledger's durable facts and tracker state.
+typedef CardEvolutionDebugSummary = ({
+  String stage,
+  String status,
+  String model,
+  int updatedAt,
+});
+
 class CardEvolutionRepo {
   static const _minimumEvolutionAnchorCodeUnits = 12;
 
@@ -948,6 +955,54 @@ class CardEvolutionRepo {
               (row) => OrderingTerm.asc(row.stage),
             ]))
           .get();
+
+  /// Studio diagnostics: stage and status only until the row is expanded.
+  Future<List<CardEvolutionDebugSummary>> readDebugRunSummaries(
+    String sessionId,
+  ) async {
+    final runs = db.cardEvolutionDebugRuns;
+    final rows =
+        await (db.selectOnly(runs)
+              ..addColumns([
+                runs.stage,
+                runs.status,
+                runs.model,
+                runs.updatedAt,
+              ])
+              ..where(runs.sessionId.equals(sessionId))
+              ..orderBy([
+                OrderingTerm.desc(runs.updatedAt),
+                OrderingTerm.asc(runs.stage),
+              ]))
+            .get();
+    return [
+      for (final row in rows)
+        (
+          stage: row.read(runs.stage)!,
+          status: row.read(runs.status)!,
+          model: row.read(runs.model)!,
+          updatedAt: row.read(runs.updatedAt)!,
+        ),
+    ];
+  }
+
+  Future<String?> readDebugRunOutput(
+    String sessionId,
+    String stage,
+    int updatedAt,
+  ) async {
+    final runs = db.cardEvolutionDebugRuns;
+    final row =
+        await (db.selectOnly(runs)
+              ..addColumns([runs.output])
+              ..where(
+                runs.sessionId.equals(sessionId) &
+                    runs.stage.equals(stage) &
+                    runs.updatedAt.equals(updatedAt),
+              ))
+            .getSingleOrNull();
+    return row?.read(runs.output);
+  }
 
   /// Builds a read-only observation snapshot (character + canonical selected
   /// input) without claiming a lease. Used by the observation pass which runs

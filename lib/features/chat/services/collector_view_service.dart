@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/app_db.dart';
@@ -11,15 +13,11 @@ import '../../../core/state/db_provider.dart';
 final class CollectorRunView {
   const CollectorRunView({
     required this.row,
-    required this.firstReconciliationOrdinal,
-    required this.boundaryReconciliationOrdinal,
     required this.exactCapture,
     required this.callEvents,
   });
 
   final CardEvolutionCollectorRunRow row;
-  final int? firstReconciliationOrdinal;
-  final int boundaryReconciliationOrdinal;
   final ExactLlmPromptCapture? exactCapture;
   final List<LlmCallEventRow> callEvents;
 
@@ -43,17 +41,20 @@ final class CollectorRunView {
 
 final class CollectorViewSnapshot {
   const CollectorViewSnapshot({
-    required this.runs,
-    required this.observations,
-    required this.unclaimedPairCount,
+    required this.runPage,
+    required this.observationPage,
+    required this.completedCount,
     required this.blockingFailedRun,
   });
 
-  final List<CollectorRunView> runs;
-  final List<CardEvolutionObservation> observations;
-  final int unclaimedPairCount;
-  final CollectorRunView? blockingFailedRun;
+  final CollectorRunPage runPage;
+  final CollectorObservationPage observationPage;
+  final int completedCount;
+  final CollectorBlockingFailure? blockingFailedRun;
 }
+
+typedef CollectorCadence = ({int pending, Map<String, int> startOrdinals});
+typedef CollectorDetailKey = ({String sessionId, String id});
 
 class CollectorViewService {
   const CollectorViewService({
@@ -76,69 +77,75 @@ class CollectorViewService {
   final LlmRequestCaptureRepo _captureRepo;
 
   Future<CollectorViewSnapshot> load(String sessionId) async {
-    final values = await Future.wait<Object?>([
-      _collectorRepo.readSession(sessionId),
-      _observationRepo.getBySessionId(sessionId),
-      _reconciliationRepo.readSession(sessionId),
-    ]);
-    final rows = values[0] as List<CardEvolutionCollectorRunRow>;
-    final observations = values[1] as List<CardEvolutionObservation>;
-    final reconciliations =
-        values[2] as List<LedgerReconciliationSuccessfulRunRow>;
-    final unclaimedBatches = await _collectorRepo.unclaimedValidPairs(
-      sessionId,
-      validatedRuns: reconciliations,
-    );
-    final positions = {
-      for (final entry in reconciliations.indexed) entry.$2.id: entry.$1,
-    };
-    final diagnostics = await Future.wait([
-      for (final row in rows) _loadDiagnostics(row),
-    ]);
-    final runViews = [
-      for (final entry in rows.indexed)
-        CollectorRunView(
-          row: entry.$2,
-          firstReconciliationOrdinal:
-              switch (positions[entry.$2.reconciliationRunId]) {
-                final index?
-                    when index >= collectorReconciliationBatchSize - 1 =>
-                  reconciliations[index - collectorReconciliationBatchSize + 1]
-                      .ordinal,
-                _ => null,
-              },
-          boundaryReconciliationOrdinal: entry.$2.reconciliationRunOrdinal,
-          exactCapture: diagnostics[entry.$1].$1,
-          callEvents: diagnostics[entry.$1].$2,
-        ),
-    ];
+    final (runs, observations, completed, blocker) = await (
+      loadRuns(sessionId),
+      loadObservations(sessionId),
+      _collectorRepo.countCompleted(sessionId),
+      _collectorRepo.readBlockingFailure(sessionId),
+    ).wait;
     return CollectorViewSnapshot(
-      observations: observations,
-      unclaimedPairCount: unclaimedBatches.length,
-      runs: runViews,
-      blockingFailedRun: runViews
-          .where((run) => run.row.status == 'failed')
-          .firstOrNull,
+      runPage: runs,
+      observationPage: observations,
+      completedCount: completed,
+      blockingFailedRun: blocker,
     );
   }
 
-  Future<(ExactLlmPromptCapture?, List<LlmCallEventRow>)> _loadDiagnostics(
-    CardEvolutionCollectorRunRow row,
-  ) async {
-    final callId = row.lastCallId;
-    if (callId == null) return (null, const <LlmCallEventRow>[]);
-    final captureFuture = _captureRepo.exactPromptForCall(
-      callId: callId,
-      sessionId: row.sessionId,
-      pipelineRunId: row.id,
-      stage: 'card.collector',
+  Future<CollectorRunPage> loadRuns(String sessionId, {int? beforeOrdinal}) =>
+      _collectorRepo.readPage(sessionId, beforeOrdinal: beforeOrdinal);
+
+  Future<CollectorObservationPage> loadObservations(
+    String sessionId, {
+    CollectorObservationCursor? before,
+  }) => _observationRepo.readCollectorPage(sessionId, before: before);
+
+  /// Checking cadence is explicit: canonical chain/evidence validation is
+  /// intentionally not part of the bounded first page or any detail lookup.
+  Future<CollectorCadence> loadCadence(String sessionId) async {
+    final runs = await _reconciliationRepo.readSession(sessionId);
+    final pending = await _collectorRepo.countUnclaimedValidBatches(
+      sessionId,
+      validatedRuns: runs,
     );
-    final eventsFuture = _captureRepo.callEventsForArtifact(
-      row.sessionId,
-      row.id,
+    return (
+      pending: pending,
+      startOrdinals: Map<String, int>.unmodifiable({
+        for (var i = collectorReconciliationBatchSize - 1; i < runs.length; i++)
+          runs[i].id: runs[i - collectorReconciliationBatchSize + 1].ordinal,
+      }),
     );
-    return (await captureFuture, await eventsFuture);
   }
+
+  Future<CollectorRunView?> loadRunDetails(CollectorDetailKey key) async {
+    final row = await _collectorRepo.getById(key.id);
+    if (row == null || row.sessionId != key.sessionId) return null;
+    final callId = row.lastCallId;
+    if (callId == null) {
+      return CollectorRunView(
+        row: row,
+        exactCapture: null,
+        callEvents: const [],
+      );
+    }
+    final (capture, events) = await (
+      _captureRepo.exactPromptForCall(
+        callId: callId,
+        sessionId: row.sessionId,
+        pipelineRunId: row.id,
+        stage: 'card.collector',
+      ),
+      _captureRepo.callEventsForArtifact(row.sessionId, row.id),
+    ).wait;
+    return CollectorRunView(
+      row: row,
+      exactCapture: capture,
+      callEvents: events,
+    );
+  }
+
+  Future<CardEvolutionObservation?> loadObservationDetails(
+    CollectorDetailKey key,
+  ) => _observationRepo.findById(key.id, sessionId: key.sessionId);
 }
 
 final collectorViewServiceProvider = Provider<CollectorViewService>((ref) {
@@ -154,3 +161,23 @@ final collectorViewProvider = FutureProvider.autoDispose
     .family<CollectorViewSnapshot, String>((ref, sessionId) {
       return ref.watch(collectorViewServiceProvider).load(sessionId);
     });
+
+final collectorCadenceProvider = FutureProvider.autoDispose
+    .family<CollectorCadence, String>((ref, sessionId) {
+      ref.watch(collectorViewProvider(sessionId).future);
+      return ref.watch(collectorViewServiceProvider).loadCadence(sessionId);
+    }, retry: (_, _) => null);
+
+final collectorRunDetailsProvider = FutureProvider.autoDispose
+    .family<CollectorRunView?, CollectorDetailKey>((ref, key) {
+      ref.watch(collectorViewProvider(key.sessionId).future);
+      return ref.watch(collectorViewServiceProvider).loadRunDetails(key);
+    }, retry: (_, _) => null);
+
+final collectorObservationDetailsProvider = FutureProvider.autoDispose
+    .family<CardEvolutionObservation?, CollectorDetailKey>((ref, key) {
+      ref.watch(collectorViewProvider(key.sessionId).future);
+      return ref
+          .watch(collectorViewServiceProvider)
+          .loadObservationDetails(key);
+    }, retry: (_, _) => null);

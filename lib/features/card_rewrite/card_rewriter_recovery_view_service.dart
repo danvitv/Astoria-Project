@@ -22,6 +22,16 @@ final class CardRewriterRecoveryViewService {
 
   final CardEvolutionWriterCallRepo writerCallRepo;
 
+  Future<CardRewriterRecoveryView?> loadOne(String sessionId, String claimId) =>
+      writerCallRepo.db.transaction(() async {
+        final claim = await writerCallRepo.readFailedClaim(sessionId, claimId);
+        if (claim == null) return null;
+        return CardRewriterRecoveryView(
+          claim: claim,
+          calls: await writerCallRepo.readChain(claimId),
+        );
+      });
+
   Future<List<CardRewriterRecoveryView>> load(String sessionId) async {
     final claims = await writerCallRepo.readFailedClaims(sessionId);
     return Future.wait(
@@ -43,6 +53,16 @@ final cardRewriterRecoveryViewServiceProvider =
     });
 
 final cardRewriterRecoveryViewsProvider = FutureProvider.autoDispose
-    .family<List<CardRewriterRecoveryView>, String>((ref, sessionId) {
-      return ref.watch(cardRewriterRecoveryViewServiceProvider).load(sessionId);
+    .family<WriterRecoveryPage, String>((ref, sessionId) {
+      return ref
+          .watch(cardRewriterRecoveryViewServiceProvider)
+          .writerCallRepo
+          .readRecoveryPage(sessionId);
     });
+
+final cardRewriterRecoveryDetailsProvider = FutureProvider.autoDispose
+    .family<CardRewriterRecoveryView?, (String, String)>(
+      (ref, key) => ref
+          .watch(cardRewriterRecoveryViewServiceProvider)
+          .loadOne(key.$1, key.$2),
+    );

@@ -40,6 +40,16 @@ class SessionLorebookEvolutionRepo {
 
   final AppDatabase db;
 
+  Stream<int> watchCountBySessionId(String sessionId) {
+    final rows = db.sessionLorebookEvolutionRows;
+    final count = rows.chatSessionId.count();
+    return (db.selectOnly(rows)
+          ..addColumns([count])
+          ..where(rows.chatSessionId.equals(sessionId)))
+        .watchSingle()
+        .map((row) => row.read(count)!);
+  }
+
   Stream<List<SessionLorebookEvolutionRow>> watchBySessionId(String sessionId) {
     return (db.select(db.sessionLorebookEvolutionRows)
           ..where((row) => row.chatSessionId.equals(sessionId))

@@ -173,6 +173,12 @@ final class ManualRewriteJobSnapshot {
 ///
 /// Every mutation runs in a single [AppDatabase.transaction]; 0-row CAS
 /// writes return typed conflict outcomes instead of throwing.
+typedef RewriteProposalSummary = ({String id, String status, int updatedAt});
+typedef RewriteProposalPage = ({
+  List<RewriteProposalSummary> items,
+  int remaining,
+});
+
 class ManualRewriteJobRepo {
   ManualRewriteJobRepo({
     required AppDatabase db,
@@ -993,4 +999,46 @@ class ManualRewriteJobRepo {
           ]))
         .watch();
   }
+
+  /// Only automated proposal headers; the review route loads the job by ID.
+  Stream<RewriteProposalPage> watchProposalPage(
+    String sessionId, {
+    RewriteProposalSummary? after,
+  }) => _db
+      .customSelect(
+        '''
+    SELECT id, status, updated_at, count(*) OVER () AS eligible
+    FROM rewrite_jobs
+    WHERE chat_session_id = ?
+      AND CASE WHEN json_valid(request_json)
+        THEN json_extract(request_json, '\$.provenance') END = 'automatedEvolution'
+      ${after == null ? '' : 'AND (updated_at, id) < (?, ?)'}
+    ORDER BY updated_at DESC, id DESC LIMIT ?
+    ''',
+        variables: [
+          Variable.withString(sessionId),
+          if (after != null) ...[
+            Variable.withInt(after.updatedAt),
+            Variable.withString(after.id),
+          ],
+          Variable.withInt(after == null ? 10 : 20),
+        ],
+        readsFrom: {_db.rewriteJobs},
+      )
+      .watch()
+      .map(
+        (rows) => (
+          items: [
+            for (final row in rows)
+              (
+                id: row.read<String>('id'),
+                status: row.read<String>('status'),
+                updatedAt: row.read<int>('updated_at'),
+              ),
+          ],
+          remaining: rows.isEmpty
+              ? 0
+              : rows.first.read<int>('eligible') - rows.length,
+        ),
+      );
 }

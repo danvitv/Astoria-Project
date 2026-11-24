@@ -12,32 +12,74 @@ import '../../../core/llm/studio_ledger_reconciliation.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/state/db_provider.dart';
 
-enum ReconciliationRunViewStatus { current, invalidated, stale, chainCorrupt }
+export '../../../core/db/repositories/ledger_debug_run_repo.dart'
+    show LedgerDebugSummary;
+export '../../../core/db/repositories/ledger_reconciliation_run_repo.dart'
+    show ReconciliationCommitSummary;
+
+enum ReconciliationRunViewStatus {
+  unchecked,
+  current,
+  invalidated,
+  stale,
+  chainCorrupt,
+}
+
+typedef ReconcilerCursor = ({int createdAt, String id});
+typedef ReconcilerPage<T> = ({List<T> rows, int remaining});
+typedef ReconcilerDetailKey = ({String sessionId, String id});
 
 final class ReconciliationRunView {
-  const ReconciliationRunView({
-    required this.row,
-    required this.messageIds,
-    required this.firstMessageOrdinal,
-    required this.lastMessageOrdinal,
-    required this.status,
-    required this.invalidation,
-    required this.effect,
-  });
+  ReconciliationRunView(
+    this.row, {
+    required ReconciliationRunIntegrity integrity,
+    ReconcilerEvidenceView? evidence,
+  }) : messageIds = _decodeMessageIds(row.anchorsJson),
+       approximateOperations = _decodeOperations(row.opsAppliedJson),
+       _ordinals = evidence?.messageOrdinals,
+       status = integrity is! ReconciliationRunValid
+           ? ReconciliationRunViewStatus.chainCorrupt
+           : row.invalidationReason != null
+           ? ReconciliationRunViewStatus.invalidated
+           : evidence == null
+           ? ReconciliationRunViewStatus.unchecked
+           : evidence.logicalIds.contains(row.id)
+           ? ReconciliationRunViewStatus.current
+           : ReconciliationRunViewStatus.stale;
 
-  final LedgerReconciliationSuccessfulRunRow row;
+  final ReconciliationCommitSummary row;
   final List<String> messageIds;
-  final int? firstMessageOrdinal;
-  final int? lastMessageOrdinal;
+  final List<String> approximateOperations;
   final ReconciliationRunViewStatus status;
-  final LedgerReconciliationRunInvalidationRow? invalidation;
-  final LedgerReconciliationEffectRow? effect;
+  final Map<String, int>? _ordinals;
 
-  bool get isCurrent => status == ReconciliationRunViewStatus.current;
+  bool get _hasCompleteOrdinals =>
+      messageIds.isNotEmpty &&
+      (_ordinals?.keys.isNotEmpty ?? false) &&
+      messageIds.every(_ordinals!.containsKey);
 
-  List<String> get approximateOperations {
+  int? get firstMessageOrdinal =>
+      _hasCompleteOrdinals ? _ordinals![messageIds.first] : null;
+  int? get lastMessageOrdinal =>
+      _hasCompleteOrdinals ? _ordinals![messageIds.last] : null;
+
+  static List<String> _decodeMessageIds(String raw) {
     try {
-      final decoded = jsonDecode(row.opsAppliedJson);
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return [
+        for (final anchor in decoded)
+          if (anchor is Map && anchor['messageId'] is String)
+            anchor['messageId'] as String,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<String> _decodeOperations(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
       return decoded is List
           ? decoded.whereType<String>().toList(growable: false)
           : const [];
@@ -50,21 +92,33 @@ final class ReconciliationRunView {
 final class ReconcilerViewSnapshot {
   const ReconcilerViewSnapshot({
     required this.integrity,
-    required this.runs,
+    required this.commits,
     required this.debugRuns,
     required this.checkpoint,
-    required this.checkpointEndMessageOrdinal,
-    required this.missingLedgerTarget,
   });
 
   final ReconciliationRunIntegrity integrity;
-  final List<ReconciliationRunView> runs;
-  final List<LedgerDebugRunRow> debugRuns;
+  final ReconcilerPage<ReconciliationCommitSummary> commits;
+  final ReconcilerPage<LedgerDebugSummary> debugRuns;
   final LedgerReconciliationCheckpoint? checkpoint;
-  final int? checkpointEndMessageOrdinal;
-  final ChatMessage? missingLedgerTarget;
-
   bool get chainIsValid => integrity is ReconciliationRunValid;
+}
+
+/// Explicitly requested exact logical projection; not tied to visible pages.
+final class ReconcilerEvidenceView {
+  const ReconcilerEvidenceView({
+    required this.integrity,
+    required this.logicalIds,
+    required this.messageOrdinals,
+    required this.missingLedgerTarget,
+    required this.regenerationTarget,
+  });
+
+  final ReconciliationRunIntegrity integrity;
+  final Set<String> logicalIds;
+  final Map<String, int> messageOrdinals;
+  final ChatMessage? missingLedgerTarget;
+  final ReconciliationCommitSummary? regenerationTarget;
 }
 
 class ReconcilerViewService {
@@ -90,61 +144,81 @@ class ReconcilerViewService {
   final ChatRepo _chatRepo;
   final TrackerSnapshotRepo _snapshotRepo;
 
-  Future<ReconcilerViewSnapshot> load(String sessionId) async {
-    final values = await Future.wait<Object?>([
-      _runRepo.readSessionAudit(sessionId),
-      _debugRepo.recentForSession(sessionId, limit: 50),
-      _checkpointRepo.get(sessionId),
-      _chatRepo.getById(sessionId),
-      _runRepo.readEffects(sessionId),
-    ]);
-    final audit = values[0] as LedgerReconciliationSessionAudit;
-    final physical = audit.physical;
-    final logical = audit.logical;
-    final invalidations = audit.invalidations;
-    final integrity = audit.integrity;
-    final debugRows = (values[1] as List<LedgerDebugRunRow>)
-        .where((row) => row.kind == LedgerDebugRunKind.reconciliation.name)
-        .toList(growable: false);
-    final checkpoint = values[2] as LedgerReconciliationCheckpoint?;
-    final session = values[3] as ChatSession?;
-    final effects = {
-      for (final effect in values[4] as List<LedgerReconciliationEffectRow>)
-        effect.runId: effect,
-    };
-    final messageOrdinals = <String, int>{
-      if (session != null)
-        for (final entry in session.messages.indexed) entry.$2.id: entry.$1 + 1,
-    };
-    final logicalIds = logical.map((row) => row.id).toSet();
-    final invalidationByRun = {for (final row in invalidations) row.runId: row};
-    final missingLedgerTarget = session == null
-        ? null
-        : await _missingLedgerTarget(
-            session,
-            checkpoint: checkpoint,
-            previousEndMessageId: logical.lastOrNull?.endMessageId,
-          );
+  static const initialPageSize = 10;
+  static const nextPageSize = 20;
 
+  Future<ReconcilerViewSnapshot> load(String sessionId) async {
+    final (integrity, commits) = await _runRepo.openCommitHistory(
+      sessionId,
+      limit: initialPageSize,
+    );
+    final debugRuns = await _debugRepo.reconciliationPage(
+      sessionId,
+      limit: initialPageSize,
+    );
+    final checkpoint = await _checkpointRepo.get(sessionId);
     return ReconcilerViewSnapshot(
       integrity: integrity,
+      commits: commits,
+      debugRuns: debugRuns,
       checkpoint: checkpoint,
-      checkpointEndMessageOrdinal: checkpoint == null
+    );
+  }
+
+  Future<ReconcilerPage<ReconciliationCommitSummary>> loadMoreCommits(
+    String sessionId,
+    ReconcilerCursor before,
+  ) => _runRepo.commitPage(sessionId, before: before, limit: nextPageSize);
+
+  Future<ReconcilerPage<LedgerDebugSummary>> loadMoreDebugRuns(
+    String sessionId,
+    ReconcilerCursor before,
+  ) => _debugRepo.reconciliationPage(
+    sessionId,
+    before: before,
+    limit: nextPageSize,
+  );
+
+  Future<LedgerDebugRunRow?> debugDetail(ReconcilerDetailKey key) =>
+      _debugRepo.reconciliationDetail(key.sessionId, key.id);
+
+  Future<ReconciliationEffectDetail?> effectDetail(ReconcilerDetailKey key) =>
+      _runRepo.readEffectDetail(key.sessionId, key.id);
+
+  Future<ReconcilerEvidenceView> loadEvidence(String sessionId) async {
+    final audit = await _runRepo.readSessionAudit(sessionId);
+    final checkpoint = await _checkpointRepo.get(sessionId);
+    final session = await _chatRepo.getById(sessionId);
+    final head = audit.logical.lastOrNull;
+    final hasEffect =
+        head != null && await _runRepo.hasEffect(sessionId, head.id);
+    return ReconcilerEvidenceView(
+      integrity: audit.integrity,
+      logicalIds: {for (final row in audit.logical) row.id},
+      messageOrdinals: {
+        if (session != null)
+          for (final entry in session.messages.indexed)
+            entry.$2.id: entry.$1 + 1,
+      },
+      missingLedgerTarget: session == null
           ? null
-          : messageOrdinals[checkpoint.endMessageId],
-      missingLedgerTarget: missingLedgerTarget,
-      debugRuns: debugRows,
-      runs: [
-        for (final row in physical)
-          _toRunView(
-            row,
-            messageOrdinals: messageOrdinals,
-            logicalIds: logicalIds,
-            invalidation: invalidationByRun[row.id],
-            chainIsValid: integrity is ReconciliationRunValid,
-            effect: effects[row.id],
-          ),
-      ],
+          : await _missingLedgerTarget(
+              session,
+              checkpoint: checkpoint,
+              previousEndMessageId: head?.endMessageId,
+            ),
+      regenerationTarget: !hasEffect
+          ? null
+          : (
+              id: head.id,
+              ordinal: head.ordinal,
+              createdAt: head.createdAt,
+              anchorsJson: head.anchorsJson,
+              opsAppliedJson: head.opsAppliedJson,
+              rangeHash: head.rangeHash,
+              chainHash: head.chainHash,
+              invalidationReason: null,
+            ),
     );
   }
 
@@ -177,53 +251,6 @@ class ReconcilerViewService {
     );
     return snapshot?.committed == true ? null : endpoint;
   }
-
-  ReconciliationRunView _toRunView(
-    LedgerReconciliationSuccessfulRunRow row, {
-    required Map<String, int> messageOrdinals,
-    required Set<String> logicalIds,
-    required LedgerReconciliationRunInvalidationRow? invalidation,
-    required bool chainIsValid,
-    required LedgerReconciliationEffectRow? effect,
-  }) {
-    final messageIds = _decodeMessageIds(row.anchorsJson);
-    final ordinals = messageIds
-        .map((id) => messageOrdinals[id])
-        .whereType<int>()
-        .toList(growable: false);
-    final hasCompleteOrdinals =
-        ordinals.length == messageIds.length && ordinals.isNotEmpty;
-    final status = !chainIsValid
-        ? ReconciliationRunViewStatus.chainCorrupt
-        : invalidation != null
-        ? ReconciliationRunViewStatus.invalidated
-        : logicalIds.contains(row.id)
-        ? ReconciliationRunViewStatus.current
-        : ReconciliationRunViewStatus.stale;
-    return ReconciliationRunView(
-      row: row,
-      messageIds: messageIds,
-      firstMessageOrdinal: hasCompleteOrdinals ? ordinals.first : null,
-      lastMessageOrdinal: hasCompleteOrdinals ? ordinals.last : null,
-      status: status,
-      invalidation: invalidation,
-      effect: effect,
-    );
-  }
-
-  List<String> _decodeMessageIds(String anchorsJson) {
-    try {
-      final decoded = jsonDecode(anchorsJson);
-      if (decoded is! List) return const [];
-      return [
-        for (final anchor in decoded)
-          if (anchor is Map && anchor['messageId'] is String)
-            anchor['messageId'] as String,
-      ];
-    } catch (_) {
-      return const [];
-    }
-  }
 }
 
 final reconcilerViewServiceProvider = Provider<ReconcilerViewService>((ref) {
@@ -239,4 +266,19 @@ final reconcilerViewServiceProvider = Provider<ReconcilerViewService>((ref) {
 final reconcilerViewProvider = FutureProvider.autoDispose
     .family<ReconcilerViewSnapshot, String>((ref, sessionId) {
       return ref.watch(reconcilerViewServiceProvider).load(sessionId);
+    });
+
+final reconcilerEvidenceProvider = FutureProvider.autoDispose
+    .family<ReconcilerEvidenceView, String>((ref, sessionId) {
+      return ref.watch(reconcilerViewServiceProvider).loadEvidence(sessionId);
+    });
+
+final reconcilerDebugDetailProvider = FutureProvider.autoDispose
+    .family<LedgerDebugRunRow?, ReconcilerDetailKey>((ref, key) {
+      return ref.watch(reconcilerViewServiceProvider).debugDetail(key);
+    });
+
+final reconcilerEffectDetailProvider = FutureProvider.autoDispose
+    .family<ReconciliationEffectDetail?, ReconcilerDetailKey>((ref, key) {
+      return ref.watch(reconcilerViewServiceProvider).effectDetail(key);
     });

@@ -2,7 +2,8 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/models/card_evolution_observation.dart';
+import '../../../core/db/repositories/card_evolution_collector_run_repo.dart';
+import '../../../core/db/repositories/card_evolution_observation_repo.dart';
 import '../../../core/state/card_rewriter_providers.dart';
 import '../../../shared/theme/app_colors.dart';
 import '../../../shared/widgets/glass_surface.dart';
@@ -12,9 +13,9 @@ import '../../../shared/widgets/glaze_expansion_tile.dart';
 import '../../../shared/widgets/glaze_spinner.dart';
 import '../../../shared/widgets/glaze_text_field.dart';
 import '../../../shared/widgets/glaze_toast.dart';
-import '../state/agent_ops_jobs_provider.dart';
 import '../services/collector_view_service.dart';
 import '../services/prompt_capture_view_service.dart';
+import '../state/agent_ops_jobs_provider.dart';
 
 class AgenticCollectorTab extends ConsumerStatefulWidget {
   const AgenticCollectorTab({super.key, required this.sessionId});
@@ -27,6 +28,14 @@ class AgenticCollectorTab extends ConsumerStatefulWidget {
 }
 
 class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
+  bool _checkCadence = false;
+
+  @override
+  void didUpdateWidget(covariant AgenticCollectorTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionId != widget.sessionId) _checkCadence = false;
+  }
+
   String get _pendingKey => AgentOpsJobKeys.collectorPending(widget.sessionId);
   String _recoveryKey(String runId) =>
       AgentOpsJobKeys.collectorRecovery(widget.sessionId, runId);
@@ -40,17 +49,19 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
     AgentOpsJobKeys.collectorRecoveryScope(widget.sessionId),
   );
   Future<void> _runPendingCollectors() async {
-    if (_recovering) return;
+    if (_runningPending || _recovering) return;
     // Held in a provider, not in this State: the run keeps going when the
     // sheet is closed, so reopening it has to find the same spinner and the
     // same guard against starting it twice. The notifier is captured up front
     // because `ref` is unusable once the widget is gone.
     final jobs = _jobs;
+    final sessionId = widget.sessionId;
+    final key = _pendingKey;
     final service = ref.read(automatedCardEvolutionServiceProvider);
-    if (!await jobs.startWithForeground(_pendingKey)) return;
+    if (!await jobs.startWithForeground(key)) return;
     try {
-      final outcome = await service.runPendingCollectors(widget.sessionId);
-      if (!mounted) return;
+      final outcome = await service.runPendingCollectors(sessionId);
+      if (!mounted || widget.sessionId != sessionId) return;
       _refresh();
       final isFailure = const {
         'disabled',
@@ -63,7 +74,7 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
         isError: isFailure,
       );
     } catch (error) {
-      if (mounted) {
+      if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
           'agent_ops_collector_run_failed'.tr(namedArgs: {'error': '$error'}),
@@ -71,7 +82,7 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
         );
       }
     } finally {
-      await jobs.finishWithForeground(_pendingKey);
+      await jobs.finishWithForeground(key);
     }
   }
 
@@ -80,16 +91,17 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
       return;
     }
     final jobs = _jobs;
+    final sessionId = widget.sessionId;
     final key = _recoveryKey(run.row.id);
     final service = ref.read(automatedCardEvolutionServiceProvider);
     if (!await jobs.startWithForeground(key)) return;
     try {
       final outcome = await service.retryFailedCollector(run.row.id);
-      if (!mounted) return;
+      if (!mounted || widget.sessionId != sessionId) return;
       _refresh();
       GlazeToast.show(context, _recoveryMessage(outcome.kind, outcome.detail));
     } catch (error) {
-      if (mounted) {
+      if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
           'agent_ops_collector_retry_failed'.tr(namedArgs: {'error': '$error'}),
@@ -102,6 +114,7 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
 
   Future<void> _correct(CollectorRunView run) async {
     if (_runningPending || _recovering) return;
+    final sessionId = widget.sessionId;
     final controller = TextEditingController(text: run.latestResponse ?? '');
     String? response;
     await GlazeBottomSheet.show<void>(
@@ -136,7 +149,14 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
       ),
     );
     controller.dispose();
-    if (!mounted || response == null || response!.isEmpty) return;
+    if (!mounted ||
+        widget.sessionId != sessionId ||
+        response == null ||
+        response!.isEmpty ||
+        _runningPending ||
+        _recovering) {
+      return;
+    }
     final jobs = _jobs;
     final key = _recoveryKey(run.row.id);
     final service = ref.read(automatedCardEvolutionServiceProvider);
@@ -146,11 +166,11 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
         run.row.id,
         response: response!,
       );
-      if (!mounted) return;
+      if (!mounted || widget.sessionId != sessionId) return;
       _refresh();
       GlazeToast.show(context, _recoveryMessage(outcome.kind, outcome.detail));
     } catch (error) {
-      if (mounted) {
+      if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
           'agent_ops_collector_correction_failed'.tr(
@@ -206,8 +226,12 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
         ),
       ),
     );
-    final snapshot = ref.watch(collectorViewProvider(widget.sessionId));
+    final sessionId = widget.sessionId;
+    final view = collectorViewProvider(sessionId);
+    final service = ref.watch(collectorViewServiceProvider);
+    final snapshot = ref.watch(view);
     return snapshot.when(
+      skipLoadingOnRefresh: false,
       loading: () => const Center(child: GlazeSpinner()),
       error: (error, _) => Center(
         child: Padding(
@@ -231,111 +255,210 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
           ),
         ),
       ),
-      data: (data) => RefreshIndicator(
-        onRefresh: () async {
-          ref.invalidate(collectorViewProvider(widget.sessionId));
-          await ref.read(collectorViewProvider(widget.sessionId).future);
-        },
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
-          children: [
-            GlassSurface(
-              borderRadius: BorderRadius.circular(14),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Row(
-                  children: [
-                    _SummaryValue(
-                      label: 'agent_ops_runs'.tr(),
-                      value: '${data.runs.length}',
-                    ),
-                    _SummaryValue(
-                      label: 'agent_ops_completed'.tr(),
-                      value:
-                          '${data.runs.where((run) => run.row.status == 'completed').length}',
-                    ),
-                    _SummaryValue(
-                      label: 'agent_ops_observations'.tr(),
-                      value: '${data.observations.length}',
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (data.blockingFailedRun case final failed?) ...[
-              const SizedBox(height: 10),
-              GlassSurface(
-                borderRadius: BorderRadius.circular(14),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+      data: (data) => _buildLists(context, data, service, sessionId),
+    );
+  }
+
+  Widget _buildLists(
+    BuildContext context,
+    CollectorViewSnapshot data,
+    CollectorViewService service,
+    String sessionId,
+  ) {
+    final cadenceQuery = collectorCadenceProvider(sessionId);
+    final cadence = _checkCadence ? ref.watch(cadenceQuery) : null;
+    final starts = cadence?.asData?.value.startOrdinals;
+    return RefreshIndicator(
+      key: ObjectKey(data),
+      onRefresh: () async {
+        final view = collectorViewProvider(sessionId);
+        ref.invalidate(view);
+        try {
+          await ref.read(view.future);
+        } catch (_) {
+          // The first-page error is rendered by the provider consumer.
+        }
+      },
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(Icons.error_outline, color: context.cs.error),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'agent_ops_collector_blocked'.tr(
-                            namedArgs: {
-                              'ordinal': '${failed.row.collectorOrdinal}',
-                              'reason':
-                                  failed.row.failureCode ??
-                                  'agent_ops_unknown'.tr(),
-                              'detail': failed.row.failureDetail ?? '',
-                            },
+                      GlassSurface(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              _SummaryValue(
+                                label: 'agent_ops_runs'.tr(),
+                                value:
+                                    '${data.runPage.rows.length + data.runPage.remaining}',
+                              ),
+                              _SummaryValue(
+                                label: 'agent_ops_completed'.tr(),
+                                value: '${data.completedCount}',
+                              ),
+                              _SummaryValue(
+                                label: 'agent_ops_observations'.tr(),
+                                value:
+                                    '${data.observationPage.rows.length + data.observationPage.remaining}',
+                              ),
+                            ],
                           ),
                         ),
                       ),
+                      if (data.blockingFailedRun case final failed?) ...[
+                        const SizedBox(height: 10),
+                        GlazeExpansionTile(
+                          surface: true,
+                          leading: Icon(
+                            Icons.error_outline,
+                            color: context.cs.error,
+                          ),
+                          title: Text(
+                            'agent_ops_collector_blocked'.tr(
+                              namedArgs: {
+                                'ordinal': '${failed.ordinal}',
+                                'reason':
+                                    failed.code ?? 'agent_ops_unknown'.tr(),
+                                'detail': '',
+                              },
+                            ),
+                          ),
+                          childrenBuilder: (_) => [_runDetails(failed.id)],
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      if (cadence == null)
+                        GlazeActionButton(
+                          icon: Icons.search,
+                          label: 'agent_ops_collector_check_pending'.tr(),
+                          onTap: () => setState(() => _checkCadence = true),
+                        )
+                      else
+                        cadence.when(
+                          skipLoadingOnRefresh: false,
+                          loading: () => const Center(child: GlazeSpinner()),
+                          error: (error, _) => _CollectorLoadError(
+                            error: error,
+                            onRetry: () => ref.invalidate(cadenceQuery),
+                          ),
+                          data: (result) => result.pending == 0
+                              ? Text('agent_ops_collector_up_to_date'.tr())
+                              : GlazeActionButton(
+                                  icon: Icons.play_arrow_outlined,
+                                  label: 'agent_ops_run_collector'.tr(
+                                    namedArgs: {'count': '${result.pending}'},
+                                  ),
+                                  tone: GlazeActionTone.primary,
+                                  busy: _runningPending,
+                                  onTap:
+                                      _recovering ||
+                                          data.blockingFailedRun != null
+                                      ? null
+                                      : _runPendingCollectors,
+                                ),
+                        ),
+                      const SizedBox(height: 14),
+                      Text(
+                        'agent_ops_collector_runs'.tr(),
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 6),
                     ],
                   ),
                 ),
-              ),
-            ],
-            if (data.unclaimedPairCount > 0) ...[
-              const SizedBox(height: 10),
-              GlazeActionButton(
-                icon: Icons.play_arrow_outlined,
-                label: 'agent_ops_run_collector'.tr(
-                  namedArgs: {'count': '${data.unclaimedPairCount}'},
-                ),
-                tone: GlazeActionTone.primary,
-                busy: _runningPending,
-                onTap: _recovering || data.blockingFailedRun != null
-                    ? null
-                    : _runPendingCollectors,
-              ),
-            ],
-            const SizedBox(height: 14),
-            Text(
-              'agent_ops_collector_runs'.tr(),
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            if (data.runs.isEmpty)
-              _CollectorEmpty(text: 'agent_ops_no_collector_runs'.tr())
-            else
-              for (final run in data.runs)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: GlazeExpansionTile(
-                    surface: true,
-                    leading: Icon(
-                      switch (run.row.status) {
-                        'completed' => Icons.check_circle_outline,
-                        'failed' => Icons.error_outline,
-                        _ => Icons.hourglass_top,
-                      },
-                      size: 20,
-                      color: switch (run.row.status) {
-                        'completed' => context.cs.primary,
-                        'failed' => context.cs.error,
-                        _ => context.cs.tertiary,
-                      },
+                _CollectorSection<CollectorRunSummary>(
+                  initial: data.runPage,
+                  keyOf: (row) => row.id,
+                  loadMore: (row) =>
+                      service.loadRuns(sessionId, beforeOrdinal: row.ordinal),
+                  empty: 'agent_ops_no_collector_runs'.tr(),
+                  tile: (run) => Padding(
+                    key: ValueKey(run.id),
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: GlazeExpansionTile(
+                      surface: true,
+                      leading: Icon(
+                        switch (run.status) {
+                          'completed' => Icons.check_circle_outline,
+                          'failed' => Icons.error_outline,
+                          _ => Icons.hourglass_top,
+                        },
+                        size: 20,
+                        color: switch (run.status) {
+                          'completed' => context.cs.primary,
+                          'failed' => context.cs.error,
+                          _ => context.cs.tertiary,
+                        },
+                      ),
+                      title: Text(
+                        _collectorRunLabel(
+                          run,
+                          starts?[run.reconciliationRunId],
+                        ),
+                      ),
+                      subtitle: Text(_collectorStatusLabel(run.status)),
+                      childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                      childrenBuilder: (_) => [_runDetails(run.id)],
                     ),
-                    title: Text(_collectorRunLabel(run)),
-                    subtitle: Text(_collectorStatusLabel(run.row.status)),
-                    childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-                    childrenBuilder: (context) => [
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14, bottom: 6),
+                    child: Text(
+                      'agent_ops_observations'.tr(),
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                ),
+                _CollectorSection<CollectorObservationSummary>(
+                  initial: data.observationPage,
+                  keyOf: (row) => row.cursor.id,
+                  loadMore: (row) =>
+                      service.loadObservations(sessionId, before: row.cursor),
+                  empty: 'agent_ops_no_observations'.tr(),
+                  tile: (row) => _ObservationTile(
+                    key: ValueKey(row.cursor.id),
+                    sessionId: sessionId,
+                    observation: row,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _runDetails(String id) {
+    final query = collectorRunDetailsProvider((
+      sessionId: widget.sessionId,
+      id: id,
+    ));
+    return Consumer(
+      builder: (context, ref, _) => ref
+          .watch(query)
+          .when(
+            loading: () => const GlazeSpinner(),
+            error: (error, _) => _CollectorLoadError(
+              error: error,
+              onRetry: () => ref.invalidate(query),
+            ),
+            data: (run) => run == null
+                ? Text('agent_ops_unavailable'.tr())
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       _Detail(
                         label: 'agent_ops_run_id'.tr(),
                         value: run.row.id,
@@ -436,21 +559,7 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
                         ),
                     ],
                   ),
-                ),
-            const SizedBox(height: 14),
-            Text(
-              'agent_ops_observations'.tr(),
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            if (data.observations.isEmpty)
-              _CollectorEmpty(text: 'agent_ops_no_observations'.tr())
-            else
-              for (final observation in data.observations)
-                _ObservationTile(observation: observation),
-          ],
-        ),
-      ),
+          ),
     );
   }
 }
@@ -475,10 +584,115 @@ class _SummaryValue extends StatelessWidget {
   );
 }
 
-class _ObservationTile extends StatelessWidget {
-  const _ObservationTile({required this.observation});
+class _CollectorSection<T> extends StatefulWidget {
+  const _CollectorSection({
+    required this.initial,
+    required this.keyOf,
+    required this.loadMore,
+    required this.empty,
+    required this.tile,
+  });
 
-  final CardEvolutionObservation observation;
+  final ({List<T> rows, int remaining}) initial;
+  final String Function(T) keyOf;
+  final Future<({List<T> rows, int remaining})> Function(T) loadMore;
+  final String empty;
+  final Widget Function(T) tile;
+
+  @override
+  State<_CollectorSection<T>> createState() => _CollectorSectionState<T>();
+}
+
+class _CollectorSectionState<T> extends State<_CollectorSection<T>> {
+  late final _rows = [...widget.initial.rows];
+  late T _cursor = _rows.last;
+  late int _remaining = widget.initial.remaining;
+  bool _loading = false;
+  Object? _error;
+
+  Future<void> _loadMore() async {
+    if (_loading || _remaining == 0) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final page = await widget.loadMore(_cursor);
+      if (!mounted) return;
+      final seen = _rows.map(widget.keyOf).toSet();
+      setState(() {
+        // Observation timestamps can move while paging. Never render a second
+        // instance of an already shown ID; still advance the actual DB cursor.
+        _rows.addAll(page.rows.where((row) => seen.add(widget.keyOf(row))));
+        if (page.rows.isNotEmpty) _cursor = page.rows.last;
+        _remaining = page.remaining;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_rows.isEmpty) {
+      return SliverToBoxAdapter(child: _CollectorEmpty(text: widget.empty));
+    }
+    return SliverList.builder(
+      itemCount: _rows.length + (_remaining > 0 ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index < _rows.length) return widget.tile(_rows[index]);
+        if (_error case final error?) {
+          return _CollectorLoadError(error: error, onRetry: _loadMore);
+        }
+        return GlazeActionButton(
+          icon: Icons.expand_more,
+          label: 'agent_ops_snapshot_load_more'.tr(
+            namedArgs: {'count': '$_remaining'},
+          ),
+          busy: _loading,
+          onTap: _loading ? null : _loadMore,
+        );
+      },
+    );
+  }
+}
+
+class _CollectorLoadError extends StatelessWidget {
+  const _CollectorLoadError({required this.error, required this.onRetry});
+
+  final Object error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        'agent_ops_collector_load_failed'.tr(namedArgs: {'error': '$error'}),
+      ),
+      GlazeActionButton(
+        icon: Icons.refresh,
+        label: 'btn_retry'.tr(),
+        onTap: onRetry,
+      ),
+    ],
+  );
+}
+
+class _ObservationTile extends StatelessWidget {
+  const _ObservationTile({
+    super.key,
+    required this.sessionId,
+    required this.observation,
+  });
+
+  final String sessionId;
+  final CollectorObservationSummary observation;
 
   @override
   Widget build(BuildContext context) {
@@ -504,42 +718,67 @@ class _ObservationTile extends StatelessWidget {
           ),
         ),
         childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-        childrenBuilder: (context) => [
-          _Detail(
-            label: 'agent_ops_scope'.tr(),
-            value: observation.semanticScopeKey,
-          ),
-          _Detail(
-            label: 'agent_ops_target'.tr(),
-            value: observation.targetKind ?? 'agent_ops_unavailable'.tr(),
-          ),
-          if (observation.canonicalClaim != null)
-            _Detail(
-              label: 'agent_ops_claim'.tr(),
-              value: observation.canonicalClaim!,
+        childrenBuilder: (_) {
+          final query = collectorObservationDetailsProvider((
+            sessionId: sessionId,
+            id: observation.cursor.id,
+          ));
+          return [
+            Consumer(
+              builder: (context, ref, _) => ref
+                  .watch(query)
+                  .when(
+                    loading: () => const GlazeSpinner(),
+                    error: (error, _) => _CollectorLoadError(
+                      error: error,
+                      onRetry: () => ref.invalidate(query),
+                    ),
+                    data: (details) => details == null
+                        ? Text('agent_ops_unavailable'.tr())
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _Detail(
+                                label: 'agent_ops_scope'.tr(),
+                                value: details.semanticScopeKey,
+                              ),
+                              _Detail(
+                                label: 'agent_ops_target'.tr(),
+                                value:
+                                    details.targetKind ??
+                                    'agent_ops_unavailable'.tr(),
+                              ),
+                              if (details.canonicalClaim case final claim?)
+                                _Detail(
+                                  label: 'agent_ops_claim'.tr(),
+                                  value: claim,
+                                ),
+                              _Detail(
+                                label: 'agent_ops_evidence'.tr(),
+                                value: details.evidenceMessageIds.join(', '),
+                              ),
+                            ],
+                          ),
+                  ),
             ),
-          _Detail(
-            label: 'agent_ops_evidence'.tr(),
-            value: observation.evidenceMessageIds.join(', '),
-          ),
-        ],
+          ];
+        },
       ),
     );
   }
 }
 
-String _collectorRunLabel(CollectorRunView run) {
-  final first = run.firstReconciliationOrdinal;
+String _collectorRunLabel(CollectorRunSummary run, int? first) {
   if (first == null) {
     return 'agent_ops_collector_run'.tr(
-      namedArgs: {'ordinal': '${run.row.collectorOrdinal}'},
+      namedArgs: {'ordinal': '${run.ordinal}'},
     );
   }
   return 'agent_ops_collector_run_commits'.tr(
     namedArgs: {
-      'ordinal': '${run.row.collectorOrdinal}',
+      'ordinal': '${run.ordinal}',
       'start': '$first',
-      'end': '${run.boundaryReconciliationOrdinal}',
+      'end': '${run.reconciliationRunOrdinal}',
     },
   );
 }

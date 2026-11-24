@@ -7,6 +7,21 @@ import '../../utils/cast_helpers.dart';
 import '../app_db.dart';
 import 'ledger_reconciliation_run_repo.dart';
 
+typedef CollectorObservationCursor = ({int updatedAt, String id});
+
+typedef CollectorObservationSummary = ({
+  CollectorObservationCursor cursor,
+  String observedChange,
+  String status,
+  double confidence,
+  int repeatCount,
+});
+
+typedef CollectorObservationPage = ({
+  List<CollectorObservationSummary> rows,
+  int remaining,
+});
+
 /// Repository for the Card Rewriter observation journal. Observations are
 /// session-scoped candidate durable changes recorded by the observation pass.
 /// One active observation per `(sessionId, semanticScopeKey)` is enforced by a
@@ -29,11 +44,17 @@ class CardEvolutionObservationRepo {
     return row == null ? null : _toModel(row);
   });
 
-  Future<CardEvolutionObservation?> findById(String id) =>
+  Future<CardEvolutionObservation?> findById(String id, {String? sessionId}) =>
       db.transaction(() async {
-        final row = await (db.select(
-          db.cardEvolutionObservations,
-        )..where((r) => r.id.equals(id))).getSingleOrNull();
+        final row =
+            await (db.select(db.cardEvolutionObservations)..where(
+                  (r) =>
+                      r.id.equals(id) &
+                      (sessionId == null
+                          ? const Constant(true)
+                          : r.sessionId.equals(sessionId)),
+                ))
+                .getSingleOrNull();
         return row == null ? null : _toModel(row);
       });
 
@@ -272,6 +293,63 @@ class CardEvolutionObservationRepo {
         return [for (final row in rows) _toModel(row)];
       });
 
+  /// Read only what a collapsed Collector tile needs. Evidence and claim data
+  /// stay in the database until the observation is expanded.
+  Future<CollectorObservationPage> readCollectorPage(
+    String sessionId, {
+    CollectorObservationCursor? before,
+  }) => db.transaction(() async {
+    final table = db.cardEvolutionObservations;
+    Expression<bool> olderThan(CollectorObservationCursor cursor) =>
+        table.updatedAt.isSmallerThanValue(cursor.updatedAt) |
+        (table.updatedAt.equals(cursor.updatedAt) &
+            table.id.isSmallerThanValue(cursor.id));
+
+    final query = db.selectOnly(table)
+      ..addColumns([
+        table.id,
+        table.updatedAt,
+        table.observedChange,
+        table.status,
+        table.confidence,
+        table.repeatCount,
+      ])
+      ..where(
+        table.sessionId.equals(sessionId) &
+            (before == null ? const Constant(true) : olderThan(before)),
+      )
+      ..orderBy([
+        OrderingTerm.desc(table.updatedAt),
+        OrderingTerm.desc(table.id),
+      ])
+      ..limit(10);
+    final rows = await query
+        .map<CollectorObservationSummary>(
+          (row) => (
+            cursor: (
+              updatedAt: row.read(table.updatedAt)!,
+              id: row.read(table.id)!,
+            ),
+            observedChange: row.read(table.observedChange)!,
+            status: row.read(table.status)!,
+            confidence: row.read(table.confidence)!,
+            repeatCount: row.read(table.repeatCount)!,
+          ),
+        )
+        .get();
+    if (rows.isEmpty) return (rows: rows, remaining: 0);
+    final count = countAll();
+    final remaining =
+        await (db.selectOnly(table)
+              ..addColumns([count])
+              ..where(
+                table.sessionId.equals(sessionId) & olderThan(rows.last.cursor),
+              ))
+            .map((row) => row.read(count)!)
+            .getSingle();
+    return (rows: rows, remaining: remaining);
+  });
+
   Future<List<CardEvolutionObservation>> getPromotableObservations(
     String sessionId, {
     required int minRepeatCount,
@@ -304,14 +382,14 @@ class CardEvolutionObservationRepo {
     required Set<String> messageIds,
     required LedgerReconciliationBranchTransfer transfer,
   }) async {
-    final rows = await (db.select(db.cardEvolutionObservations)
-          ..where((row) => row.sessionId.equals(fromSessionId)))
-        .get();
+    final rows = await (db.select(
+      db.cardEvolutionObservations,
+    )..where((row) => row.sessionId.equals(fromSessionId))).get();
     if (rows.isEmpty) return;
     final occupiedScopes = {
-      for (final row in await (db.select(db.cardEvolutionObservations)
-              ..where((row) => row.sessionId.equals(toSessionId)))
-          .get())
+      for (final row in await (db.select(
+        db.cardEvolutionObservations,
+      )..where((row) => row.sessionId.equals(toSessionId))).get())
         row.semanticScopeKey,
     };
     for (final row in rows) {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:drift/drift.dart';
 
@@ -12,6 +13,8 @@ import '../../llm/game_time.dart';
 import '../../utils/time_helpers.dart';
 import '../app_db.dart';
 import 'chat_repo.dart';
+
+part 'tracker_snapshot_paging.dart';
 
 /// Repository for the `tracker_snapshots` table.
 ///

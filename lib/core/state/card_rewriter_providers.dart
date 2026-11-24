@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../db/app_db.dart'
-    show CardEvolutionDebugRunRow, RewriteJobRow, SessionLorebookEvolutionRow;
+import '../db/app_db.dart' show RewriteJobRow, SessionLorebookEvolutionRow;
+import '../db/repositories/manual_rewrite_job_repo.dart';
 import '../../features/settings/api_list_provider.dart';
 import '../llm/card_rewrite_slot_resolver.dart';
 import '../llm/aux_llm_client.dart';
@@ -160,7 +160,31 @@ final cardRewriteLorebookOverlaysProvider = StreamProvider.autoDispose
           .watchBySessionId(sessionId);
     });
 
-final cardRewriteDebugRunsProvider = FutureProvider.autoDispose
-    .family<List<CardEvolutionDebugRunRow>, String>((ref, sessionId) {
-      return ref.watch(cardEvolutionRepoProvider).readDebugRuns(sessionId);
-    });
+final cardRewriteLorebookOverlayCountProvider = StreamProvider.autoDispose
+    .family<int, String>(
+      (ref, sessionId) => ref
+          .watch(sessionLorebookEvolutionRepoProvider)
+          .watchCountBySessionId(sessionId),
+    );
+
+final cardRewriteProposalPageProvider = StreamProvider.autoDispose
+    .family<RewriteProposalPage, String>(
+      (ref, sessionId) =>
+          ref.watch(manualRewriteJobRepoProvider).watchProposalPage(sessionId),
+    );
+
+final cardRewriteDebugRunsProvider = FutureProvider.autoDispose.family((
+  ref,
+  String sessionId,
+) {
+  return ref.watch(cardEvolutionRepoProvider).readDebugRunSummaries(sessionId);
+});
+
+final cardRewriteDebugOutputProvider = FutureProvider.autoDispose.family((
+  ref,
+  (String, String, int) key,
+) {
+  return ref
+      .watch(cardEvolutionRepoProvider)
+      .readDebugRunOutput(key.$1, key.$2, key.$3);
+});

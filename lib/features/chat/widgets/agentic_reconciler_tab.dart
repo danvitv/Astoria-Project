@@ -2,7 +2,9 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/db/app_db.dart' show LedgerDebugRunRow;
+import '../../../core/db/repositories/chat_repo.dart';
+import '../../../core/db/repositories/ledger_reconciliation_run_repo.dart'
+    show ReconciliationRunValid;
 import '../../../core/models/chat_message.dart';
 import '../../../core/state/active_studio_preset_provider.dart';
 import '../../../core/state/db_provider.dart';
@@ -35,6 +37,14 @@ class AgenticReconcilerTab extends ConsumerStatefulWidget {
 }
 
 class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
+  bool _showEvidence = false;
+
+  @override
+  void didUpdateWidget(covariant AgenticReconcilerTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionId != widget.sessionId) _showEvidence = false;
+  }
+
   AgentOpsJobsNotifier get _jobs => ref.read(agentOpsJobsProvider.notifier);
 
   String get _ledgerKey => AgentOpsJobKeys.ledgerRerun(widget.sessionId);
@@ -59,20 +69,17 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
   );
 
   Future<void> _refresh() async {
-    final previewKey = (
-      sessionId: widget.sessionId,
-      characterId: widget.characterId,
-    );
-    ref.invalidate(reconcilerViewProvider(widget.sessionId));
+    final sessionId = widget.sessionId;
+    final previewKey = (sessionId: sessionId, characterId: widget.characterId);
+    if (_showEvidence) setState(() => _showEvidence = false);
+    ref.invalidate(reconcilerEvidenceProvider(sessionId));
+    ref.invalidate(reconcilerViewProvider(sessionId));
     ref.invalidate(currentLedgerInjectionPreviewProvider(previewKey));
-    await Future.wait([
-      ref.read(reconcilerViewProvider(widget.sessionId).future),
-      ref.read(currentLedgerInjectionPreviewProvider(previewKey).future),
-    ]);
+    await ref.read(reconcilerViewProvider(sessionId).future);
   }
 
-  Future<ChatMessage?> _latestAssistant() async {
-    final session = await ref.read(chatRepoProvider).getById(widget.sessionId);
+  Future<ChatMessage?> _latestAssistant(ChatRepo repo, String sessionId) async {
+    final session = await repo.getById(sessionId);
     for (final message
         in (session?.messages ?? const <ChatMessage>[]).reversed) {
       if (message.role == 'assistant' &&
@@ -99,11 +106,13 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     // Captured before the await: `ref` is unusable once the widget is gone,
     // and the job still has to be cleared when it finishes.
     final jobs = _jobs;
+    final sessionId = widget.sessionId;
+    final key = _reconciliationKey;
     final service = ref.read(manualStudioLedgerServiceProvider);
-    if (!await jobs.startWithForeground(_reconciliationKey)) return;
+    if (!await jobs.startWithForeground(key)) return;
     try {
-      final outcome = await service.reconcile(widget.sessionId);
-      if (!mounted) return;
+      final outcome = await service.reconcile(sessionId);
+      if (!mounted || widget.sessionId != sessionId) return;
       final result = outcome.result;
       GlazeToast.show(
         context,
@@ -119,41 +128,42 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
       );
       await _refresh();
     } catch (error) {
-      if (mounted) {
+      if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
-          'agent_ops_reconciliation_failed'.tr(namedArgs: {'error': '$error'}),
+          error is StateError &&
+                  error.message ==
+                      'The reconciliation endpoint is not committed'
+              ? 'agent_ops_missing_ledger_blocks_reconciliation'.tr()
+              : 'agent_ops_reconciliation_failed'.tr(
+                  namedArgs: {'error': '$error'},
+                ),
           isError: true,
           position: ToastPosition.top,
         );
       }
     } finally {
-      await jobs.finishWithForeground(_reconciliationKey);
+      await jobs.finishWithForeground(key);
     }
   }
 
   Future<void> _rerunLedger({required bool missingEndpoint}) async {
     if (_runningLedger) return;
-    if (missingEndpoint) {
-      GlazeToast.show(
-        context,
-        'agent_ops_missing_ledger_recovery_started'.tr(),
-        isError: true,
-        position: ToastPosition.top,
-      );
-    }
     final jobs = _jobs;
+    final sessionId = widget.sessionId;
+    final key = _ledgerKey;
     final service = ref.read(manualStudioLedgerServiceProvider);
-    if (!await jobs.startWithForeground(_ledgerKey)) return;
+    final chatRepo = ref.read(chatRepoProvider);
+    if (!await jobs.startWithForeground(key)) return;
     try {
       final outcome = missingEndpoint
-          ? await service.rerunMissingForReconciliation(widget.sessionId)
+          ? await service.rerunMissingForReconciliation(sessionId)
           : await (() async {
-              final target = await _latestAssistant();
+              final target = await _latestAssistant(chatRepo, sessionId);
               if (target == null) return null;
-              return service.rerun(sessionId: widget.sessionId, target: target);
+              return service.rerun(sessionId: sessionId, target: target);
             })();
-      if (outcome == null || !mounted) return;
+      if (outcome == null || !mounted || widget.sessionId != sessionId) return;
       final result = outcome.result;
       GlazeToast.show(
         context,
@@ -168,17 +178,8 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         position: ToastPosition.top,
       );
       await _refresh();
-    } on ManualStudioLedgerConfigException catch (error) {
-      if (mounted) {
-        GlazeToast.show(
-          context,
-          'agent_ops_ledger_rerun_failed'.tr(namedArgs: {'error': '$error'}),
-          isError: true,
-          position: ToastPosition.top,
-        );
-      }
     } catch (error) {
-      if (mounted) {
+      if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
           'agent_ops_ledger_rerun_failed'.tr(namedArgs: {'error': '$error'}),
@@ -187,12 +188,13 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         );
       }
     } finally {
-      await jobs.finishWithForeground(_ledgerKey);
+      await jobs.finishWithForeground(key);
     }
   }
 
   Future<void> _regenerate(ReconciliationRunView run) async {
     if (_regenerating) return;
+    final sessionId = widget.sessionId;
     final confirmed = await GlazeBottomSheet.show<bool>(
       context,
       title: 'agent_ops_regenerate_title'.tr(),
@@ -215,17 +217,24 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         ),
       ],
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true ||
+        !mounted ||
+        widget.sessionId != sessionId ||
+        _runningReconciliation ||
+        _runningLedger ||
+        _regenerating) {
+      return;
+    }
     final jobs = _jobs;
     final key = _regenKey(run.row.id);
     final service = ref.read(manualStudioLedgerServiceProvider);
     if (!await jobs.startWithForeground(key)) return;
     try {
       final outcome = await service.regenerateLatest(
-        sessionId: widget.sessionId,
+        sessionId: sessionId,
         expectedRunId: run.row.id,
       );
-      if (!mounted) return;
+      if (!mounted || widget.sessionId != sessionId) return;
       final result = outcome.result;
       GlazeToast.show(
         context,
@@ -247,7 +256,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
       );
       await _refresh();
     } catch (error) {
-      if (mounted) {
+      if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
           'agent_ops_regeneration_failed'.tr(namedArgs: {'error': '$error'}),
@@ -293,137 +302,207 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         _runningReconciliation ||
         _regenerating;
     final snapshot = ref.watch(reconcilerViewProvider(widget.sessionId));
+    final evidenceState = _showEvidence
+        ? ref.watch(reconcilerEvidenceProvider(widget.sessionId))
+        : null;
+    final evidence = evidenceState?.asData?.value;
+    final service = ref.watch(reconcilerViewServiceProvider);
+    final sessionId = widget.sessionId;
     return snapshot.when(
+      skipLoadingOnRefresh: false,
       loading: () => const Center(child: GlazeSpinner()),
       error: (error, _) => _ErrorState(error: error, onRetry: _refresh),
       data: (data) => RefreshIndicator(
         onRefresh: _refresh,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
-          children: [
-            GlassSurface(
-              borderRadius: BorderRadius.circular(14),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      data.chainIsValid
-                          ? 'agent_ops_current_commits'.tr(
-                              namedArgs: {
-                                'count':
-                                    '${data.runs.where((run) => run.isCurrent).length}',
-                              },
-                            )
-                          : 'agent_ops_chain_integrity_failure'.tr(),
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      data.checkpoint == null
-                          ? 'agent_ops_no_checkpoint'.tr()
-                          : 'agent_ops_checkpoint'.tr(
-                              namedArgs: {
-                                'count':
-                                    '${data.checkpoint!.messageIds.length}',
-                                'messageNumber':
-                                    '${data.checkpointEndMessageOrdinal ?? '?'}',
-                              },
-                            ),
-                      style: TextStyle(
-                        color: context.cs.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+              sliver: SliverMainAxisGroup(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Column(
                       children: [
-                        GlazeActionButton(
-                          icon: Icons.rule_folder_outlined,
-                          label: 'agent_ops_run_reconciliation'.tr(),
-                          tone: GlazeActionTone.primary,
-                          busy: _runningReconciliation,
-                          onTap: busy
-                              ? null
-                              : () => _runReconciliation(
-                                  hasMissingLedger:
-                                      data.missingLedgerTarget != null,
+                        GlassSurface(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  !data.chainIsValid ||
+                                          (evidence != null &&
+                                              evidence.integrity
+                                                  is! ReconciliationRunValid)
+                                      ? 'agent_ops_chain_integrity_failure'.tr()
+                                      : evidence == null
+                                      ? 'agent_ops_commits'.tr()
+                                      : 'agent_ops_current_commits'.tr(
+                                          namedArgs: {
+                                            'count':
+                                                '${evidence.logicalIds.length}',
+                                          },
+                                        ),
+                                  style: Theme.of(context).textTheme.titleSmall,
                                 ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  data.checkpoint == null
+                                      ? 'agent_ops_no_checkpoint'.tr()
+                                      : 'agent_ops_checkpoint'.tr(
+                                          namedArgs: {
+                                            'count':
+                                                '${data.checkpoint!.messageIds.length}',
+                                            'messageNumber':
+                                                '${evidence?.messageOrdinals[data.checkpoint!.endMessageId] ?? '?'}',
+                                          },
+                                        ),
+                                  style: TextStyle(
+                                    color: context.cs.onSurfaceVariant,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    GlazeActionButton(
+                                      icon: Icons.rule_folder_outlined,
+                                      label: 'agent_ops_run_reconciliation'
+                                          .tr(),
+                                      tone: GlazeActionTone.primary,
+                                      busy: _runningReconciliation,
+                                      onTap: busy
+                                          ? null
+                                          : () => _runReconciliation(
+                                              hasMissingLedger:
+                                                  evidence
+                                                      ?.missingLedgerTarget !=
+                                                  null,
+                                            ),
+                                    ),
+                                    GlazeActionButton(
+                                      icon: Icons.warning_amber_rounded,
+                                      label: 'agent_ops_run_missing_ledger'
+                                          .tr(),
+                                      tone:
+                                          evidence?.missingLedgerTarget == null
+                                          ? GlazeActionTone.neutral
+                                          : GlazeActionTone.destructive,
+                                      busy: _runningLedger,
+                                      onTap: busy
+                                          ? null
+                                          : () => _rerunLedger(
+                                              missingEndpoint: true,
+                                            ),
+                                    ),
+                                    if (evidence?.missingLedgerTarget == null)
+                                      GlazeActionButton(
+                                        icon: Icons.replay_outlined,
+                                        label: 'agent_ops_rerun_ledger'.tr(),
+                                        onTap: busy
+                                            ? null
+                                            : () => _rerunLedger(
+                                                missingEndpoint: false,
+                                              ),
+                                      ),
+                                    GlazeActionButton(
+                                      icon: Icons.fact_check_outlined,
+                                      label:
+                                          'agent_ops_check_reconciliation_evidence'
+                                              .tr(),
+                                      busy: evidenceState?.isLoading ?? false,
+                                      onTap: evidenceState?.isLoading == true
+                                          ? null
+                                          : () {
+                                              if (_showEvidence) {
+                                                ref.invalidate(
+                                                  reconcilerEvidenceProvider(
+                                                    sessionId,
+                                                  ),
+                                                );
+                                              } else {
+                                                setState(
+                                                  () => _showEvidence = true,
+                                                );
+                                              }
+                                            },
+                                    ),
+                                    if (evidence?.regenerationTarget
+                                        case final target?)
+                                      GlazeActionButton(
+                                        icon: Icons.refresh_outlined,
+                                        label: 'agent_ops_regenerate'.tr(),
+                                        busy: _isRegenerating(target.id),
+                                        onTap: busy || !data.chainIsValid
+                                            ? null
+                                            : () => _regenerate(
+                                                ReconciliationRunView(
+                                                  target,
+                                                  integrity:
+                                                      evidence!.integrity,
+                                                  evidence: evidence,
+                                                ),
+                                              ),
+                                      ),
+                                  ],
+                                ),
+                                if (evidenceState?.error case final error?)
+                                  Text(
+                                    'agent_ops_reconciler_load_failed'.tr(
+                                      namedArgs: {'error': '$error'},
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
-                        GlazeActionButton(
-                          // A missing Ledger is what blocks reconciliation, so
-                          // the button that fixes it reads as the urgent one.
-                          icon: data.missingLedgerTarget == null
-                              ? Icons.replay_outlined
-                              : Icons.warning_amber_rounded,
-                          label:
-                              (data.missingLedgerTarget == null
-                                      ? 'agent_ops_rerun_ledger'
-                                      : 'agent_ops_run_missing_ledger')
-                                  .tr(),
-                          tone: data.missingLedgerTarget == null
-                              ? GlazeActionTone.neutral
-                              : GlazeActionTone.destructive,
-                          busy: _runningLedger,
-                          onTap: busy
-                              ? null
-                              : () => _rerunLedger(
-                                  missingEndpoint:
-                                      data.missingLedgerTarget != null,
-                                ),
+                        const SizedBox(height: 14),
+                        CurrentLedgerInjectionPreviewCard(
+                          sessionId: widget.sessionId,
+                          characterId: widget.characterId,
                         ),
                       ],
                     ),
-                  ],
-                ),
+                  ),
+                  _ReconcilerList<ReconciliationCommitSummary>(
+                    key: ObjectKey(data.commits.rows),
+                    initial: data.commits,
+                    title: 'agent_ops_commits'.tr(),
+                    empty: 'agent_ops_no_commits'.tr(),
+                    cursorOf: (row) => (createdAt: row.createdAt, id: row.id),
+                    loadMore: (cursor) =>
+                        service.loadMoreCommits(sessionId, cursor),
+                    buildRow: (row) => _RunTile(
+                      key: ValueKey(row.id),
+                      sessionId: sessionId,
+                      run: ReconciliationRunView(
+                        row,
+                        integrity: evidence?.integrity ?? data.integrity,
+                        evidence: evidence,
+                      ),
+                    ),
+                  ),
+                  _ReconcilerList<LedgerDebugSummary>(
+                    key: ObjectKey(data.debugRuns.rows),
+                    initial: data.debugRuns,
+                    title: 'agent_ops_parsing_attempts'.tr(),
+                    empty: 'agent_ops_no_responses'.tr(),
+                    cursorOf: (row) => (createdAt: row.createdAt, id: row.id),
+                    loadMore: (cursor) =>
+                        service.loadMoreDebugRuns(sessionId, cursor),
+                    buildRow: (row) => _DebugTile(
+                      key: ValueKey(row.id),
+                      sessionId: sessionId,
+                      row: row,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 14),
-            CurrentLedgerInjectionPreviewCard(
-              sessionId: widget.sessionId,
-              characterId: widget.characterId,
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'agent_ops_commits'.tr(),
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            if (data.runs.isEmpty)
-              _EmptyState(text: 'agent_ops_no_commits'.tr())
-            else
-              for (final run in data.runs.reversed)
-                _RunTile(
-                  run: run,
-                  onRegenerate:
-                      data.chainIsValid &&
-                          run.isCurrent &&
-                          run.effect != null &&
-                          !_runningLedger &&
-                          !_runningReconciliation &&
-                          !_regenerating &&
-                          run.row.id ==
-                              data.runs
-                                  .lastWhere((item) => item.isCurrent)
-                                  .row
-                                  .id
-                      ? () => _regenerate(run)
-                      : null,
-                  regenerating: _isRegenerating(run.row.id),
-                ),
-            const SizedBox(height: 14),
-            Text(
-              'agent_ops_parsing_attempts'.tr(),
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            if (data.debugRuns.isEmpty)
-              _EmptyState(text: 'agent_ops_no_responses'.tr())
-            else
-              for (final run in data.debugRuns) _DebugTile(row: run),
           ],
         ),
       ),
@@ -431,20 +510,115 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
   }
 }
 
-class _RunTile extends StatelessWidget {
-  const _RunTile({
-    required this.run,
-    required this.onRegenerate,
-    required this.regenerating,
+class _ReconcilerList<T> extends StatefulWidget {
+  const _ReconcilerList({
+    super.key,
+    required this.initial,
+    required this.title,
+    required this.empty,
+    required this.cursorOf,
+    required this.loadMore,
+    required this.buildRow,
   });
+  final ReconcilerPage<T> initial;
+  final String title;
+  final String empty;
+  final ReconcilerCursor Function(T) cursorOf;
+  final Future<ReconcilerPage<T>> Function(ReconcilerCursor) loadMore;
+  final Widget Function(T) buildRow;
 
+  @override
+  State<_ReconcilerList<T>> createState() => _ReconcilerListState<T>();
+}
+
+class _ReconcilerListState<T> extends State<_ReconcilerList<T>> {
+  late List<T> _rows = widget.initial.rows;
+  late int _remaining = widget.initial.remaining;
+  bool _loading = false;
+  Object? _error;
+
+  Future<void> _loadMore() async {
+    if (_loading || _remaining == 0 || _rows.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final page = await widget.loadMore(widget.cursorOf(_rows.last));
+      if (!mounted) return;
+      setState(() {
+        _rows = [..._rows, ...page.rows];
+        _remaining = page.remaining;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SliverMainAxisGroup(
+    slivers: [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(top: 14, bottom: 6),
+          child: Text(
+            widget.title,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+        ),
+      ),
+      if (_rows.isEmpty)
+        SliverToBoxAdapter(child: _EmptyState(text: widget.empty))
+      else
+        SliverList.builder(
+          itemCount: _rows.length,
+          itemBuilder: (_, index) => widget.buildRow(_rows[index]),
+        ),
+      if (_remaining > 0)
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_error case final error?)
+                Text(
+                  'agent_ops_reconciler_load_failed'.tr(
+                    namedArgs: {'error': '$error'},
+                  ),
+                ),
+              GlazeActionButton(
+                icon: Icons.expand_more,
+                label: 'agent_ops_snapshot_load_more'.tr(
+                  namedArgs: {'count': '$_remaining'},
+                ),
+                busy: _loading,
+                onTap: _loading ? null : _loadMore,
+              ),
+            ],
+          ),
+        ),
+    ],
+  );
+}
+
+class _RunTile extends StatelessWidget {
+  const _RunTile({super.key, required this.sessionId, required this.run});
+
+  final String sessionId;
   final ReconciliationRunView run;
-  final VoidCallback? onRegenerate;
-  final bool regenerating;
 
   @override
   Widget build(BuildContext context) {
     final (icon, color, status) = switch (run.status) {
+      ReconciliationRunViewStatus.unchecked => (
+        Icons.fact_check_outlined,
+        context.cs.onSurfaceVariant,
+        'agent_ops_reconciliation_evidence_unchecked'.tr(),
+      ),
       ReconciliationRunViewStatus.current => (
         Icons.check_circle_outline,
         context.cs.primary,
@@ -491,64 +665,81 @@ class _RunTile extends StatelessWidget {
             label: 'agent_ops_chain_hash'.tr(),
             value: run.row.chainHash,
           ),
-          if (run.invalidation != null)
-            _MonoDetail(
-              label: 'agent_ops_invalidation'.tr(),
-              value: run.invalidation!.reason,
-            ),
-          if (onRegenerate != null) ...[
-            const SizedBox(height: 6),
-            GlazeActionButton(
-              icon: Icons.refresh_outlined,
-              label: 'agent_ops_regenerate'.tr(),
-              busy: regenerating,
-              onTap: onRegenerate,
-            ),
-          ],
+          if (run.row.invalidationReason case final reason?)
+            _MonoDetail(label: 'agent_ops_invalidation'.tr(), value: reason),
           const SizedBox(height: 6),
-          if (run.effect != null) ...[
-            _MonoDetail(
-              label: 'agent_ops_before_state'.tr(),
-              value: run.effect!.beforeStateHash,
-            ),
-            _MonoDetail(
-              label: 'agent_ops_after_state'.tr(),
-              value: run.effect!.afterStateHash,
-            ),
-            const SizedBox(height: 6),
-            SelectableText(
-              run.effect!.actualEffectsJson,
-              style: TextStyle(
-                color: context.cs.onSurfaceVariant,
-                fontFamily: 'monospace',
-                fontSize: 11,
-              ),
-            ),
-          ] else
-            Text(
-              run.approximateOperations.isEmpty
-                  ? 'agent_ops_exact_diff_unavailable'.tr()
-                  : 'agent_ops_approximate_operations'.tr(
-                      namedArgs: {
-                        'operations': run.approximateOperations.join('\n'),
-                      },
-                    ),
-              style: TextStyle(
-                color: context.cs.onSurfaceVariant,
-                fontFamily: 'monospace',
-                fontSize: 11,
-              ),
-            ),
+          _RunEffectBody(sessionId: sessionId, run: run),
         ],
       ),
     );
   }
 }
 
-class _DebugTile extends StatelessWidget {
-  const _DebugTile({required this.row});
+class _RunEffectBody extends ConsumerWidget {
+  const _RunEffectBody({required this.sessionId, required this.run});
+  final String sessionId;
+  final ReconciliationRunView run;
 
-  final LedgerDebugRunRow row;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = reconcilerEffectDetailProvider((
+      sessionId: sessionId,
+      id: run.row.id,
+    ));
+    return ref
+        .watch(provider)
+        .when(
+          loading: () => const Center(child: GlazeSpinner()),
+          error: (error, _) => _ErrorState(
+            error: error,
+            onRetry: () async => ref.invalidate(provider),
+          ),
+          data: (effect) => effect != null
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _MonoDetail(
+                      label: 'agent_ops_before_state'.tr(),
+                      value: effect.beforeStateHash,
+                    ),
+                    _MonoDetail(
+                      label: 'agent_ops_after_state'.tr(),
+                      value: effect.afterStateHash,
+                    ),
+                    const SizedBox(height: 6),
+                    SelectableText(
+                      effect.actualEffectsJson,
+                      style: TextStyle(
+                        color: context.cs.onSurfaceVariant,
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                )
+              : Text(
+                  run.approximateOperations.isEmpty
+                      ? 'agent_ops_exact_diff_unavailable'.tr()
+                      : 'agent_ops_approximate_operations'.tr(
+                          namedArgs: {
+                            'operations': run.approximateOperations.join('\n'),
+                          },
+                        ),
+                  style: TextStyle(
+                    color: context.cs.onSurfaceVariant,
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                  ),
+                ),
+        );
+  }
+}
+
+class _DebugTile extends StatelessWidget {
+  const _DebugTile({super.key, required this.sessionId, required this.row});
+
+  final String sessionId;
+  final LedgerDebugSummary row;
 
   @override
   Widget build(BuildContext context) {
@@ -565,7 +756,7 @@ class _DebugTile extends StatelessWidget {
         title: Text('${row.status} · ${row.model}'),
         subtitle: Text(
           failed
-              ? row.rejectionReason ?? row.error ?? row.parseFailure
+              ? row.failurePreview ?? row.parseFailure
               : 'agent_ops_parsed'.tr(),
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
@@ -575,21 +766,50 @@ class _DebugTile extends StatelessWidget {
           _MonoDetail(label: 'agent_ops_endpoint'.tr(), value: row.messageId),
           _MonoDetail(label: 'agent_ops_parse'.tr(), value: row.parseFailure),
           const SizedBox(height: 6),
-          SelectableText(
-            row.responseText ?? 'agent_ops_raw_response_unavailable'.tr(),
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-          ),
-          if (row.repairResponseText != null) ...[
-            const SizedBox(height: 10),
-            Text('agent_ops_repair_response'.tr()),
-            SelectableText(
-              row.repairResponseText!,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-            ),
-          ],
+          _DebugBody(sessionId: sessionId, id: row.id),
         ],
       ),
     );
+  }
+}
+
+class _DebugBody extends ConsumerWidget {
+  const _DebugBody({required this.sessionId, required this.id});
+  final String sessionId;
+  final String id;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = reconcilerDebugDetailProvider((
+      sessionId: sessionId,
+      id: id,
+    ));
+    return ref
+        .watch(provider)
+        .when(
+          loading: () => const Center(child: GlazeSpinner()),
+          error: (error, _) => _ErrorState(
+            error: error,
+            onRetry: () async => ref.invalidate(provider),
+          ),
+          data: (row) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(
+                row?.responseText ?? 'agent_ops_raw_response_unavailable'.tr(),
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+              ),
+              if (row?.repairResponseText case final repair?) ...[
+                const SizedBox(height: 10),
+                Text('agent_ops_repair_response'.tr()),
+                SelectableText(
+                  repair,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                ),
+              ],
+            ],
+          ),
+        );
   }
 }
 

@@ -17,6 +17,18 @@ enum LedgerDebugRunKind {
   reconciliation,
 }
 
+typedef LedgerDebugCursor = ({int createdAt, String id});
+
+typedef LedgerDebugSummary = ({
+  String id,
+  int createdAt,
+  String messageId,
+  String status,
+  String model,
+  String parseFailure,
+  String? failurePreview,
+});
+
 /// One recorded Studio Ledger model exchange.
 ///
 /// Rows are written even when the run succeeds, because the interesting
@@ -150,6 +162,76 @@ class LedgerDebugRunRepo {
       ..limit(limit);
     return query.get();
   }
+
+  /// Preserve the journal's latest-50-overall window, then filter by kind
+  /// before counting or taking a page. No response or attempt JSON is read.
+  Future<({List<LedgerDebugSummary> rows, int remaining})> reconciliationPage(
+    String sessionId, {
+    LedgerDebugCursor? before,
+    required int limit,
+  }) {
+    return db.transaction(() async {
+      final window =
+          '''
+        FROM (
+          SELECT id, created_at, message_id, status, model, parse_failure,
+            kind, substr(coalesce(rejection_reason, error), 1, 240) AS preview
+          FROM ledger_debug_runs WHERE session_id = ?
+          ORDER BY created_at DESC, id DESC LIMIT ?
+        ) WHERE kind = ?
+        ${before == null ? '' : 'AND (created_at, id) < (?, ?)'}
+        ''';
+      final variables = [
+        Variable.withString(sessionId),
+        Variable.withInt(maxRunsPerSession),
+        Variable.withString(LedgerDebugRunKind.reconciliation.name),
+        if (before != null) ...[
+          Variable.withInt(before.createdAt),
+          Variable.withString(before.id),
+        ],
+      ];
+      final reads = {db.ledgerDebugRuns};
+      final rows = await db
+          .customSelect(
+            'SELECT id, created_at, message_id, status, model, parse_failure, preview '
+            '$window ORDER BY created_at DESC, id DESC LIMIT ?',
+            variables: [...variables, Variable.withInt(limit)],
+            readsFrom: reads,
+          )
+          .map<LedgerDebugSummary>(
+            (row) => (
+              id: row.read<String>('id'),
+              createdAt: row.read<int>('created_at'),
+              messageId: row.read<String>('message_id'),
+              status: row.read<String>('status'),
+              model: row.read<String>('model'),
+              parseFailure: row.read<String>('parse_failure'),
+              failurePreview: row.readNullable<String>('preview'),
+            ),
+          )
+          .get();
+      final count = await db
+          .customSelect(
+            'SELECT count(*) AS n $window',
+            variables: variables,
+            readsFrom: reads,
+          )
+          .getSingle();
+      return (rows: rows, remaining: count.read<int>('n') - rows.length);
+    });
+  }
+
+  Future<LedgerDebugRunRow?> reconciliationDetail(
+    String sessionId,
+    String id,
+  ) =>
+      (db.select(db.ledgerDebugRuns)..where(
+            (row) =>
+                row.sessionId.equals(sessionId) &
+                row.id.equals(id) &
+                row.kind.equals(LedgerDebugRunKind.reconciliation.name),
+          ))
+          .getSingleOrNull();
 
   Future<void> deleteBySessionId(String sessionId) {
     return (db.delete(

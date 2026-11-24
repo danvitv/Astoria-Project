@@ -4,6 +4,12 @@ import '../../utils/cast_helpers.dart';
 import '../../utils/id_generator.dart';
 import '../app_db.dart';
 
+typedef WriterRecoveryHeader = ({String id, int? failedAt, int createdAt});
+typedef WriterRecoveryPage = ({
+  List<WriterRecoveryHeader> items,
+  int remaining,
+});
+
 final class CardEvolutionWriterCallOutcome {
   const CardEvolutionWriterCallOutcome(this.kind, [this.row]);
 
@@ -17,6 +23,73 @@ class CardEvolutionWriterCallRepo {
   const CardEvolutionWriterCallRepo(this.db);
 
   final AppDatabase db;
+
+  static const _recoverableClaim = '''c.status = 'failed'
+    AND (c.predecessor_run_ordinal <= 0 OR NOT EXISTS (
+      SELECT 1 FROM card_evolution_claims done
+      WHERE done.session_id = c.session_id AND done.status = 'completed'
+      AND done.predecessor_run_ordinal = c.predecessor_run_ordinal
+      AND done.predecessor_cursor_hash = c.predecessor_cursor_hash
+    ))''';
+
+  Future<WriterRecoveryPage> readRecoveryPage(
+    String sessionId, {
+    WriterRecoveryHeader? after,
+  }) async {
+    final rows = await db
+        .customSelect(
+          '''
+      SELECT c.id, c.failed_at, c.created_at, count(*) OVER () AS eligible
+      FROM card_evolution_claims c
+      WHERE c.session_id = ? AND $_recoverableClaim
+      ${after == null ? '' : 'AND (c.failed_at IS NOT NULL, coalesce(c.failed_at, 0), c.created_at, c.id) < (?, ?, ?, ?)'}
+      ORDER BY c.failed_at DESC, c.created_at DESC, c.id DESC LIMIT ?
+      ''',
+          variables: [
+            Variable.withString(sessionId),
+            if (after != null) ...[
+              Variable.withInt(after.failedAt == null ? 0 : 1),
+              Variable.withInt(after.failedAt ?? 0),
+              Variable.withInt(after.createdAt),
+              Variable.withString(after.id),
+            ],
+            Variable.withInt(after == null ? 10 : 20),
+          ],
+        )
+        .get();
+    return (
+      items: [
+        for (final row in rows)
+          (
+            id: row.read<String>('id'),
+            failedAt: row.readNullable<int>('failed_at'),
+            createdAt: row.read<int>('created_at'),
+          ),
+      ],
+      remaining: rows.isEmpty
+          ? 0
+          : rows.first.read<int>('eligible') - rows.length,
+    );
+  }
+
+  Future<CardEvolutionClaimRow?> readFailedClaim(
+    String sessionId,
+    String claimId,
+  ) async {
+    final row = await db
+        .customSelect(
+          '''
+      SELECT c.* FROM card_evolution_claims c
+      WHERE c.session_id = ? AND c.id = ? AND $_recoverableClaim
+      ''',
+          variables: [
+            Variable.withString(sessionId),
+            Variable.withString(claimId),
+          ],
+        )
+        .getSingleOrNull();
+    return row == null ? null : db.cardEvolutionClaims.map(row.data);
+  }
 
   Future<List<CardEvolutionClaimRow>> readFailedClaims(String sessionId) async {
     final claims =
