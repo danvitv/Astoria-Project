@@ -62,6 +62,7 @@ void main() {
       required String text,
       required List<double> vector,
       String? indexedGroupText,
+      int? groupStart,
     }) {
       return repo.putEmbeddingVector(
         entryId: entryId,
@@ -72,7 +73,12 @@ void main() {
         retrievalMetadata: {
           'messageIds': messageIds,
           'chunks': [
-            {'index': 0, 'text': text},
+            {
+              'index': 0,
+              'text': text,
+              'groupStart': ?groupStart,
+              if (groupStart != null) 'groupEnd': groupStart + text.length,
+            },
           ],
         },
       );
@@ -148,6 +154,231 @@ void main() {
         final stale = await recall();
         expect(stale.reason, MessageRecallReason.cancelled);
         expect(stale.matches, isEmpty);
+      },
+    );
+
+    test(
+      'indexed recall proves every admitted group, not just top hits',
+      () async {
+        const visible = ChatMessage(
+          id: 'visible',
+          role: 'assistant',
+          content: 'now',
+        );
+        const old = ChatMessage(
+          id: 'old',
+          role: 'user',
+          content: 'older detail',
+        );
+        const lexical = ChatMessage(
+          id: 'lexical',
+          role: 'user',
+          content: 'repair copper gearbox',
+        );
+        for (final message in [visible, lexical]) {
+          await putChunk(
+            entryId: message.id,
+            messageIds: [message.id],
+            text: '${message.role}: ${message.content}',
+            vector: message == visible ? [1, 0] : [0, 1],
+          );
+        }
+        await putChunk(
+          entryId: 'ranged',
+          messageIds: ['old', 'visible'],
+          text: old.content,
+          groupStart: 'user: '.length,
+          indexedGroupText: ChatMessageEmbeddingService.formatChunk([
+            old,
+            visible,
+          ]),
+          vector: [0.7, 0.7],
+        );
+        for (final id in ['unrelated', 'wrong-dimension', 'missing', 'stale']) {
+          await putChunk(
+            entryId: id,
+            messageIds: [id],
+            text: 'user: $id',
+            vector: switch (id) {
+              'unrelated' => [0, 1],
+              'wrong-dimension' => [1, 0, 0],
+              _ => [1, 0],
+            },
+          );
+        }
+        // Above a common SQLite page size, all stale but scored ahead of the
+        // valid hits. A pre-verification top-K loses the old evidence.
+        final stale = <String>{};
+        for (var i = 0; i < 130; i++) {
+          final id = 'stale-$i';
+          stale.add(id);
+          await putChunk(
+            entryId: id,
+            messageIds: [id],
+            text: 'user: obsolete text',
+            vector: [1, 0],
+          );
+        }
+        Set<String>? requested;
+        final result = await service.recall(
+          sessionId: 's1',
+          currentText: 'repair copper gearbox',
+          config: const EmbeddingConfig(endpoint: 'test'),
+          visibleMessageIds: {'visible'},
+          readPositionedIndexedSources: (ids) async {
+            requested = ids;
+            expect(embedder.lastTexts, isNotEmpty);
+            return {
+              'visible': (message: visible, position: 100000),
+              'old': (message: old, position: 1024),
+              'lexical': (message: lexical, position: 2048),
+              'stale': (
+                message: const ChatMessage(
+                  id: 'stale',
+                  role: 'user',
+                  content: 'edited',
+                ),
+                position: 4096,
+              ),
+            };
+          },
+        );
+        expect(requested, {
+          'visible',
+          'old',
+          'lexical',
+          'missing',
+          'stale',
+          ...stale,
+        });
+        expect(result.matches.map((hit) => hit.entryId), ['ranged', 'lexical']);
+        expect(result.counters['hashRejected'], 1);
+        expect(result.counters['sourceRejected'], 131);
+        expect(result.counters['visibleRejected'], 1);
+        final ranged = result.matches.first;
+        expect(ranged.messageIds, ['old']);
+        expect(ranged.sourceSpans.single.sourceStart, 0);
+        expect(ranged.sourceSpans.single.excerptEnd, old.content.length);
+      },
+    );
+
+    test(
+      'indexed recency uses verified absolute positions, not read order',
+      () async {
+        const first = ChatMessage(
+          id: 'first',
+          role: 'user',
+          content: 'details',
+        );
+        const last = ChatMessage(
+          id: 'last',
+          role: 'user',
+          content: 'another line',
+        );
+        await putChunk(
+          entryId: 'a-first',
+          messageIds: ['first'],
+          text: 'user: details',
+          vector: [1, 0],
+        );
+        await putChunk(
+          entryId: 'z-last',
+          messageIds: ['last'],
+          text: 'user: another line',
+          vector: [1, 0],
+        );
+        final result = await service.recall(
+          sessionId: 's1',
+          currentText: 'test',
+          config: const EmbeddingConfig(endpoint: 'test'),
+          readPositionedIndexedSources: (_) async => {
+            'last': (message: last, position: 10000),
+            'first': (message: first, position: 1024),
+          },
+        );
+        expect(result.matches.map((hit) => hit.entryId), ['z-last', 'a-first']);
+        expect(
+          result.matches.last.score,
+          closeTo(1 + 0.025 * 1024 / 10000, 1e-14),
+        );
+      },
+    );
+
+    test(
+      'indexed recall skips source reads when nothing is admitted',
+      () async {
+        await putChunk(
+          entryId: 'alias-only',
+          messageIds: ['old'],
+          text: 'user: Faith moved sideways',
+          vector: [0, 1],
+        );
+        var reads = 0;
+        final result = await service.recall(
+          sessionId: 's1',
+          currentText: 'Faith repaired copper gears',
+          config: const EmbeddingConfig(endpoint: 'test'),
+          participantAliases: {'Faith'},
+          readPositionedIndexedSources: (_) async {
+            reads++;
+            return {};
+          },
+        );
+        expect(result.reason, MessageRecallReason.belowThreshold);
+        expect(reads, 0);
+      },
+    );
+
+    test(
+      'indexed continuity reads neighbors only for a proven anchor',
+      () async {
+        const user = ChatMessage(
+          id: 'user',
+          role: 'user',
+          content: 'Faith repairs copper gears',
+        );
+        const reply = ChatMessage(
+          id: 'reply',
+          role: 'assistant',
+          content: 'Faith',
+        );
+        await putChunk(
+          entryId: 'indexed-user',
+          messageIds: [user.id],
+          text: 'user: ${user.content}',
+          vector: [1, 0],
+        );
+        final reads = <(String, int, bool)>[];
+        var current = true;
+        Future<MessageRecallResult> recall({bool retireOnRead = false}) =>
+            service.recall(
+              sessionId: 's1',
+              currentText: 'Faith repairs copper gears',
+              config: const EmbeddingConfig(endpoint: 'test'),
+              participantAliases: {'Faith'},
+              readPositionedIndexedSources: (_) async => {
+                user.id: (message: user, position: 8192),
+              },
+              readIndexedContinuityNeighbors:
+                  (id, position, {required backwards}) async {
+                    reads.add((id, position, backwards));
+                    if (retireOnRead) current = false;
+                    return [reply];
+                  },
+              indexedSourcesCurrent: () async => current,
+            );
+        final result = await recall();
+        expect(reads, [(user.id, 8192, false)]);
+        expect(result.matches.single.messageIds, [user.id, reply.id]);
+        final hit = result.matches.single;
+        expect(
+          hit.sourceSpans.last.excerptStart,
+          hit.rawText!.lastIndexOf('Faith'),
+        );
+        expect(
+          (await recall(retireOnRead: true)).reason,
+          MessageRecallReason.cancelled,
+        );
       },
     );
 

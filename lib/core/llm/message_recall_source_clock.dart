@@ -6,20 +6,21 @@ class RecallSourceClockIndex {
   final Map<String, ({int order, String? stamp})> _sources;
   final Map<String, String?> _ranges = {};
 
-  RecallSourceClockIndex(List<ChatMessage> history)
+  RecallSourceClockIndex(List<ChatMessage> history, {Set<String>? sourceIds})
     : _sources = {
         for (var i = 0; i < history.length; i++)
-          history[i].id: (
-            order: i,
-            stamp:
-                !history[i].isHidden &&
-                    !history[i].isTyping &&
-                    history[i].content.trim().isNotEmpty &&
-                    (history[i].role == 'user' ||
-                        history[i].role == 'assistant')
-                ? history[i].time?.trim()
-                : null,
-          ),
+          if (sourceIds == null || sourceIds.contains(history[i].id))
+            history[i].id: (
+              order: i,
+              stamp:
+                  !history[i].isHidden &&
+                      !history[i].isTyping &&
+                      history[i].content.trim().isNotEmpty &&
+                      (history[i].role == 'user' ||
+                          history[i].role == 'assistant')
+                  ? history[i].time?.trim()
+                  : null,
+            ),
       };
 
   String? rangeFor(List<String> ids) {

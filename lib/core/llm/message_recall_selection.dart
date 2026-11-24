@@ -65,9 +65,7 @@ abstract final class MessageRecallSelection {
       if (semanticScore < threshold && continuity.nonAliasScore < 0.20) {
         continue;
       }
-      final recency = maxOrdinal <= 0 || candidate.sourceOrdinal < 0
-          ? 0.0
-          : candidate.sourceOrdinal / maxOrdinal;
+      final recency = _recency(candidate.sourceOrdinal, maxOrdinal);
       // Semantic similarity remains the primary signal. Strong same-actor,
       // same-action lexical evidence can lift a source above merely topical
       // matches, while recency only breaks otherwise-close candidates.
@@ -80,28 +78,65 @@ abstract final class MessageRecallSelection {
       ));
     }
     counters['aboveThreshold'] = scored.length;
-    scored.sort((a, b) {
-      final byScore = b.score.compareTo(a.score);
-      if (byScore != 0) return byScore;
-      final byId = a.candidate.entryId.compareTo(b.candidate.entryId);
-      return byId != 0
-          ? byId
-          : a.candidate.chunkIndex.compareTo(b.candidate.chunkIndex);
-    });
     return [
       for (final item in scored)
-        MessageRecallMatch(
-          entryId: item.candidate.entryId,
-          chunkIndex: item.candidate.chunkIndex,
-          text: _attributedText(item.candidate),
-          rawText: item.candidate.text,
-          score: item.score,
-          continuityScore: item.continuity,
-          messageIds: item.candidate.messageIds,
-          sourceSpans: item.candidate.sourceSpans,
-        ),
-    ];
+        _match(item.candidate, item.score, item.continuity),
+    ]..sort(_compareMatches);
   }
+
+  /// Admission is independent of source positions. Do not publish the
+  /// provisional matches: the verified candidates supply actual attribution.
+  static List<MessageRecallMatch> finalizeVerified(
+    List<MessageRecallMatch> admitted,
+    List<MessageRecallCandidate> verified,
+  ) {
+    final byChunk = {
+      for (final item in admitted) (item.entryId, item.chunkIndex): item,
+    };
+    final maxOrdinal = verified.fold<int>(
+      -1,
+      (max, candidate) => math.max(max, candidate.sourceOrdinal),
+    );
+    final matches = <MessageRecallMatch>[];
+    for (final candidate in verified) {
+      final provisional = byChunk[(candidate.entryId, candidate.chunkIndex)];
+      if (provisional == null) continue;
+      final recency = _recency(candidate.sourceOrdinal, maxOrdinal);
+      matches.add(
+        _match(
+          candidate,
+          provisional.score + recency * 0.025,
+          provisional.continuityScore,
+        ),
+      );
+    }
+    return matches..sort(_compareMatches);
+  }
+
+  static double _recency(int ordinal, int maxOrdinal) =>
+      maxOrdinal <= 0 || ordinal < 0 ? 0.0 : ordinal / maxOrdinal;
+
+  static int _compareMatches(MessageRecallMatch a, MessageRecallMatch b) {
+    final byScore = b.score.compareTo(a.score);
+    if (byScore != 0) return byScore;
+    final byId = a.entryId.compareTo(b.entryId);
+    return byId != 0 ? byId : a.chunkIndex.compareTo(b.chunkIndex);
+  }
+
+  static MessageRecallMatch _match(
+    MessageRecallCandidate candidate,
+    double score,
+    double continuity,
+  ) => MessageRecallMatch(
+    entryId: candidate.entryId,
+    chunkIndex: candidate.chunkIndex,
+    text: _attributedText(candidate),
+    rawText: candidate.text,
+    score: score,
+    continuityScore: continuity,
+    messageIds: candidate.messageIds,
+    sourceSpans: candidate.sourceSpans,
+  );
 
   static String _attributedText(MessageRecallCandidate candidate) {
     if (candidate.sourceSpans.isEmpty) {

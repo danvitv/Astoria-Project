@@ -13,6 +13,17 @@ import 'transport/llm_capture_context.dart';
 
 export 'message_recall_result.dart';
 
+typedef IndexedRecallSource = ({ChatMessage message, int position});
+
+/// Returns the anchor's adjacent rows in chronological order, with no omitted
+/// role barriers. Null indicates the captured snapshot is no longer current.
+typedef IndexedContinuityNeighborReader =
+    Future<List<ChatMessage>?> Function(
+      String anchorId,
+      int position, {
+      required bool backwards,
+    });
+
 /// Best-effort exact-source recall. Database/network calls stay on the owning
 /// isolate; source validation, vector decoding and ranking run in workers.
 /// Prompt assembly still packs all ranked candidates after its visible cutoff.
@@ -42,6 +53,9 @@ class MessageRecallService {
     Set<String>? allowedSourceMessageIds,
     Map<String, ChatMessage>? sourceMessages,
     Future<Map<String, ChatMessage>?> Function(Set<String>)? readIndexedSources,
+    Future<Map<String, IndexedRecallSource>?> Function(Set<String>)?
+    readPositionedIndexedSources,
+    IndexedContinuityNeighborReader? readIndexedContinuityNeighbors,
     Future<bool> Function()? indexedSourcesCurrent,
     CancelToken? cancelToken,
     bool Function()? shouldAbort,
@@ -86,34 +100,22 @@ class MessageRecallService {
       if (aborted()) return finish(MessageRecallReason.cancelled);
       counters['rows'] = rows.length;
       if (rows.isEmpty) return finish(MessageRecallReason.emptyIndex);
-      final referencedIds = sourceMessages == null
+      final indexed =
+          readIndexedSources != null || readPositionedIndexedSources != null;
+      final referencedIds = indexed || sourceMessages == null
           ? null
           : await collectRecallSourceIds(rows);
       if (aborted()) return finish(MessageRecallReason.cancelled);
-      var verificationSources = sourceMessages;
-      if (referencedIds != null && readIndexedSources != null) {
-        final selected = await readIndexedSources(referencedIds);
-        if (selected == null || aborted()) {
-          return finish(MessageRecallReason.cancelled);
-        }
-        // Keep the original insertion order (including ordinal gaps), but
-        // use only the DB-proven rows for verification in the worker.
-        verificationSources = {
-          for (final entry in sourceMessages!.entries)
-            if (selected.containsKey(entry.key))
-              entry.key: selected[entry.key]!,
-        };
-      }
       final prepared = await prepare(
         RecallPreparationInput(
           rows: rows,
-          sources: verificationSources,
+          sources: indexed ? null : sourceMessages,
           allowedIds: allowedSourceMessageIds,
-          visibleIds: visibleMessageIds,
+          // A ranged excerpt may attribute to only one message in a group.
+          // Do not reject a grouped hint because some other member is visible.
+          visibleIds: indexed ? const {} : visibleMessageIds,
           referencedIds: referencedIds,
-          sourceOrder: identical(verificationSources, sourceMessages)
-              ? null
-              : sourceMessages?.keys,
+          requireSourceIds: indexed,
         ),
       );
       if (aborted()) return finish(MessageRecallReason.cancelled);
@@ -146,7 +148,7 @@ class MessageRecallService {
       if (queryChunks.any((chunk) => chunk.vector.length != queryDim)) {
         return finish(MessageRecallReason.dimensionMismatch);
       }
-      final ranked = await rank(
+      var ranked = await rank(
         RecallRankingInput(
           prepared.candidates,
           queryChunks.map((chunk) => chunk.vector).toList(),
@@ -163,6 +165,105 @@ class MessageRecallService {
       // may change while its synchronous CPU job is executing.
       if (aborted()) return finish(MessageRecallReason.cancelled);
       counters.addAll(ranked.counters);
+      final hasExplicitParticipantAlias = participantAliases.any(
+        (alias) => _containsWhole(currentText, alias),
+      );
+      var continuitySources = sourceMessages;
+      final hadIndexedAdmission = indexed && ranked.matches.isNotEmpty;
+      if (hadIndexedAdmission) {
+        final sourceIds = <String>{};
+        final admittedChunks = <String, Set<int>>{};
+        for (final hit in ranked.matches) {
+          sourceIds.addAll(hit.messageIds);
+          (admittedChunks[hit.entryId] ??= {}).add(hit.chunkIndex);
+        }
+        final Map<String, ChatMessage>? selected;
+        final Map<String, int>? positions;
+        if (readPositionedIndexedSources != null) {
+          final positioned = await readPositionedIndexedSources(sourceIds);
+          if (positioned == null || aborted()) {
+            return finish(MessageRecallReason.cancelled);
+          }
+          selected = {
+            for (final id in sourceIds)
+              if (positioned[id] case final source?) id: source.message,
+          };
+          positions = {
+            for (final id in sourceIds)
+              if (positioned[id] case final source?) id: source.position,
+          };
+        } else {
+          selected = await readIndexedSources!(sourceIds);
+          positions = null;
+        }
+        if (selected == null || aborted()) {
+          return finish(MessageRecallReason.cancelled);
+        }
+        // When the compatibility reader also supplies a source snapshot,
+        // only accept IDs from that snapshot and keep its absolute ordinals.
+        final verificationSources = positions != null || sourceMessages == null
+            ? selected
+            : {
+                for (final id in sourceIds)
+                  if (sourceMessages.containsKey(id) &&
+                      selected.containsKey(id))
+                    id: selected[id]!,
+              };
+        ranked = await verifyIndexedRecallInIsolate(
+          RecallPreparationInput(
+            rows: rows
+                .where((row) => admittedChunks.containsKey(row.entryId))
+                .toList(),
+            sources: verificationSources,
+            allowedIds: allowedSourceMessageIds,
+            visibleIds: visibleMessageIds,
+            referencedIds: sourceIds,
+            sourceOrder: sourceMessages?.keys,
+            sourcePositions: positions,
+            admittedChunks: admittedChunks,
+          ),
+          ranked,
+        );
+        if (aborted()) return finish(MessageRecallReason.cancelled);
+        counters.addAll(ranked.counters);
+        if (readIndexedContinuityNeighbors != null && positions != null) {
+          final absolutePositions = positions;
+          // Use the same earliest attributed source as the legacy scan.
+          // Never probe neighbors until the winning anchor's source is proven.
+          continuitySources = null;
+          final anchor = _continuityAnchor(
+            ranked.matches,
+            hasExplicitParticipantAlias,
+          );
+          if (anchor != null) {
+            final orderedIds = anchor.messageIds.toList()
+              ..sort(
+                (a, b) =>
+                    absolutePositions[a]!.compareTo(absolutePositions[b]!),
+              );
+            final id = orderedIds.first;
+            final message = verificationSources[id]!;
+            if (_eligiblePairMessage(message, allowedSourceMessageIds) &&
+                !visibleMessageIds.contains(id)) {
+              final backwards = message.role == 'assistant';
+              final neighbors = await readIndexedContinuityNeighbors(
+                id,
+                positions[id]!,
+                backwards: backwards,
+              );
+              if (neighbors == null || aborted()) {
+                return finish(MessageRecallReason.cancelled);
+              }
+              continuitySources = {
+                if (!backwards) id: message,
+                for (final neighbor in neighbors)
+                  if (neighbor.id != id) neighbor.id: neighbor,
+                if (backwards) id: message,
+              };
+            }
+          }
+        }
+      }
       if (indexedSourcesCurrent != null && !await indexedSourcesCurrent()) {
         return finish(MessageRecallReason.cancelled);
       }
@@ -172,13 +273,16 @@ class MessageRecallService {
           MessageRecallReason.success,
           _withContinuityPair(
             ranked.matches,
-            sourceMessages,
+            continuitySources,
             allowedSourceMessageIds,
-            hasExplicitParticipantAlias: participantAliases.any(
-              (alias) => _containsWhole(currentText, alias),
-            ),
+            hasExplicitParticipantAlias: hasExplicitParticipantAlias,
+            visibleIds: indexed ? visibleMessageIds : const {},
+            useExactPairOffsets: indexed,
           ),
         );
+      }
+      if (hadIndexedAdmission) {
+        return finish(MessageRecallReason.noUsableCandidates);
       }
       if (counters['dimensionMismatch'] == prepared.candidates.length) {
         return finish(MessageRecallReason.dimensionMismatch);
@@ -207,18 +311,11 @@ class MessageRecallService {
     Map<String, ChatMessage>? sources,
     Set<String>? allowedIds, {
     required bool hasExplicitParticipantAlias,
+    Set<String> visibleIds = const {},
+    bool useExactPairOffsets = false,
   }) {
-    if (!hasExplicitParticipantAlias ||
-        matches.isEmpty ||
-        sources == null ||
-        sources.isEmpty) {
-      return matches;
-    }
-    final anchor = matches.firstWhere(
-      (match) => match.continuityScore >= 0.45,
-      orElse: () => matches.first,
-    );
-    if (anchor.continuityScore < 0.45 || anchor.messageIds.isEmpty) {
+    final anchor = _continuityAnchor(matches, hasExplicitParticipantAlias);
+    if (anchor == null || sources == null || sources.isEmpty) {
       return matches;
     }
     final ordered = sources.values.toList(growable: false);
@@ -252,27 +349,35 @@ class MessageRecallService {
     }
     if (user == null || assistant == null) return matches;
     if (!_eligiblePairMessage(user, allowedIds) ||
-        !_eligiblePairMessage(assistant, allowedIds)) {
+        !_eligiblePairMessage(assistant, allowedIds) ||
+        visibleIds.contains(user.id) ||
+        visibleIds.contains(assistant.id)) {
       return matches;
     }
     final pair = [user, assistant];
     final raw = ChatMessageEmbeddingService.formatChunk(pair);
+    final userOffset = useExactPairOffsets
+        ? user.role.length + 2
+        : raw.indexOf(user.content);
+    final assistantOffset = useExactPairOffsets
+        ? userOffset + user.content.length + 2 + assistant.role.length + 2
+        : raw.indexOf(assistant.content);
     final spans = <MessageRecallSourceSpan>[
       MessageRecallSourceSpan(
         messageId: user.id,
         role: user.role,
         sourceStart: 0,
         sourceEnd: user.content.length,
-        excerptStart: raw.indexOf(user.content),
-        excerptEnd: raw.indexOf(user.content) + user.content.length,
+        excerptStart: userOffset,
+        excerptEnd: userOffset + user.content.length,
       ),
       MessageRecallSourceSpan(
         messageId: assistant.id,
         role: assistant.role,
         sourceStart: 0,
         sourceEnd: assistant.content.length,
-        excerptStart: raw.indexOf(assistant.content),
-        excerptEnd: raw.indexOf(assistant.content) + assistant.content.length,
+        excerptStart: assistantOffset,
+        excerptEnd: assistantOffset + assistant.content.length,
       ),
     ];
     final pairMatch = MessageRecallMatch(
@@ -293,6 +398,19 @@ class MessageRecallService {
         (match) => !match.messageIds.any(pairMatch.messageIds.contains),
       ),
     ];
+  }
+
+  MessageRecallMatch? _continuityAnchor(
+    List<MessageRecallMatch> matches,
+    bool hasExplicitParticipantAlias,
+  ) {
+    if (!hasExplicitParticipantAlias) return null;
+    for (final match in matches) {
+      if (match.continuityScore >= 0.45) {
+        return match.messageIds.isEmpty ? null : match;
+      }
+    }
+    return null;
   }
 
   bool _eligiblePairMessage(ChatMessage message, Set<String>? allowedIds) =>

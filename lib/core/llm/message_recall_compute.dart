@@ -19,6 +19,8 @@ class RecallPreparationInput {
   final Map<String, int> sourceOrdinals;
   final Set<String>? allowedIds;
   final Set<String> visibleIds;
+  final bool requireSourceIds;
+  final Map<String, Set<int>>? admittedChunks;
 
   factory RecallPreparationInput({
     required List<EmbeddingRow> rows,
@@ -27,6 +29,9 @@ class RecallPreparationInput {
     Set<String> visibleIds = const {},
     Set<String>? referencedIds,
     Iterable<String>? sourceOrder,
+    Map<String, int>? sourcePositions,
+    bool requireSourceIds = false,
+    Map<String, Set<int>>? admittedChunks,
   }) {
     final selected = <String, ChatMessage>{};
     final ordinals = <String, int>{};
@@ -45,9 +50,14 @@ class RecallPreparationInput {
           isTyping: message.isTyping,
           isError: message.isError,
         );
-        if (sourceOrder == null) ordinals[entry.key] = ordinal;
+        if (sourcePositions != null) {
+          final position = sourcePositions[entry.key];
+          if (position != null) ordinals[entry.key] = position;
+        } else if (sourceOrder == null) {
+          ordinals[entry.key] = ordinal;
+        }
       }
-      if (sourceOrder != null) {
+      if (sourcePositions == null && sourceOrder != null) {
         for (final (ordinal, id) in sourceOrder.indexed) {
           if (selected.containsKey(id)) ordinals[id] = ordinal;
         }
@@ -59,6 +69,8 @@ class RecallPreparationInput {
       Map.unmodifiable(ordinals),
       allowedIds == null ? null : Set.unmodifiable(allowedIds),
       Set.unmodifiable(visibleIds),
+      requireSourceIds,
+      admittedChunks,
     );
   }
 
@@ -68,6 +80,8 @@ class RecallPreparationInput {
     this.sourceOrdinals,
     this.allowedIds,
     this.visibleIds,
+    this.requireSourceIds,
+    this.admittedChunks,
   );
 }
 
@@ -133,6 +147,7 @@ PreparedRecallCandidates prepareRecallCandidates(RecallPreparationInput input) {
             (sourceIds.length != rawIds.length ||
                 sourceIds.any((id) => id.isEmpty) ||
                 sourceIds.toSet().length != sourceIds.length)) ||
+        (input.requireSourceIds && sourceIds.isEmpty) ||
         (input.allowedIds != null &&
             (sourceIds.isEmpty ||
                 !sourceIds.every(input.allowedIds!.contains)))) {
@@ -163,13 +178,19 @@ PreparedRecallCandidates prepareRecallCandidates(RecallPreparationInput input) {
         continue;
       }
     }
-    final vectors = EmbeddingRepo.decodeRowVectors(row);
-    if (row.vectorsBlob == null ||
-        row.vectorsBlob!.isEmpty ||
-        vectors == null ||
-        vectors.isEmpty ||
-        vectors.any((v) => v.isEmpty || v.any((n) => !n.isFinite))) {
-      counters['unusableVectors'] = counters['unusableVectors']! + 1;
+    final admitted = input.admittedChunks?[row.entryId];
+    List<List<double>>? vectors;
+    if (input.admittedChunks == null) {
+      vectors = EmbeddingRepo.decodeRowVectors(row);
+      if (row.vectorsBlob == null ||
+          row.vectorsBlob!.isEmpty ||
+          vectors == null ||
+          vectors.isEmpty ||
+          vectors.any((v) => v.isEmpty || v.any((n) => !n.isFinite))) {
+        counters['unusableVectors'] = counters['unusableVectors']! + 1;
+        continue;
+      }
+    } else if (admitted == null || admitted.isEmpty) {
       continue;
     }
     final texts = <int, String>{};
@@ -189,7 +210,7 @@ PreparedRecallCandidates prepareRecallCandidates(RecallPreparationInput input) {
         }
       }
     }
-    for (var index = 0; index < vectors.length; index++) {
+    for (final index in admitted ?? Iterable<int>.generate(vectors!.length)) {
       final text = texts[index];
       if (duplicates.contains(index) ||
           text == null ||
@@ -250,7 +271,11 @@ PreparedRecallCandidates prepareRecallCandidates(RecallPreparationInput input) {
           text: text,
           // Keep worker-to-caller-to-worker transfer contiguous, rather than
           // synchronously copying hundreds of thousands of boxed doubles on UI.
-          vector: Float64List.fromList(vectors[index]).asUnmodifiableView(),
+          // During indexed proof, the earlier ranking already consumed these
+          // vectors, so no second decoding or vector copy is needed.
+          vector: vectors == null
+              ? const []
+              : Float64List.fromList(vectors[index]).asUnmodifiableView(),
           messageIds: ids,
           sourceSpans: spans,
           sourceOrdinal: ids
@@ -266,6 +291,32 @@ PreparedRecallCandidates prepareRecallCandidates(RecallPreparationInput input) {
     Map.unmodifiable(counters),
   );
 }
+
+/// Proves the admitted subset against selected SQLite source bodies. All other
+/// rows have already been scored and cannot produce matches, regardless of
+/// their source proof. Recency is applied using verified (not grouped hint)
+/// attribution and absolute transcript positions, never fetched-list indices.
+Future<RankedRecallCandidates> verifyIndexedRecallInIsolate(
+  RecallPreparationInput input,
+  RankedRecallCandidates admitted,
+) => Isolate.run(() {
+  final verified = prepareRecallCandidates(input);
+  final counters = Map<String, int>.of(admitted.counters);
+  for (final key in [
+    'sourceRejected',
+    'hashRejected',
+    'invalidText',
+    'visibleRejected',
+  ]) {
+    counters[key] = counters[key]! + verified.counters[key]!;
+  }
+  final matches = MessageRecallSelection.finalizeVerified(
+    admitted.matches,
+    verified.candidates,
+  );
+  counters['aboveThreshold'] = matches.length;
+  return RankedRecallCandidates(matches, counters);
+});
 
 class RecallRankingInput {
   final List<MessageRecallCandidate> candidates;

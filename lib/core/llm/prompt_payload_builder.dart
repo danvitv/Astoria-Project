@@ -412,11 +412,11 @@ class PromptPayloadBuilder {
           await recallStorage.stateFor(recallSessionId) == recallState &&
           _ref.mounted &&
           identical(_ref.read(appDbProvider), recallDb);
-      Future<Map<String, ChatMessage>?> readIndexedSources(
+      Future<Map<String, IndexedRecallSource>?> readIndexedSources(
         Set<String> ids,
       ) async {
         if (!await recallCurrent()) return null;
-        final result = <String, ChatMessage>{};
+        final result = <String, IndexedRecallSource>{};
         final keys = ids.toList(growable: false);
         for (
           var i = 0;
@@ -436,10 +436,55 @@ class PromptPayloadBuilder {
           );
           if (batch == null) return null;
           for (final item in batch) {
-            result[item.message.id] = item.message;
+            result[item.message.id] = (
+              message: item.message,
+              position: item.row.positionKey,
+            );
           }
         }
         return result;
+      }
+
+      Future<List<ChatMessage>?> readNeighbors(
+        String anchorId,
+        int position, {
+        required bool backwards,
+      }) async {
+        const limit = 32;
+        while (true) {
+          if (shouldAbort?.call() == true || cancelToken?.isCancelled == true) {
+            return null;
+          }
+          final page = backwards
+              ? await recallStorage.readPageBefore(
+                  recallState!,
+                  position: position,
+                  limit: limit,
+                )
+              : await recallStorage.readPageAfter(
+                  recallState!,
+                  position: position,
+                  limit: limit,
+                );
+          if (page == null) return null;
+          for (final row in backwards ? page.reversed : page) {
+            final message = row.message;
+            // Same-role rows are barriers even when hidden or empty.
+            if (message.role == (backwards ? 'assistant' : 'user')) {
+              return const [];
+            }
+            if (message.id != anchorId &&
+                message.role == (backwards ? 'user' : 'assistant') &&
+                !message.isHidden &&
+                !message.isTyping &&
+                !message.isError &&
+                message.content.trim().isNotEmpty) {
+              return [message];
+            }
+          }
+          if (page.length < limit) return const [];
+          position = (backwards ? page.first : page.last).row.positionKey;
+        }
       }
 
       final recallFuture = allowRemoteRetrieval
@@ -453,12 +498,18 @@ class PromptPayloadBuilder {
                   cancelToken: cancelToken,
                   shouldAbort: shouldAbort,
                   allowedSourceMessageIds: historicalWindow?.byId.keys.toSet(),
-                  sourceMessages: {
-                    for (final message in session.messages) message.id: message,
-                  },
-                  readIndexedSources: recallState == null
+                  sourceMessages: recallState != null
+                      ? null
+                      : {
+                          for (final message in session.messages)
+                            message.id: message,
+                        },
+                  readPositionedIndexedSources: recallState == null
                       ? null
                       : readIndexedSources,
+                  readIndexedContinuityNeighbors: recallState == null
+                      ? null
+                      : readNeighbors,
                   indexedSourcesCurrent: recallState == null
                       ? null
                       : recallCurrent,
@@ -542,9 +593,25 @@ class PromptPayloadBuilder {
           ? 'macro'
           : 'hard_block';
       vectorEntries = results[1] as List<LorebookEntry>;
-      final recallResult = results[2] as MessageRecallResult;
+      var recallResult = results[2] as MessageRecallResult;
+      // The other retrievals can finish after Recall. Don't inject evidence
+      // whose source changed while waiting for them.
+      if (recallState != null &&
+          recallResult.matches.isNotEmpty &&
+          !await recallCurrent()) {
+        recallResult = MessageRecallResult(
+          reason: MessageRecallReason.cancelled,
+          query: recallResult.query,
+        );
+      }
+      throwIfAborted();
       if (recallResult.matches.isNotEmpty) {
-        final sourceClocks = RecallSourceClockIndex(session.messages);
+        final sourceClocks = RecallSourceClockIndex(
+          session.messages,
+          sourceIds: {
+            for (final match in recallResult.matches) ...match.messageIds,
+          },
+        );
 
         recalledMessageChunks = recallResult.matches
             .map(
