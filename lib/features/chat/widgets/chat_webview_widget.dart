@@ -121,6 +121,7 @@ class ChatWebViewWidget extends ConsumerStatefulWidget {
   final List<dynamic> memoryDrafts;
   final String? sessionId;
   final int visibleStartIndex;
+  final VoidCallback? onLoadOlder;
   final String? regenTargetId;
 
   /// Id of the assistant message a continuation run extends, or null.
@@ -198,6 +199,7 @@ class ChatWebViewWidget extends ConsumerStatefulWidget {
     this.memoryDrafts = const [],
     this.sessionId,
     this.visibleStartIndex = 0,
+    this.onLoadOlder,
     this.regenTargetId,
     this.continuationTargetId,
     this.isSelectionMode = false,
@@ -795,6 +797,7 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
             oldMsgs: paintedMessages,
             newMsgs: current,
             visibleStartIndex: widget.visibleStartIndex,
+            oldVisibleStartIndex: paintedVisibleStartIndex,
             busy: widget.isGenerating || widget.isSendPending,
             sessionSwitching: false,
             onDomReset: _resetStreamingPresentationState,
@@ -804,6 +807,12 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
       }
       await _reconcileActiveGenerationPresentation(bridge, enqueue: false);
       await _restoreActiveEditor(bridge);
+      if (mounted &&
+          identical(_bridge, bridge) &&
+          !_sessionSwitching &&
+          (widget.searchQuery?.isNotEmpty ?? false)) {
+        _syncDispatcher.applySearch(bridge: bridge, fields: _fieldsFor(widget));
+      }
     });
   }
 
@@ -888,7 +897,10 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
     bridge.onImgCancel = callbacks.onImgCancel;
     bridge.onStop = callbacks.onStop;
     bridge.onLinkClick = callbacks.onLinkClick;
-    bridge.onLoadMore = callbacks.onLoadMore;
+    bridge.onLoadMore = () {
+      if (!mounted || !_lifecycleActive || !_ready || _sessionSwitching) return;
+      widget.onLoadOlder?.call();
+    };
     bridge.onMessageScriptBlocked = () {
       if (!mounted) return;
       unawaited(maybeShowMessageScriptsPrompt(context, ref));
@@ -1061,6 +1073,11 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
         label: 'clearAll',
       );
       if (!ownsSwitch()) return;
+      await _bridgeOp(
+        bridge.setSelectionMode(widget.isSelectionMode),
+        label: 'setSelectionMode',
+      );
+      if (!ownsSwitch()) return;
       _resetStreamingPresentationState();
       await _bridgeOp(
         bridge.setMessages(
@@ -1074,6 +1091,9 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
       if (!ownsSwitch()) return;
       unawaited(_syncExtBlockPanels());
       await _bridgeOp(bridge.scrollToBottom(), label: 'scrollToBottom');
+      if (ownsSwitch()) {
+        _syncDispatcher.applySearch(bridge: bridge, fields: _fieldsFor(widget));
+      }
     } finally {
       if (ownsSwitch()) _setSessionSwitching(false);
     }
@@ -1276,6 +1296,9 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
         isTyping: true,
       ),
       ready: _ready,
+      deferSearch:
+          widget.visibleStartIndex != oldWidget.visibleStartIndex ||
+          _syncState.messageMutationPending != null,
       isImpersonating: ref
           .read(impersonationStateProvider(widget.charId))
           .active,
@@ -1310,6 +1333,7 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
     if (result.runMessageSync) unawaited(_syncExtBlockPanels());
     if (bridge != null &&
         (result.runMessageSync ||
+            visibleStartIndex != oldWidget.visibleStartIndex ||
             result.rehighlightSearch ||
             (result.appendPlaceholder && result.placeholder != null))) {
       final charId = widget.charId;
@@ -1329,11 +1353,21 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
                 widget.regenTargetId == null &&
                 widget.continuationTargetId == null &&
                 !_syncState.streamingSent;
-            if (result.runMessageSync) {
+            if (!mounted ||
+                !identical(_bridge, bridge) ||
+                !_ready ||
+                _sessionSwitching ||
+                widget.charId != charId ||
+                widget.sessionId != sessionId) {
+              return;
+            }
+            if (result.runMessageSync ||
+                visibleStartIndex != oldWidget.visibleStartIndex) {
               await _syncMessages(
                 oldMessages,
                 newMessages: newMessages,
                 visibleStartIndex: visibleStartIndex,
+                oldVisibleStartIndex: oldWidget.visibleStartIndex,
                 busy: busy,
                 sessionSwitching: sessionSwitching,
                 bridge: bridge,
@@ -1356,7 +1390,9 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
               _syncDispatcher.applySearch(
                 bridge: bridge,
                 fields: _fieldsFor(widget),
-                scroll: false,
+                scroll:
+                    widget.searchQuery != oldWidget.searchQuery ||
+                    widget.searchCurrentIndex != oldWidget.searchCurrentIndex,
               );
             }
             if (placeholder == null || !isCurrent()) return;
@@ -1390,6 +1426,7 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
     List<ChatMessage> oldMsgs, {
     required List<ChatMessage> newMessages,
     required int visibleStartIndex,
+    required int oldVisibleStartIndex,
     required bool busy,
     required bool sessionSwitching,
     required ChatBridgeController? bridge,
@@ -1399,6 +1436,7 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
       oldMsgs: oldMsgs,
       newMsgs: newMessages,
       visibleStartIndex: visibleStartIndex,
+      oldVisibleStartIndex: oldVisibleStartIndex,
       busy: busy,
       sessionSwitching: sessionSwitching,
       onDomReset: _resetStreamingPresentationState,
@@ -1583,10 +1621,26 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
     return b.setOverlayBlurRegions(regions);
   }
 
-  Future<void> scrollToMessage(String id, {bool highlight = false}) {
+  Future<bool> scrollToMessage(String id, {bool highlight = false}) async {
     final b = _bridge;
-    if (b == null) return Future.value();
-    return b.scrollToMessage(id, highlight: highlight);
+    final sessionId = widget.sessionId;
+    final epoch = _sessionSwitchEpoch;
+    if (b == null || !isReady) return false;
+    var scrolled = false;
+    await _syncState.enqueueMessageMutation(() async {
+      if (!mounted ||
+          !isReady ||
+          _sessionSwitching ||
+          !identical(_bridge, b) ||
+          widget.sessionId != sessionId ||
+          _sessionSwitchEpoch != epoch ||
+          !widget.messages.any((message) => message.id == id)) {
+        return;
+      }
+      await b.scrollToMessage(id, highlight: highlight);
+      scrolled = true;
+    });
+    return scrolled;
   }
 
   Future<void> setSearch(String q, int i) {
@@ -1604,15 +1658,27 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
   /// Selects every message above the last tapped one; a second call with that
   /// run already selected deselects it again.
   Future<void> selectMessagesAbove() {
-    final b = _bridge;
-    if (b == null) return Future.value();
-    return b.selectMessagesAbove();
+    return _selectRange(below: false);
   }
 
   /// Mirror of [selectMessagesAbove] for the messages below the anchor.
   Future<void> selectMessagesBelow() {
+    return _selectRange(below: true);
+  }
+
+  Future<void> _selectRange({required bool below}) {
     final b = _bridge;
-    if (b == null) return Future.value();
-    return b.selectMessagesBelow();
+    final state = ref.read(chatProvider(widget.charId)).value;
+    if (b == null ||
+        !_ready ||
+        _sessionSwitching ||
+        state == null ||
+        state.session?.id != widget.sessionId) {
+      return Future.value();
+    }
+    // Range actions need all IDs, not all bodies or all mounted elements.
+    return b.selectCanonicalRange([
+      for (final message in state.messages) message.id,
+    ], below: below);
   }
 }

@@ -171,6 +171,7 @@ class ChatWebViewSyncDispatcher {
     required Future<void> Function(ChatMessage) appendMessage,
     required ChatMessage Function() buildStreamingPlaceholder,
     bool ready = true,
+    bool deferSearch = false,
     bool isImpersonating = false,
   }) {
     if (!ready || bridge == null) {
@@ -223,11 +224,10 @@ class ChatWebViewSyncDispatcher {
     _maybeApplyChatFont(bridge: bridge, old: old, current: current);
     _maybeApplySelectionMode(bridge: bridge, old: old, current: current);
     _maybeApplyMessageSettings(bridge: bridge, old: old, current: current);
-    final rehighlightSearch = _maybeApplySearch(
-      bridge: bridge,
-      old: old,
-      current: current,
-    );
+    final rehighlightSearch = deferSearch
+        ? old.searchQuery != current.searchQuery ||
+              (current.searchQuery?.isNotEmpty ?? false)
+        : _maybeApplySearch(bridge: bridge, old: old, current: current);
     _maybeApplyInsets(bridge: bridge, old: old, current: current);
 
     _maybeApplyGeneratingState(bridge: bridge, old: old, current: current);

@@ -19,11 +19,16 @@ import 'prompt/effective_canon_prompt_formatter.dart';
 /// Serialization codec for the prompt isolate boundary. Converts
 /// [PromptPayload] / [PromptResult] / [MemorySelection] to and from plain JSON
 /// maps so they can cross the isolate port.
-Map<String, dynamic> serializePayload(PromptPayload p) => {
+Map<String, dynamic> serializePayload(
+  PromptPayload p, {
+  bool projectOrdinaryHistory = false,
+}) => {
   'character': sanitizeCharacterForPrompt(p.character).toJson(),
   'persona': p.persona?.toJson(),
   'preset': p.preset?.toJson(),
-  'history': p.history.map((m) => m.toJson()).toList(),
+  'history': projectOrdinaryHistory
+      ? p.history.map(serializeOrdinaryHistoryRow).toList()
+      : p.history.map((m) => m.toJson()).toList(),
   'sessionId': p.sessionId,
   'apiConfig': p.apiConfig.toJson(),
   'sessionVars': p.sessionVars,
@@ -79,6 +84,22 @@ Map<String, dynamic> serializePayload(PromptPayload p) => {
   'ledgerInjectionCacheIdentity': p.ledgerInjectionCacheIdentity,
   'ledgerProjectionFreshnessProvenCurrent':
       p.ledgerProjectionFreshnessProvenCurrent,
+};
+
+// The ordinary single-slot compiler and keyword scan only read these fields.
+// No alternate swipes, raw response metadata, or prior recall diagnostics need
+// to cross the isolate boundary. Keep this also sufficient for the compiler's
+// internal chronological fallback for volatile macros / deferred markers.
+Map<String, dynamic> serializeOrdinaryHistoryRow(ChatMessage row) => {
+  'id': row.id,
+  'role': row.role,
+  'content': row.content,
+  if (row.isHidden) 'isHidden': true,
+  if (row.isTyping) 'isTyping': true,
+  if (row.reasoning != null) 'reasoning': row.reasoning,
+  if (row.imagePath != null) 'imagePath': row.imagePath,
+  if (row.extraImagePaths.isNotEmpty) 'extraImagePaths': row.extraImagePaths,
+  if (row.imageHidden) 'imageHidden': true,
 };
 
 PromptResult deserializeResult(Map<String, dynamic> json) {

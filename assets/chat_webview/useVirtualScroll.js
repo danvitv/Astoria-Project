@@ -271,13 +271,14 @@ class UseVirtualScroll {
     // full re-render — e.g. switching preset changes the active display regexes,
     // which forces every message to re-render via setMessages. Returns null when
     // nothing is rendered.
-    captureAnchor() {
+    captureAnchor({ messagesOnly = false } = {}) {
         const container = this.container;
         if (!container || this.items.length === 0) return null;
         const cTop = container.getBoundingClientRect().top;
         for (let i = this.renderStart; i < this.renderEnd; i++) {
             const item = this.items[i];
             if (!item || !item.el || item.el.parentNode !== container) continue;
+            if (messagesOnly && !item.el.dataset.messageId) continue;
             const r = item.el.getBoundingClientRect();
             // The first rendered row whose bottom crosses the container's top
             // edge is the one anchoring the current view.

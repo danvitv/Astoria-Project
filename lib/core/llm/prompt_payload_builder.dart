@@ -395,7 +395,6 @@ class PromptPayloadBuilder {
               .where((String name) => name.isNotEmpty),
         );
       }
-      final recallSessionId = session.id;
       final recallDb = _ref.read(appDbProvider);
       final recallState =
           _indexedRecallDbReads &&
@@ -409,7 +408,7 @@ class PromptPayloadBuilder {
       Future<bool> recallCurrent() async =>
           _ref.mounted &&
           identical(_ref.read(appDbProvider), recallDb) &&
-          await recallStorage.stateFor(recallSessionId) == recallState &&
+          await ChatRepo.isAppendedStorageCurrent(recallDb, session!) &&
           _ref.mounted &&
           identical(_ref.read(appDbProvider), recallDb);
       Future<Map<String, IndexedRecallSource>?> readIndexedSources(

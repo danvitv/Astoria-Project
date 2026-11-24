@@ -229,13 +229,26 @@ class MacroResult {
   });
 }
 
-MacroResult replaceMacros(String text, MacroContext ctx) {
+/// Signals that an order-independent history pass needs to use the original
+/// chronological expansion instead. Raised before a volatile macro is run.
+final class VolatileMacroExpansion implements Exception {
+  const VolatileMacroExpansion();
+}
+
+MacroResult replaceMacros(
+  String text,
+  MacroContext ctx, {
+  bool allowVolatile = true,
+}) {
   var result = text;
   final sessionVars = Map<String, String>.from(ctx.sessionVars);
   var pickCount = 0;
   final globalVars = Map<String, String>.from(ctx.globalVars);
   var varsChanged = false;
-  final random = Random();
+  final random = allowVolatile ? Random() : null;
+  void checkVolatile() {
+    if (!allowVolatile) throw const VolatileMacroExpansion();
+  }
 
   result = result.replaceAllMapped(
     RegExp(r'\{\{\s*\/\/\s*\}\}[\s\S]*?\{\{\s*\/\/\/\s*\}\}'),
@@ -419,9 +432,10 @@ MacroResult replaceMacros(String text, MacroContext ctx) {
   result = result.replaceAllMapped(
     RegExp(r'\{\{random::(.*?)\}\}', caseSensitive: false),
     (m) {
+      checkVolatile();
       final parts = m.group(1)!.split('::');
       if (parts.isEmpty) return '';
-      return parts[random.nextInt(parts.length)];
+      return parts[random!.nextInt(parts.length)];
     },
   );
 
@@ -441,6 +455,7 @@ MacroResult replaceMacros(String text, MacroContext ctx) {
   result = result.replaceAllMapped(
     RegExp(r'\{\{roll::(.*?)\}\}', caseSensitive: false),
     (m) {
+      checkVolatile();
       final result = _rollDice(m.group(1)!);
       return result != null ? result.toString() : m.group(1)!;
     },
@@ -448,17 +463,30 @@ MacroResult replaceMacros(String text, MacroContext ctx) {
 
   result = result.replaceAllMapped(
     RegExp(r'\{\{date\}\}', caseSensitive: false),
-    (_) => DateTime.now().toLocal().toString().split(' ').first,
+    (_) {
+      checkVolatile();
+      return DateTime.now().toLocal().toString().split(' ').first;
+    },
   );
 
   result = result.replaceAllMapped(
     RegExp(r'\{\{time\}\}', caseSensitive: false),
-    (_) => DateTime.now().toLocal().toString().split(' ').last.split('.').first,
+    (_) {
+      checkVolatile();
+      return DateTime.now()
+          .toLocal()
+          .toString()
+          .split(' ')
+          .last
+          .split('.')
+          .first;
+    },
   );
 
   result = result.replaceAllMapped(
     RegExp(r'\{\{weekday\}\}', caseSensitive: false),
     (_) {
+      checkVolatile();
       final days = [
         'Monday',
         'Tuesday',
@@ -475,6 +503,7 @@ MacroResult replaceMacros(String text, MacroContext ctx) {
   result = result.replaceAllMapped(
     RegExp(r'\{\{isotime\}\}', caseSensitive: false),
     (_) {
+      checkVolatile();
       final now = DateTime.now();
       return '${_pad2(now.hour)}:${_pad2(now.minute)}';
     },
@@ -483,6 +512,7 @@ MacroResult replaceMacros(String text, MacroContext ctx) {
   result = result.replaceAllMapped(
     RegExp(r'\{\{isodate\}\}', caseSensitive: false),
     (_) {
+      checkVolatile();
       final now = DateTime.now();
       return '${now.year.toString().padLeft(4, '0')}-${_pad2(now.month)}-${_pad2(now.day)}';
     },
@@ -511,6 +541,7 @@ MacroResult replaceMacros(String text, MacroContext ctx) {
   result = result.replaceAllMapped(
     RegExp(r'\{\{time::UTC([+-]?\d+(?:\.\d+)?)\}\}', caseSensitive: false),
     (m) {
+      checkVolatile();
       final offsetHours = double.tryParse(m.group(1)!) ?? 0;
       final shifted = DateTime.now().toUtc().add(
         Duration(milliseconds: (offsetHours * 3600 * 1000).round()),
@@ -523,7 +554,10 @@ MacroResult replaceMacros(String text, MacroContext ctx) {
   // (e.g. {{datetimeformat::YYYY-MM-DD HH:mm:ss}}).
   result = result.replaceAllMapped(
     RegExp(r'\{\{datetimeformat::([\s\S]*?)\}\}', caseSensitive: false),
-    (m) => _formatDateTime(DateTime.now(), m.group(1)!),
+    (m) {
+      checkVolatile();
+      return _formatDateTime(DateTime.now(), m.group(1)!);
+    },
   );
 
   result = result.replaceAll('\\{', '{').replaceAll('\\}', '}');

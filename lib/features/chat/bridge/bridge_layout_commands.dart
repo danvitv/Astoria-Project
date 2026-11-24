@@ -100,6 +100,11 @@ class LayoutBridgeCommands {
     return _host.evalJs('window.bridge?.selectMessagesBelow()');
   }
 
+  Future<void> selectCanonicalRange(List<String> ids, {required bool below}) {
+    final method = below ? 'selectMessagesBelow' : 'selectMessagesAbove';
+    return _host.evalJs('window.bridge?.$method(${jsonEncode(ids)})');
+  }
+
   Future<void> toggleMessageSelection(String id) {
     return _host.evalJs(
       'window.bridge?.renderer?.toggleMessageSelection("${_host.escape(id)}")',

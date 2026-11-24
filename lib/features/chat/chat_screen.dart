@@ -69,6 +69,7 @@ import 'widgets/chat_blur_region_tracker.dart';
 import 'widgets/chat_background.dart';
 import 'widgets/chat_header.dart';
 import 'widgets/chat_input_bar.dart';
+import 'widgets/chat_display_window.dart';
 import 'widgets/chat_drawer_panel.dart';
 import 'widgets/context_coverage_card.dart';
 import 'widgets/memory_sheet.dart';
@@ -826,6 +827,7 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
   final GlobalKey _webViewBoxKey = GlobalKey();
 
   final _selectionCtrl = ChatMessageSelectionController();
+  final _displayWindow = ChatDisplayWindow();
   bool _showScrollToBottom = false;
   bool _contextCardExpanded = false;
   bool _showingHistoryRotation = false;
@@ -880,6 +882,12 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
   @override
   void didUpdateWidget(covariant _ChatBody oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.state.session?.id != widget.state.session?.id) {
+      _selectionCtrl.clearSelection();
+    }
+    if (oldWidget.targetMessageId != widget.targetMessageId) {
+      _scheduleTargetScroll();
+    }
     if (oldWidget.drawerCtrl != widget.drawerCtrl) {
       _bindDrawerListenable();
     }
@@ -903,6 +911,10 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
     // search/selection mode) without this widget rebuilding.
     _blurRegistry.addListener(_scheduleBlurMeasure);
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkHeight());
+    _scheduleTargetScroll();
+  }
+
+  void _scheduleTargetScroll() {
     final targetId = widget.targetMessageId;
     if (targetId != null && targetId.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -923,7 +935,7 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
   Future<void> _scrollToTargetMessage(String messageId) async {
     const tick = Duration(milliseconds: 100);
     for (var i = 0; i < 100; i++) {
-      if (!mounted) return;
+      if (!mounted || widget.targetMessageId != messageId) return;
       final st = _webViewStateKey.currentState;
       if (st == null || !st.isReady) {
         await Future<void>.delayed(tick);
@@ -943,9 +955,8 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
       // Let the initializer's opening scroll-to-bottom settle before
       // retargeting, otherwise the two scrolls fight each other.
       await Future<void>.delayed(const Duration(milliseconds: 400));
-      if (!mounted) return;
-      await st.scrollToMessage(messageId, highlight: true);
-      return;
+      if (!mounted || widget.targetMessageId != messageId) return;
+      if (await st.scrollToMessage(messageId, highlight: true)) return;
     }
   }
 
@@ -1398,6 +1409,11 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
 
   @override
   Widget build(BuildContext context) {
+    final display = _displayWindow.project(
+      widget.state,
+      fullSearch: widget.search.searchQuery.isNotEmpty,
+      anchorId: widget.targetMessageId,
+    );
     final isEditingMessage =
         ref.watch(editingMessageIdProvider(widget.charId)) != null;
     final memoryActivity = ref.watch(lastMemoryActivityProvider(widget.charId));
@@ -1711,7 +1727,7 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                     child: RepaintBoundary(
                       child: ChatWebViewWidget(
                         key: _webViewStateKey,
-                        messages: widget.state.visibleMessages,
+                        messages: display.messages,
                         charId: widget.charId,
                         isGenerating: widget.state.isGenerating,
                         isGeneratingImage: widget.state.isGeneratingImage,
@@ -1764,7 +1780,13 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                         memoryEntries: memBook.value?.entries ?? [],
                         memoryDrafts: memBook.value?.pendingDrafts ?? [],
                         sessionId: widget.state.session?.id,
-                        visibleStartIndex: widget.state.visibleStartIndex,
+                        visibleStartIndex: display.startIndex,
+                        onLoadOlder: display.startIndex == 0
+                            ? null
+                            : () {
+                                if (!_displayWindow.loadOlder(display)) return;
+                                setState(() {});
+                              },
                         batterySaver: appSettings?.batterySaver ?? false,
                         hideMessageId:
                             preset.hideMessageId ??

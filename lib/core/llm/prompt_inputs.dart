@@ -124,11 +124,13 @@ class PromptInputs {
     this.ledgerProjectionFreshnessProvenCurrent = false,
   });
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({
+    Map<String, dynamic> Function(ChatMessage)? encodeHistoryRow,
+  }) => {
     'character': sanitizeCharacterForPrompt(character).toJson(),
     'persona': persona?.toJson(),
     'preset': preset?.toJson(),
-    'history': history.map((m) => m.toJson()).toList(),
+    'history': history.map(encodeHistoryRow ?? (m) => m.toJson()).toList(),
     'sessionId': sessionId,
     'apiConfig': apiConfig.toJson(),
     'sessionVars': sessionVars,

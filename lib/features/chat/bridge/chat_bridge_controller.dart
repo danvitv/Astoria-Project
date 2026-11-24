@@ -793,6 +793,10 @@ class ChatBridgeController {
       layout.toggleMessageSelection(id);
   Future<void> selectMessagesAbove() => layout.selectMessagesAbove();
   Future<void> selectMessagesBelow() => layout.selectMessagesBelow();
+  Future<void> selectCanonicalRange(List<String> ids, {required bool below}) =>
+      layout.selectCanonicalRange(ids, below: below);
+  Future<void> reindexMessages(Map<String, int> indices) =>
+      messages.reindexMessages(indices);
   Future<void> trackpadScroll({
     required double dx,
     required double dy,

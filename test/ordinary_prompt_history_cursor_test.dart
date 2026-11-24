@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
@@ -41,6 +44,32 @@ void main() {
     );
     return appended!;
   }
+
+  test(
+    'direct row edits retire the cursor even without a storage bump',
+    () async {
+      final appended = await appendTo(const []);
+      final cursor = OrdinaryPromptHistoryCursor.forAppend(
+        database: db,
+        session: appended,
+        ownsSource: () => true,
+      )!;
+      final storage = ChatMessageStorageRepo(db);
+      final state = await storage.stateFor(appended.id);
+      expect(await cursor.isCurrent(), isTrue);
+      await (db.update(
+        db.chatMessageRows,
+      )..where((row) => row.sessionId.equals(appended.id))).write(
+        ChatMessageRowsCompanion(
+          messageJson: Value(
+            jsonEncode(appended.messages.single.copyWith(content: 'changed')),
+          ),
+        ),
+      );
+      expect(await storage.stateFor(appended.id), state);
+      expect(await cursor.isCurrent(), isFalse);
+    },
+  );
 
   test(
     'slides across pages exactly like the full compiler, then stops',

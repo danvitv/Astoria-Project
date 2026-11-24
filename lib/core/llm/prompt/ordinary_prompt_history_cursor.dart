@@ -10,7 +10,12 @@ import '../tokenizer.dart';
 /// Opens only against the exact row-backed snapshot returned by a fresh append.
 /// This cursor is for the prompt window, not historical retrieval.
 final class OrdinaryPromptHistoryCursor {
-  OrdinaryPromptHistoryCursor._(this._storage, this._state, this._ownsSource);
+  OrdinaryPromptHistoryCursor._(
+    this._database,
+    this._session,
+    this._state,
+    this._ownsSource,
+  ) : _storage = ChatMessageStorageRepo(_database);
 
   static OrdinaryPromptHistoryCursor? forAppend({
     required AppDatabase database,
@@ -20,13 +25,11 @@ final class OrdinaryPromptHistoryCursor {
     if (!ownsSource()) return null;
     final state = ChatRepo.appendedStorageFor(database, session);
     if (state == null) return null;
-    return OrdinaryPromptHistoryCursor._(
-      ChatMessageStorageRepo(database),
-      state,
-      ownsSource,
-    );
+    return OrdinaryPromptHistoryCursor._(database, session, state, ownsSource);
   }
 
+  final AppDatabase _database;
+  final ChatSession _session;
   final ChatMessageStorageRepo _storage;
   final ChatMessageStorageStateRow _state;
   final bool Function() _ownsSource;
@@ -34,7 +37,7 @@ final class OrdinaryPromptHistoryCursor {
   /// Recheck at request publication if further asynchronous work follows.
   Future<bool> isCurrent() async =>
       _ownsSource() &&
-      await _storage.stateFor(_state.sessionId) == _state &&
+      await ChatRepo.isAppendedStorageCurrent(_database, _session) &&
       _ownsSource();
 
   /// Returns only the chronological, compiled history suffix, not a complete
@@ -53,8 +56,8 @@ final class OrdinaryPromptHistoryCursor {
     required bool useO200k,
   }) async {
     if (calculator.historyTrimMode != HistoryTrimMode.sliding ||
-        !_ownsSource() ||
-        (useO200k && !o200kBaseLoaded)) {
+        (useO200k && !o200kBaseLoaded) ||
+        !await isCurrent()) {
       return null;
     }
 

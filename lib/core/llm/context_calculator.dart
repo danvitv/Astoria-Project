@@ -31,6 +31,20 @@ class StaticBlock {
   );
 }
 
+/// Exact accounting of a compiled prefix proven too old for every trim in
+/// this build. Its anchor is structural only: it locates continuity injections.
+final class OmittedHistoryPrefix {
+  const OmittedHistoryPrefix({
+    this.count = 0,
+    this.textCodeUnits = 0,
+    this.anchor,
+  });
+
+  final int count;
+  final int textCodeUnits;
+  final PromptMessage? anchor;
+}
+
 class ContextCalculator {
   final int contextSize;
   final int maxTokens;
@@ -51,6 +65,7 @@ class ContextCalculator {
   /// budget, clamped to sane ranges by the trim itself.
   final int historyTrimTriggerPercent;
   final int historyTrimStepPercent;
+  final OmittedHistoryPrefix omittedHistory;
 
   ContextCalculator({
     required this.contextSize,
@@ -61,7 +76,12 @@ class ContextCalculator {
     this.historyAnchorId,
     this.historyTrimTriggerPercent = kDefaultHistoryTrimTriggerPercent,
     this.historyTrimStepPercent = kDefaultHistoryTrimStepPercent,
+    this.omittedHistory = const OmittedHistoryPrefix(),
   }) : historyTrimMode = HistoryTrimMode.normalize(historyTrimMode);
+
+  List<PromptMessage> historyOnly(Iterable<PromptMessage> messages) => messages
+      .where((m) => m.isHistory && !identical(m, omittedHistory.anchor))
+      .toList(growable: false);
 
   /// Context window available for the *prompt*, i.e. everything we send.
   ///
@@ -156,7 +176,7 @@ class ContextCalculator {
       historyBudget: historyBudget,
       historyTokens: historyTokens,
       totalTokens: sentTokens,
-      cutoffIndex: cutoffIndex,
+      cutoffIndex: cutoffIndex + omittedHistory.count,
       trimmedHistory: trimmedHistory,
       historyAnchorId: resolvedAnchor,
       lorebookReserveTokens: lorebookReserveTokens,
@@ -172,9 +192,9 @@ class ContextCalculator {
       tokenEstimatorMode: o200kBaseLoaded
           ? 'o200k_with_item_fallback'
           : 'heuristic_4_code_units',
-      historyInputMessageCount: historyMessages.length,
+      historyInputMessageCount: historyMessages.length + omittedHistory.count,
       historyInputTextCodeUnits: historyMessages.fold(
-        0,
+        omittedHistory.textCodeUnits,
         (total, message) => total + message.content.length,
       ),
       historyKeptTextCodeUnits: trimmedHistory.fold(

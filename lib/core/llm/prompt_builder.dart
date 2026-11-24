@@ -13,6 +13,7 @@ import 'macro_engine.dart';
 import 'game_time.dart';
 import 'history_assembler.dart';
 import 'context_calculator.dart';
+import 'history_trim.dart';
 import 'lorebook_scanner.dart';
 import 'prompt_block_resolver.dart';
 import 'prompt_regex_applicator.dart';
@@ -21,6 +22,7 @@ import 'fallback_prompt_builder.dart';
 import 'tokenizer.dart';
 import 'memory_excerpt_selector.dart';
 import 'prompt/exact_lorebook_manifest.dart';
+import 'prompt/bounded_prompt_history.dart';
 import 'prompt/lorebook_context_resolver.dart';
 import 'prompt/lorebook_classifier.dart';
 import 'prompt/memory_block_injector.dart';
@@ -59,9 +61,41 @@ String normalizeBlockId(String blockId) {
   return _stToInternalBlockId[blockId] ?? blockId;
 }
 
-PromptResult buildPrompt(PromptPayload payload) {
+/// Scopes the bounded path to the ordinary preset compiler's single sliding
+/// history slot. Other consumers retain their existing assembly path.
+bool supportsBoundedOrdinaryHistory(PromptPayload payload) =>
+    payload.effectiveCanonProjection == null &&
+    payload.continueInstruction == null &&
+    (payload.studioSessionStateContent?.isEmpty ?? true) &&
+    supportsOrdinaryHistoryPreset(
+      payload.preset,
+      payload.apiConfig.historyTrimMode,
+    );
+
+bool supportsOrdinaryHistoryPreset(Preset? preset, String historyTrimMode) =>
+    HistoryTrimMode.normalize(historyTrimMode) == HistoryTrimMode.sliding &&
+    preset?.blocks
+            .where(
+              (block) =>
+                  block.enabled &&
+                  !block.isStashed &&
+                  normalizeBlockId(block.id) == 'chat_history',
+            )
+            .length ==
+        1;
+
+PromptResult buildPrompt(
+  PromptPayload payload, {
+  bool boundedOrdinaryHistory = false,
+}) {
   final projection = payload.effectiveCanonProjection;
-  if (projection == null) return _buildPromptOnce(payload);
+  if (projection == null) {
+    return _buildPromptOnce(
+      payload,
+      boundedHistory:
+          boundedOrdinaryHistory && supportsBoundedOrdinaryHistory(payload),
+    );
+  }
 
   final policy = payload.ledgerPromptInjectionPolicy;
   final mode = policy.effectiveMode;
@@ -159,7 +193,10 @@ String _latestLedgerText(List<ChatMessage> history, String role) => history
     .content;
 
 /// One-pass assembly primitive. Ledger fields must already be materialized.
-PromptResult _buildPromptOnce(PromptPayload payload) {
+PromptResult _buildPromptOnce(
+  PromptPayload payload, {
+  bool boundedHistory = false,
+}) {
   if (payload.preset == null) return buildFallbackPrompt(payload);
 
   final preset = payload.preset!;
@@ -456,6 +493,7 @@ PromptResult _buildPromptOnce(PromptPayload payload) {
     triggeredMemories: payload.triggeredMemories,
     macroTokens: macroTokens,
     vectorLoreTokens: loreContext.vectorLoreTokens,
+    boundedHistory: boundedHistory,
   );
 }
 
@@ -524,6 +562,7 @@ PromptResult _assembleMessages({
   List<TriggeredEntry> triggeredMemories = const [],
   Map<String, int> macroTokens = const {},
   int vectorLoreTokens = 0,
+  bool boundedHistory = false,
 }) {
   final messages = <PromptMessage>[];
   final assemblyReports = <ExactLorebookInjectionReport>[];
@@ -626,6 +665,21 @@ PromptResult _assembleMessages({
     for (final block in appendedEntries) ...?blockLoreClassifications[block.id],
   };
   final appendedHistoryMessageIds = <String>{};
+  var omittedHistory = const OmittedHistoryPrefix();
+  ContextCalculator makeCalculator({
+    OmittedHistoryPrefix omitted = const OmittedHistoryPrefix(),
+  }) => ContextCalculator(
+    contextSize: payload.apiConfig.contextSize,
+    maxTokens: payload.apiConfig.maxTokens,
+    reasoningHistoryCount: payload.apiConfig.reasoningHistoryCount,
+    excludeReasoningFromContextBudget:
+        payload.apiConfig.excludeReasoningFromContextBudget,
+    historyTrimMode: payload.apiConfig.historyTrimMode,
+    historyAnchorId: payload.sessionVars[ChatSessionX.historyAnchorVarKey],
+    historyTrimTriggerPercent: payload.apiConfig.historyTrimTriggerPercent,
+    historyTrimStepPercent: payload.apiConfig.historyTrimStepPercent,
+    omittedHistory: omitted,
+  );
 
   for (final block in relativeBlocks) {
     // worldInfoBefore injects just before char_card (mirrors JS generationWorker.js:739)
@@ -651,23 +705,51 @@ PromptResult _assembleMessages({
         sessionId: macroCtx.sessionId,
         macroName: macroCtx.macroName,
       );
-      final historyMsgs = HistoryAssembler(historyMacroCtx).assemble(history);
       final appendedForHistory = appendedEntries
           .map((b) => (name: b.name, content: b.content))
           .toList();
-      applyAppendToLastMessage(historyMsgs, appendedForHistory);
-      if (appendedEntries.isNotEmpty) {
-        final lastUser = historyMsgs.lastWhere(
-          (message) => message.role == 'user' && message.isHistory,
-          orElse: () => const PromptMessage(role: '', content: ''),
-        );
-        if (lastUser.sourceMessageId != null) {
-          appendedHistoryMessageIds.add(lastUser.sourceMessageId!);
+      final bounded = boundedHistory
+          ? BoundedPromptHistory.tryBuild(
+              history: history,
+              macroContext: historyMacroCtx,
+              calculator: makeCalculator(),
+              mutableMarker: payload.memorySelection == null
+                  ? null
+                  : deferredMemoryPlaceholder,
+              appendToLastUser: appendedEntries.isEmpty
+                  ? null
+                  : (message) {
+                      final single = [message];
+                      applyAppendToLastMessage(single, appendedForHistory);
+                      return single.single;
+                    },
+            )
+          : null;
+      final historyMsgs =
+          bounded?.messages ??
+          HistoryAssembler(historyMacroCtx).assemble(history);
+      if (bounded != null) {
+        omittedHistory = bounded.omitted;
+        if (appendedEntries.isNotEmpty && bounded.lastUserId != null) {
+          appendedHistoryMessageIds.add(bounded.lastUserId!);
+        }
+      } else {
+        applyAppendToLastMessage(historyMsgs, appendedForHistory);
+        if (appendedEntries.isNotEmpty) {
+          final lastUser = historyMsgs.lastWhere(
+            (message) => message.role == 'user' && message.isHistory,
+            orElse: () => const PromptMessage(role: '', content: ''),
+          );
+          if (lastUser.sourceMessageId != null) {
+            appendedHistoryMessageIds.add(lastUser.sourceMessageId!);
+          }
         }
       }
       final assembledHistory = interleaveDepthWithHistory(
         historyMsgs,
         resolvedDepthMsgs,
+        omittedHistoryCount: omittedHistory.count,
+        omittedHistoryMarker: omittedHistory.anchor,
       );
       messages.addAll(
         insertContinueInstruction(
@@ -807,18 +889,8 @@ PromptResult _assembleMessages({
 
   final lorebookReserve = calculateLorebookReserve(payload);
 
-  final calculator = ContextCalculator(
-    contextSize: payload.apiConfig.contextSize,
-    maxTokens: payload.apiConfig.maxTokens,
-    reasoningHistoryCount: payload.apiConfig.reasoningHistoryCount,
-    excludeReasoningFromContextBudget:
-        payload.apiConfig.excludeReasoningFromContextBudget,
-    historyTrimMode: payload.apiConfig.historyTrimMode,
-    historyAnchorId: payload.sessionVars[ChatSessionX.historyAnchorVarKey],
-    historyTrimTriggerPercent: payload.apiConfig.historyTrimTriggerPercent,
-    historyTrimStepPercent: payload.apiConfig.historyTrimStepPercent,
-  );
-  var historyOnly = messages.where((m) => m.isHistory).toList();
+  final calculator = makeCalculator(omitted: omittedHistory);
+  var historyOnly = calculator.historyOnly(messages);
 
   // Pre-account for memory tokens so the initial history cutoff matches
   // the post-memory-injection cutoff. Without this, the first calculate()
@@ -885,7 +957,7 @@ PromptResult _assembleMessages({
       attributionBlocks,
       recalledMessagesContent,
     );
-    historyOnly = messages.where((m) => m.isHistory).toList();
+    historyOnly = calculator.historyOnly(messages);
     breakdown = calculator.calculate(
       staticBlocks: attributionBlocks,
       historyMessages: historyOnly,
@@ -928,8 +1000,9 @@ PromptResult _assembleMessages({
 
   final finalMessages = <PromptMessage>[];
   orderContinuityContextBlocks(messages);
-  var historySeen = 0;
+  var historySeen = omittedHistory.count;
   for (final msg in messages) {
+    if (identical(msg, omittedHistory.anchor)) continue;
     if (msg.isHistory) {
       if (historySeen >= breakdown.cutoffIndex) {
         // Use live history messages so deferred {{memory}} replacement on

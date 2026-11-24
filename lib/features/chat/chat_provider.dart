@@ -963,6 +963,7 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
                   sessionId: current.session!.id,
                   message: userMsg,
                   updatedAt: currentTimestampSeconds(),
+                  baseSession: current.session,
                 )
           : await ref
                 .read(chatRepoProvider)
@@ -971,6 +972,7 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
                   message: userMsg,
                   expectedPrecedingAssistant: expectedAcceptedVariation,
                   updatedAt: currentTimestampSeconds(),
+                  baseSession: current.session,
                 );
       if (!ref.mounted) return;
       if (updatedSession == null) {
@@ -1676,7 +1678,11 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
           .read(promptPayloadBuilderProvider)
           .collectInputs(charId: arg, session: session);
       if (!owns()) return false;
-      final result = await buildFromInputsInIsolate(inputs);
+      final result = await buildFromInputsInIsolate(
+        inputs,
+        boundedOrdinaryHistory:
+            boundedOrdinarySendPromptEnabled && requiredMessageId != null,
+      );
       if (!owns()) return false;
       if (promptFitsContext(
         inputs.apiConfig,

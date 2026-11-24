@@ -17,7 +17,6 @@ abstract final class MessageRecallQuery {
     required String currentText,
     List<ChatMessage> history = const [],
   }) {
-    final eligible = history.where(_eligible).toList(growable: false);
     final latest = history.isNotEmpty && history.last.content == currentText
         ? history.last
         : null;
@@ -30,16 +29,21 @@ abstract final class MessageRecallQuery {
         '${latest?.role ?? 'user'}: ${_bounded(current, _latestChars)}',
       );
     }
-    final recent = eligible.reversed
-        .where((message) => !identical(message, latest))
+    final recent = history.reversed
+        .where((message) => _eligible(message) && !identical(message, latest))
         .take(maxRecentMessages)
         .toList();
+    final recency = Map<ChatMessage, int>.identity();
+    for (final message in recent) {
+      recency.putIfAbsent(message, () => history.indexOf(message));
+    }
     // User OOC is evidence/correction, not an assistant forecast. Give recent
     // user corrections space before narrative when the query cap is reached.
     recent.sort((a, b) {
       final correctionOrder = _isCorrection(b).compareTo(_isCorrection(a));
       if (correctionOrder != 0) return correctionOrder;
-      return eligible.indexOf(b).compareTo(eligible.indexOf(a));
+      // Preserve historical first-equal ordering for duplicate records.
+      return recency[b]!.compareTo(recency[a]!);
     });
     for (final message in recent) {
       final text = project(message.role, message.content);
@@ -63,14 +67,15 @@ abstract final class MessageRecallQuery {
     final current = project('user', currentText);
     if (current.isEmpty || !_looksLikeCorrection(current)) return current;
 
-    final eligible = history.where(_eligible).toList();
-    if (eligible.isNotEmpty &&
-        eligible.last.role == 'user' &&
-        eligible.last.content == currentText) {
-      eligible.removeLast();
+    final eligible = history.reversed.where(_eligible).iterator;
+    if (!eligible.moveNext()) return current;
+    if (eligible.current.role == 'user' &&
+        eligible.current.content == currentText &&
+        !eligible.moveNext()) {
+      return current;
     }
-    if (eligible.isEmpty || eligible.last.role != 'assistant') return current;
-    final antecedent = project('assistant', eligible.last.content);
+    if (eligible.current.role != 'assistant') return current;
+    final antecedent = project('assistant', eligible.current.content);
     if (antecedent.isEmpty) return current;
     return '$current\n\nassistant: ${_bounded(antecedent, _recentChars)}';
   }

@@ -152,7 +152,6 @@ class StreamGenerationService {
     final cancelToken = CancelToken();
     var studioWasActive = false;
     StudioWriterCheckpoint? completedPregen;
-    final source = StudioWriterCheckpoint.sourceFor(session, guidanceText);
     ChatState fail(String message) {
       if (continueTargetId != null) {
         return _continueFailure(message, session, vsi);
@@ -249,6 +248,11 @@ class StreamGenerationService {
         );
       }
 
+      // Only Studio checkpoint paths need the full-source fingerprint. Freeze
+      // it before context collection or the tracker phase can await anything.
+      final source = studioConfig != null || studioFinalOnly
+          ? StudioWriterCheckpoint.sourceFor(session, guidanceText)
+          : null;
       StudioWriterCheckpoint? retryCheckpoint;
       if (studioFinalOnly) {
         final target = saveSession?.messages.lastOrNull;
@@ -381,7 +385,17 @@ class StreamGenerationService {
         return currentState.copyWith(isGenerating: false);
       }
       final promptResult = studioConfig == null
-          ? await buildPromptInIsolate(finalPayload, debugLabel: 'generation')
+          ? await buildPromptInIsolate(
+              finalPayload,
+              debugLabel: 'generation',
+              boundedOrdinaryHistory:
+                  boundedOrdinarySendPromptEnabled &&
+                  saveSession == null &&
+                  regenTargetId == null &&
+                  continueTargetId == null &&
+                  !studioFinalOnly &&
+                  session.messages.lastOrNull?.role == 'user',
+            )
           : _studioCompatibilityResult(finalStudioContext!);
       timing('prompt result');
       if (_isAborted()) return currentState.copyWith(isGenerating: false);
@@ -621,7 +635,7 @@ class StreamGenerationService {
                 if (_isAborted() || continueTargetId != null) return;
                 completedPregen = StudioWriterCheckpoint(
                   presetId: presetId,
-                  source: source,
+                  source: source!,
                   briefs: briefs,
                   excludeSnapshotMessageId: studioFinalOnly
                       ? retryCheckpoint!.excludeSnapshotMessageId

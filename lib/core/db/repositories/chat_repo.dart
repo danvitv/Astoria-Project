@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart';
+import 'package:freezed_annotation/freezed_annotation.dart';
 
 import '../app_db.dart';
 import '../database_transaction_guard.dart';
@@ -55,9 +56,15 @@ class _GenerationCommitRetired implements Exception {
   const _GenerationCommitRetired();
 }
 
+typedef _SendStorageProof = ({
+  AppDatabase db,
+  ChatMessageStorageStateRow state,
+  ({int incarnation, int revision}) sourceVersion,
+});
+
 class ChatRepo implements SyncChatStore {
-  static final _appendedStorage =
-      Expando<({AppDatabase db, ChatMessageStorageStateRow state})>();
+  static final _sendStorage = Expando<_SendStorageProof>();
+  static final _appendedStorage = Expando<_SendStorageProof>();
 
   /// Only the exact in-memory session produced by a committed append is eligible.
   static ChatMessageStorageStateRow? appendedStorageFor(
@@ -68,11 +75,38 @@ class ChatRepo implements SyncChatStore {
     return identical(captured?.db, db) ? captured?.state : null;
   }
 
-  Future<ChatSession> _bindAppendStorage(ChatSession session) async {
-    final state = await _messageStorage.stateFor(session.id);
-    if (state != null) _appendedStorage[session] = (db: _db, state: state);
+  /// Also checks the source clock: storage state alone can repeat after a
+  /// delete/recreate or stay unchanged during a direct row edit.
+  static Future<bool> isAppendedStorageCurrent(
+    AppDatabase db,
+    ChatSession session,
+  ) async {
+    final proof = _appendedStorage[session];
+    if (proof == null || !identical(proof.db, db)) return false;
+    return db.transaction(() => ChatRepo(db)._isSendProofCurrent(proof));
+  }
+
+  Future<ChatSession> _bindSendStorage(
+    ChatSession session, {
+    required bool eligible,
+    bool appended = false,
+    ChatMessageStorageStateRow? state,
+  }) async {
+    if (!eligible) return session;
+    state ??= await _messageStorage.stateFor(session.id);
+    if (state == null) return session;
+    final sourceVersion = await _messageStorage.sourceVersionFor(session.id);
+    if (sourceVersion == null) return session;
+    final proof = (db: _db, state: state, sourceVersion: sourceVersion);
+    _sendStorage[session.messages] = proof;
+    if (appended) _appendedStorage[session] = proof;
     return session;
   }
+
+  // Do not bind a reusable proof to a caller-owned transaction that might roll back.
+  bool get _ownsTransaction =>
+      // ignore: invalid_use_of_internal_member
+      _db.resolvedEngine.executor is! TransactionExecutor;
 
   static const maxControlMetadataOffset = 0x7fffffff;
 
@@ -428,14 +462,30 @@ ORDER BY $orderBy
 
   @override
   Future<ChatSession?> getById(String sessionId) async {
-    return _db.transaction(() async {
-      final row = await (_db.select(
-        _db.chatSessions,
-      )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
-      if (row == null) return null;
-      final storage = await _messageStorage.load(row);
-      return _toModel(row, messages: storage.materialized);
-    });
+    final ownsTransaction = _ownsTransaction;
+    return _db.transaction(() => _getById(sessionId, ownsTransaction));
+  }
+
+  /// Holds one read snapshot across chat ownership checks and hydration so the
+  /// opened session can immediately be used as an exact Send base. The caller
+  /// only selects the id to hydrate; it must not perform writes in the callback.
+  Future<T> readSessionSelection<T>(
+    Future<T> Function(Future<ChatSession?> Function(String) hydrate) select,
+  ) {
+    final ownsTransaction = _ownsTransaction;
+    return _db.transaction(() => select((id) => _getById(id, ownsTransaction)));
+  }
+
+  Future<ChatSession?> _getById(String id, bool eligible) async {
+    final row = await (_db.select(
+      _db.chatSessions,
+    )..where((t) => t.sessionId.equals(id))).getSingleOrNull();
+    if (row == null) return null;
+    final storage = await _messageStorage.load(row);
+    final session = _toModel(row, messages: storage.materialized);
+    return storage.isRowBacked
+        ? _bindSendStorage(session, eligible: eligible, state: storage.state)
+        : session;
   }
 
   @override
@@ -515,15 +565,26 @@ ORDER BY $orderBy
     required String sessionId,
     required ChatMessage message,
     required int updatedAt,
+    ChatSession? baseSession,
   }) async {
+    final incarnation = _expectedSendIncarnation(baseSession, sessionId);
+    final direct = await _tryDirectUserAppend(
+      baseSession: baseSession,
+      sessionId: sessionId,
+      message: message,
+      updatedAt: updatedAt,
+    );
+    if (direct.handled) return direct.session;
     while (true) {
       if (await _messageStorage.stateFor(sessionId) != null) {
         return _appendRowBackedUserMessage(
           sessionId: sessionId,
           message: message,
           updatedAt: updatedAt,
+          expectedIncarnation: incarnation,
         );
       }
+      if (incarnation != null) return null;
       final snapshot = await (_db.select(
         _db.chatSessions,
       )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
@@ -584,10 +645,20 @@ ORDER BY $orderBy
     required ChatMessage message,
     required LorebookUseGenerationIdentity expectedPrecedingAssistant,
     required int updatedAt,
+    ChatSession? baseSession,
   }) async {
     if (expectedPrecedingAssistant.sessionId != sessionId) {
       return null;
     }
+    final incarnation = _expectedSendIncarnation(baseSession, sessionId);
+    final direct = await _tryDirectUserAppend(
+      baseSession: baseSession,
+      sessionId: sessionId,
+      message: message,
+      updatedAt: updatedAt,
+      expectedPrecedingAssistant: expectedPrecedingAssistant,
+    );
+    if (direct.handled) return direct.session;
     while (true) {
       if (await _messageStorage.stateFor(sessionId) != null) {
         return _appendRowBackedAcceptedUserMessage(
@@ -595,8 +666,10 @@ ORDER BY $orderBy
           message: message,
           expectedPrecedingAssistant: expectedPrecedingAssistant,
           updatedAt: updatedAt,
+          expectedIncarnation: incarnation,
         );
       }
+      if (incarnation != null) return null;
       final snapshot = await (_db.select(
         _db.chatSessions,
       )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
@@ -697,24 +770,124 @@ ORDER BY $orderBy
     }
   }
 
-  Future<ChatSession?> _appendRowBackedUserMessage({
+  Future<({bool handled, ChatSession? session})> _tryDirectUserAppend({
+    required ChatSession? baseSession,
     required String sessionId,
     required ChatMessage message,
     required int updatedAt,
-  }) => _db.transaction(() async {
-    final row = await (_db.select(
-      _db.chatSessions,
-    )..where((table) => table.sessionId.equals(sessionId))).getSingleOrNull();
+    LorebookUseGenerationIdentity? expectedPrecedingAssistant,
+  }) async {
+    const fallback = (handled: false, session: null);
+    const rejected = (handled: true, session: null);
+    if (baseSession == null ||
+        baseSession.id != sessionId ||
+        !_ownsTransaction) {
+      return fallback;
+    }
+    final messages = baseSession.messages;
+    final proof = _sendStorage[messages];
+    if (proof == null ||
+        !identical(proof.db, _db) ||
+        proof.state.sessionId != sessionId ||
+        proof.state.messageCount != messages.length) {
+      return fallback;
+    }
+
+    return _db.transaction(() async {
+      final version = await _messageStorage.sourceVersionFor(sessionId);
+      if (version?.incarnation != proof.sourceVersion.incarnation) {
+        return rejected;
+      }
+      if (await _messageStorage.stateFor(sessionId) != proof.state ||
+          version != proof.sourceVersion) {
+        return fallback;
+      }
+      final row = await _rowBackedSessionMetadata(sessionId);
+      if (row == null) return rejected;
+      if (expectedPrecedingAssistant != null) {
+        // Keep the accepted-variation retry behavior (even if a later
+        // message is now the tail) in the existing idempotence path.
+        if (messages.any((existing) => existing.id == message.id)) {
+          return fallback;
+        }
+        final preceding = messages.lastOrNull;
+        if (preceding == null ||
+            preceding.role != 'assistant' ||
+            preceding.id != expectedPrecedingAssistant.messageId ||
+            preceding.swipeId != expectedPrecedingAssistant.swipeId ||
+            preceding.agentSwipeId != expectedPrecedingAssistant.agentSwipeId) {
+          return rejected;
+        }
+      }
+
+      final durableMessage = ChatMessageStorageRepo.immutableMessage(message);
+      final next = await _messageStorage.appendToCurrent(
+        state: proof.state,
+        message: durableMessage,
+        updatedAt: updatedAt,
+      );
+      if (next == null) return fallback;
+      await _clearDraftForAppend(sessionId, updatedAt);
+      if (expectedPrecedingAssistant != null) {
+        await _recordVariationAcceptance(
+          expectedPrecedingAssistant,
+          message.id,
+          updatedAt,
+        );
+      }
+      final session = await _bindSendStorage(
+        _toModel(
+          row.copyWith(draft: const Value(''), updatedAt: updatedAt),
+          messages: [...messages, durableMessage],
+        ),
+        eligible: true,
+        appended: true,
+        state: next,
+      );
+      return (handled: true, session: session);
+    });
+  }
+
+  Future<bool> _isSendProofCurrent(_SendStorageProof proof) async =>
+      await _messageStorage.stateFor(proof.state.sessionId) == proof.state &&
+      await _messageStorage.sourceVersionFor(proof.state.sessionId) ==
+          proof.sourceVersion;
+
+  int? _expectedSendIncarnation(ChatSession? base, String id) {
+    if (base == null || base.id != id) return null;
+    final proof = _sendStorage[base.messages];
+    return proof != null &&
+            identical(proof.db, _db) &&
+            proof.state.sessionId == id
+        ? proof.sourceVersion.incarnation
+        : null;
+  }
+
+  Future<ChatSessionRow?> _rowBackedSessionMetadata(String sessionId) async {
+    final row = await _db
+        .customSelect(
+          '''SELECT session_id, character_id, session_index, updated_at,
+        session_vars_json, authors_note_json, draft, last_scroll_anchor_json
+        FROM chat_sessions WHERE session_id = ?''',
+          variables: [Variable.withString(sessionId)],
+          readsFrom: {_db.chatSessions},
+        )
+        .getSingleOrNull();
     if (row == null) return null;
-    final storage = await _messageStorage.load(row);
-    if (!storage.isRowBacked) return null;
-    final messages = List<ChatMessage>.from(storage.materialized)..add(message);
-    await _messageStorage.replaceMessages(
-      sessionId: sessionId,
-      before: storage,
-      messages: messages,
-      updatedAt: updatedAt,
+    return ChatSessionRow(
+      sessionId: row.read('session_id'),
+      characterId: row.read('character_id'),
+      sessionIndex: row.read('session_index'),
+      messagesJson: '[]',
+      updatedAt: row.read('updated_at'),
+      sessionVarsJson: row.readNullable('session_vars_json'),
+      authorsNoteJson: row.readNullable('authors_note_json'),
+      draft: row.readNullable('draft'),
+      lastScrollAnchorJson: row.readNullable('last_scroll_anchor_json'),
     );
+  }
+
+  Future<void> _clearDraftForAppend(String sessionId, int updatedAt) async {
     await (_db.update(
       _db.chatSessions,
     )..where((table) => table.sessionId.equals(sessionId))).write(
@@ -723,100 +896,177 @@ ORDER BY $orderBy
         updatedAt: Value(updatedAt),
       ),
     );
-    return _bindAppendStorage(
-      _toModel(
-        row.copyWith(draft: const Value(''), updatedAt: updatedAt),
+  }
+
+  Future<void> _recordVariationAcceptance(
+    LorebookUseGenerationIdentity identity,
+    String userMessageId,
+    int updatedAt,
+  ) async {
+    final table = _db.lorebookUseManifests;
+    final manifest =
+        await (_db.selectOnly(table)
+              ..addColumns([table.sessionId])
+              ..where(
+                table.sessionId.equals(identity.sessionId) &
+                    table.messageId.equals(identity.messageId) &
+                    table.swipeId.equals(identity.swipeId) &
+                    table.agentSwipeId.equals(identity.agentSwipeId),
+              ))
+            .getSingleOrNull();
+    if (manifest != null) {
+      await LorebookUseManifestRepo(_db).insertVariationAcceptance(
+        acceptanceId: 'variation:${identity.sessionId}:$userMessageId',
+        identity: identity,
+        acceptedByUserMessageId: userMessageId,
+        acceptedAt: updatedAt,
+      );
+    }
+  }
+
+  Future<ChatSession?> _appendRowBackedUserMessage({
+    required String sessionId,
+    required ChatMessage message,
+    required int updatedAt,
+    int? expectedIncarnation,
+  }) {
+    final eligible = _ownsTransaction;
+    return _db.transaction(() async {
+      if (expectedIncarnation != null &&
+          (await _messageStorage.sourceVersionFor(sessionId))?.incarnation !=
+              expectedIncarnation) {
+        return null;
+      }
+      final row = await (_db.select(
+        _db.chatSessions,
+      )..where((table) => table.sessionId.equals(sessionId))).getSingleOrNull();
+      if (row == null) return null;
+      final storage = await _messageStorage.load(row);
+      if (!storage.isRowBacked) return null;
+      final messages = List<ChatMessage>.from(storage.materialized)
+        ..add(ChatMessageStorageRepo.immutableMessage(message));
+      await _messageStorage.replaceMessages(
+        sessionId: sessionId,
+        before: storage,
         messages: messages,
-      ),
-    );
-  });
+        updatedAt: updatedAt,
+      );
+      await (_db.update(
+        _db.chatSessions,
+      )..where((table) => table.sessionId.equals(sessionId))).write(
+        ChatSessionsCompanion(
+          draft: const Value(''),
+          updatedAt: Value(updatedAt),
+        ),
+      );
+      return _bindSendStorage(
+        _toModel(
+          row.copyWith(draft: const Value(''), updatedAt: updatedAt),
+          messages: messages,
+        ),
+        eligible: eligible,
+        appended: true,
+      );
+    });
+  }
 
   Future<ChatSession?> _appendRowBackedAcceptedUserMessage({
     required String sessionId,
     required ChatMessage message,
     required LorebookUseGenerationIdentity expectedPrecedingAssistant,
     required int updatedAt,
-  }) => _db.transaction(() async {
-    final row = await (_db.select(
-      _db.chatSessions,
-    )..where((table) => table.sessionId.equals(sessionId))).getSingleOrNull();
-    if (row == null) return null;
-    final storage = await _messageStorage.load(row);
-    if (!storage.isRowBacked) return null;
-    final messages = List<ChatMessage>.from(storage.materialized);
-
-    if (messages.any((existing) => existing.id == message.id)) {
-      if ((row.draft ?? '').isNotEmpty) {
-        await (_db.update(_db.chatSessions)
-              ..where((table) => table.sessionId.equals(sessionId)))
-            .write(const ChatSessionsCompanion(draft: Value('')));
+    int? expectedIncarnation,
+  }) {
+    final eligible = _ownsTransaction;
+    return _db.transaction(() async {
+      if (expectedIncarnation != null &&
+          (await _messageStorage.sourceVersionFor(sessionId))?.incarnation !=
+              expectedIncarnation) {
+        return null;
       }
-      return _toModel(
-        row.draft == null || row.draft!.isEmpty
-            ? row
-            : row.copyWith(draft: const Value('')),
+      final row = await (_db.select(
+        _db.chatSessions,
+      )..where((table) => table.sessionId.equals(sessionId))).getSingleOrNull();
+      if (row == null) return null;
+      final storage = await _messageStorage.load(row);
+      if (!storage.isRowBacked) return null;
+      final messages = List<ChatMessage>.from(storage.materialized);
+
+      if (messages.any((existing) => existing.id == message.id)) {
+        if ((row.draft ?? '').isNotEmpty) {
+          await (_db.update(_db.chatSessions)
+                ..where((table) => table.sessionId.equals(sessionId)))
+              .write(const ChatSessionsCompanion(draft: Value('')));
+        }
+        return _toModel(
+          row.draft == null || row.draft!.isEmpty
+              ? row
+              : row.copyWith(draft: const Value('')),
+          messages: messages,
+        );
+      }
+
+      final preceding = messages.lastOrNull;
+      if (preceding == null ||
+          preceding.role != 'assistant' ||
+          preceding.id != expectedPrecedingAssistant.messageId ||
+          preceding.swipeId != expectedPrecedingAssistant.swipeId ||
+          preceding.agentSwipeId != expectedPrecedingAssistant.agentSwipeId) {
+        return null;
+      }
+
+      final manifest =
+          await (_db.select(_db.lorebookUseManifests)
+                ..where((table) => table.sessionId.equals(sessionId))
+                ..where(
+                  (table) => table.messageId.equals(
+                    expectedPrecedingAssistant.messageId,
+                  ),
+                )
+                ..where(
+                  (table) =>
+                      table.swipeId.equals(expectedPrecedingAssistant.swipeId),
+                )
+                ..where(
+                  (table) => table.agentSwipeId.equals(
+                    expectedPrecedingAssistant.agentSwipeId,
+                  ),
+                ))
+              .getSingleOrNull();
+
+      messages.add(ChatMessageStorageRepo.immutableMessage(message));
+      await _messageStorage.replaceMessages(
+        sessionId: sessionId,
+        before: storage,
         messages: messages,
+        updatedAt: updatedAt,
       );
-    }
-
-    final preceding = messages.lastOrNull;
-    if (preceding == null ||
-        preceding.role != 'assistant' ||
-        preceding.id != expectedPrecedingAssistant.messageId ||
-        preceding.swipeId != expectedPrecedingAssistant.swipeId ||
-        preceding.agentSwipeId != expectedPrecedingAssistant.agentSwipeId) {
-      return null;
-    }
-
-    final manifest =
-        await (_db.select(_db.lorebookUseManifests)
-              ..where((table) => table.sessionId.equals(sessionId))
-              ..where(
-                (table) => table.messageId.equals(
-                  expectedPrecedingAssistant.messageId,
-                ),
-              )
-              ..where(
-                (table) =>
-                    table.swipeId.equals(expectedPrecedingAssistant.swipeId),
-              )
-              ..where(
-                (table) => table.agentSwipeId.equals(
-                  expectedPrecedingAssistant.agentSwipeId,
-                ),
-              ))
-            .getSingleOrNull();
-
-    messages.add(message);
-    await _messageStorage.replaceMessages(
-      sessionId: sessionId,
-      before: storage,
-      messages: messages,
-      updatedAt: updatedAt,
-    );
-    await (_db.update(
-      _db.chatSessions,
-    )..where((table) => table.sessionId.equals(sessionId))).write(
-      ChatSessionsCompanion(
-        draft: const Value(''),
-        updatedAt: Value(updatedAt),
-      ),
-    );
-    if (manifest != null) {
-      await LorebookUseManifestRepo(_db).insertVariationAcceptance(
-        acceptanceId: 'variation:$sessionId:${message.id}',
-        identity: expectedPrecedingAssistant,
-        acceptedByUserMessageId: message.id,
-        acceptedAt: updatedAt,
+      await (_db.update(
+        _db.chatSessions,
+      )..where((table) => table.sessionId.equals(sessionId))).write(
+        ChatSessionsCompanion(
+          draft: const Value(''),
+          updatedAt: Value(updatedAt),
+        ),
       );
-    }
-    return _bindAppendStorage(
-      _toModel(
-        row.copyWith(draft: const Value(''), updatedAt: updatedAt),
-        messages: messages,
-      ),
-    );
-  });
+      if (manifest != null) {
+        await LorebookUseManifestRepo(_db).insertVariationAcceptance(
+          acceptanceId: 'variation:$sessionId:${message.id}',
+          identity: expectedPrecedingAssistant,
+          acceptedByUserMessageId: message.id,
+          acceptedAt: updatedAt,
+        );
+      }
+      return _bindSendStorage(
+        _toModel(
+          row.copyWith(draft: const Value(''), updatedAt: updatedAt),
+          messages: messages,
+        ),
+        eligible: eligible,
+        appended: true,
+      );
+    });
+  }
 
   /// Updates only the draft column, and only if [expectedMessageCount] still
   /// matches the row. A delayed input debounce from before Send must not write
@@ -1041,17 +1291,50 @@ ORDER BY $orderBy
     bool Function(ChatSession latest)? canCommit,
     Map<String, bool Function(String? value)> sessionVarKeysToRemove = const {},
   }) async {
+    final eligible = _ownsTransaction;
     try {
       return await _db.transaction(() async {
-        final row =
-            await (_db.select(_db.chatSessions)..where(
-                  (table) => table.sessionId.equals(generatedSession.id),
-                ))
-                .getSingleOrNull();
+        final candidate =
+            regenTargetId == null &&
+                eligible &&
+                baseSession.id == generatedSession.id
+            ? _sendStorage[baseSession.messages]
+            : null;
+        final proof =
+            candidate != null &&
+                identical(candidate.db, _db) &&
+                candidate.state.sessionId == generatedSession.id &&
+                candidate.state.messageCount == baseSession.messages.length
+            ? candidate
+            : null;
+        final direct = proof != null && await _isSendProofCurrent(proof)
+            ? proof
+            : null;
+        final row = direct != null
+            ? await _rowBackedSessionMetadata(generatedSession.id)
+            : await (_db.select(_db.chatSessions)..where(
+                    (table) => table.sessionId.equals(generatedSession.id),
+                  ))
+                  .getSingleOrNull();
         if (row == null) return null;
 
-        final storage = await _messageStorage.load(row);
-        final latest = _toModel(row, messages: storage.materialized);
+        final storage = direct == null ? await _messageStorage.load(row) : null;
+        final rowBacked = direct != null || storage!.isRowBacked;
+        final latest = _toModel(
+          row,
+          messages: storage?.materialized ?? baseSession.messages,
+        );
+        if (proof != null && direct == null) {
+          final version = await _messageStorage.sourceVersionFor(latest.id);
+          if (version?.incarnation != proof.sourceVersion.incarnation ||
+              latest.characterId != baseSession.characterId ||
+              !_sameSerializedTranscript(
+                latest.messages,
+                baseSession.messages,
+              )) {
+            return null;
+          }
+        }
         final messages = List<ChatMessage>.from(latest.messages);
         if (canCommit != null && !canCommit(latest)) return null;
         ChatMessage? committed;
@@ -1075,6 +1358,9 @@ ORDER BY $orderBy
             isHidden: current.isHidden,
             imageHidden: current.imageHidden,
           );
+          if (rowBacked) {
+            committed = ChatMessageStorageRepo.immutableMessage(committed);
+          }
           messages[latestIndex] = committed;
         } else {
           if (generatedSession.messages.length !=
@@ -1085,6 +1371,9 @@ ORDER BY $orderBy
           final currentTail = messages.lastOrNull?.id;
           if (expectedTail != currentTail) return null;
           committed = generatedSession.messages.last;
+          if (rowBacked) {
+            committed = ChatMessageStorageRepo.immutableMessage(committed);
+          }
           messages.add(committed);
         }
 
@@ -1107,14 +1396,34 @@ ORDER BY $orderBy
           throw const _GenerationCommitRetired();
         }
         String? messagesJson;
-        if (storage.isRowBacked) {
+        ChatMessageStorageStateRow? directNext;
+        if (direct != null) {
+          if (!await _isSendProofCurrent(direct)) {
+            // Canon reconciliation can rebind the character without changing
+            // messages. Admit that only after proving the exact same prefix.
+            final version = await _messageStorage.sourceVersionFor(updated.id);
+            final checked = await _messageStorage.load(row);
+            final checkedMessages = checked.materialized;
+            if (version?.incarnation != direct.sourceVersion.incarnation ||
+                checked.state != direct.state ||
+                !_sameSerializedTranscript(checkedMessages, latest.messages)) {
+              throw const _GenerationCommitRetired();
+            }
+          }
+          directNext = await _messageStorage.appendToCurrent(
+            state: direct.state,
+            message: committed,
+            updatedAt: generatedSession.updatedAt,
+          );
+        }
+        if (rowBacked && directNext == null) {
           await _messageStorage.replaceMessages(
             sessionId: generatedSession.id,
-            before: storage,
+            before: storage ?? await _messageStorage.load(row),
             messages: updated.messages,
             updatedAt: generatedSession.updatedAt,
           );
-        } else {
+        } else if (!rowBacked) {
           messagesJson = jsonEncode(
             updated.messages.map((e) => e.toJson()).toList(),
           );
@@ -1186,8 +1495,11 @@ ORDER BY $orderBy
           throw const _GenerationCommitRetired();
         }
 
-        return _toModel(
-          row.copyWith(
+        final persistedMetadata = beforeWrite != null
+            ? await _rowBackedSessionMetadata(updated.id)
+            : null;
+        final durableSession = _toModel(
+          (persistedMetadata ?? row).copyWith(
             messagesJson: messagesJson ?? row.messagesJson,
             sessionVarsJson: Value(sessionVarsJson),
             authorsNoteJson: Value(authorsNoteJson),
@@ -1197,10 +1509,29 @@ ORDER BY $orderBy
           ),
           messages: updated.messages,
         );
+        if (!eligible || !rowBacked) return durableSession;
+        final proven = await _bindSendStorage(durableSession, eligible: true);
+        if (canCommit != null && !canCommit(latest)) {
+          throw const _GenerationCommitRetired();
+        }
+        return proven;
       });
     } on _GenerationCommitRetired {
       return null;
     }
+  }
+
+  static bool _sameSerializedTranscript(
+    List<ChatMessage> a,
+    List<ChatMessage> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var index = 0; index < a.length; index++) {
+      if (jsonEncode(a[index].toJson()) != jsonEncode(b[index].toJson())) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static bool _sameGenerationAnchor(ChatMessage expected, ChatMessage current) {
@@ -1669,27 +2000,27 @@ ORDER BY $orderBy
     );
   }
 
-  ChatSession _toModel(ChatSessionRow c, {List<ChatMessage>? messages}) =>
-      ChatSession(
-        id: c.sessionId,
-        characterId: c.characterId,
-        sessionIndex: c.sessionIndex,
-        messages:
-            messages ??
-            (jsonDecode(c.messagesJson) as List)
-                .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
-                .toList(),
-        updatedAt: normalizeTimestampSeconds(c.updatedAt),
-        sessionVars: _modelSessionVars(c.sessionVarsJson),
-        authorsNote: _parseAuthorsNote(c.authorsNoteJson),
-        draft: c.draft,
-        lastScrollAnchor:
-            c.lastScrollAnchorJson != null && c.lastScrollAnchorJson!.isNotEmpty
-            ? Map<String, dynamic>.from(
-                jsonDecode(c.lastScrollAnchorJson!) as Map,
-              )
-            : {},
-      );
+  ChatSession _toModel(
+    ChatSessionRow c, {
+    List<ChatMessage>? messages,
+  }) => ChatSession(
+    id: c.sessionId,
+    characterId: c.characterId,
+    sessionIndex: c.sessionIndex,
+    messages: messages != null
+        ? EqualUnmodifiableListView(List<ChatMessage>.unmodifiable(messages))
+        : (jsonDecode(c.messagesJson) as List)
+              .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
+              .toList(),
+    updatedAt: normalizeTimestampSeconds(c.updatedAt),
+    sessionVars: _modelSessionVars(c.sessionVarsJson),
+    authorsNote: _parseAuthorsNote(c.authorsNoteJson),
+    draft: c.draft,
+    lastScrollAnchor:
+        c.lastScrollAnchorJson != null && c.lastScrollAnchorJson!.isNotEmpty
+        ? Map<String, dynamic>.from(jsonDecode(c.lastScrollAnchorJson!) as Map)
+        : {},
+  );
 
   Future<List<ChatSession>> _materializeSessions(
     List<ChatSessionRow> rows,

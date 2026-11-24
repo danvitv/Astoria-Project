@@ -166,6 +166,10 @@ class MessageBridgeCommands {
     for (int i = 0; i < mapped.length; i++) {
       mapped[i]['text'] = resolved[i];
     }
+    final origin = _host.chatOrigin;
+    if (visibleStartIndex == 0 && origin != null && mapped.isNotEmpty) {
+      mapped.insert(0, {...origin, '__separator': true});
+    }
     final json = jsonEncode(mapped);
     return _host.callJs('prependMessages', json);
   }
@@ -206,6 +210,9 @@ class MessageBridgeCommands {
     });
     return _host.callJs('updateMessage', json);
   }
+
+  Future<void> reindexMessages(Map<String, int> indices) =>
+      _host.evalJs('window.bridge?.reindexMessages?.(${jsonEncode(indices)})');
 
   Future<void> removeMessage(String messageId) {
     _host.removeCachedTriggeredRegexes(messageId);

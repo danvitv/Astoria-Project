@@ -365,7 +365,7 @@ DeferredMemoryResult finalizeDeferredMemory({
     if (replacedMacro) {
       memoryContent = rebuilt.macroContent;
       memoryMacroContent = rebuilt.macroContent;
-      historyMsgs = messages.where((m) => m.isHistory).toList(growable: false);
+      historyMsgs = calculator.historyOnly(messages);
       macroTokens['memory'] = estimateTokens(memoryMacroContent);
     } else if (payload.memoryInjectionTarget == 'hard_block') {
       memoryContent = rebuilt.hardBlockContent;
@@ -408,7 +408,7 @@ DeferredMemoryResult finalizeDeferredMemory({
       calculator: calculator,
       baseBreakdown: breakdown,
       attributionBlocks: attributionBlocks,
-      historyMessages: messages.where((m) => m.isHistory).toList(),
+      historyMessages: calculator.historyOnly(messages),
       lorebookReserveTokens: lorebookReserve,
       macroTokens: macroTokens,
       vectorLoreTokens: vectorLoreTokens,

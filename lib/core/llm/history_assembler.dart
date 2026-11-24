@@ -5,8 +5,9 @@ import 'macro_engine.dart';
 
 class HistoryAssembler {
   final MacroContext macroCtx;
+  final bool allowVolatileMacros;
 
-  HistoryAssembler(this.macroCtx);
+  HistoryAssembler(this.macroCtx, {this.allowVolatileMacros = true});
 
   List<PromptMessage> assemble(List<ChatMessage> history) => [
     for (final message in history) ?assembleMessage(message),
@@ -14,19 +15,9 @@ class HistoryAssembler {
 
   PromptMessage? assembleMessage(ChatMessage msg) {
     if (msg.isHidden || msg.isTyping) return null;
-    // A finished image block is stored as an `<img data-iig-…>` element
-    // carrying paths into this device's data root. The model has no use for
-    // them, and a model that reads one writes one back — a block pointing at
-    // files that were never generated (INV-IG12). It reads the tag that asked
-    // for the picture instead.
-    final withoutImagePaths = ImageTagMarkup.reduceBlocksToInstructions(
-      msg.content,
-    );
-    final macroResult = replaceMacros(withoutImagePaths, macroCtx);
-    final normalized = _normalizeUnderscoreEmphasis(macroResult.text);
     return PromptMessage(
       role: msg.role,
-      content: normalized,
+      content: assembleContent(msg.content),
       reasoningContent: msg.reasoning,
       isHistory: true,
       sourceMessageId: msg.id,
@@ -35,20 +26,64 @@ class HistoryAssembler {
       imagePaths: msg.imageHidden ? const [] : msg.attachments,
     );
   }
+
+  String assembleContent(String content) {
+    // A finished image block is stored as an `<img data-iig-…>` element
+    // carrying paths into this device's data root. The model has no use for
+    // them, and a model that reads one writes one back — a block pointing at
+    // files that were never generated (INV-IG12). It reads the tag that asked
+    // for the picture instead.
+    final withoutImagePaths = ImageTagMarkup.reduceBlocksToInstructions(
+      content,
+    );
+    // All macro spellings and brace unescaping require a brace. Besides
+    // saving regex work, this avoids copying variable maps for plain history.
+    final expanded =
+        allowVolatileMacros ||
+            withoutImagePaths.contains('{') ||
+            withoutImagePaths.contains('\\}')
+        ? replaceMacros(
+            withoutImagePaths,
+            macroCtx,
+            allowVolatile: allowVolatileMacros,
+          ).text
+        : withoutImagePaths;
+    return expanded.contains('_')
+        ? _normalizeUnderscoreEmphasis(expanded)
+        : expanded;
+  }
 }
 
 List<PromptMessage> interleaveDepthWithHistory(
   List<PromptMessage> historyMsgs,
-  List<PromptMessage> depthBlocks,
-) {
-  if (depthBlocks.isEmpty) return historyMsgs;
+  List<PromptMessage> depthBlocks, {
+  int omittedHistoryCount = 0,
+  PromptMessage? omittedHistoryMarker,
+}) {
+  if (depthBlocks.isEmpty && omittedHistoryCount == 0) return historyMsgs;
 
   final result = <PromptMessage>[];
+  final fullLength = historyMsgs.length + omittedHistoryCount;
 
-  final deepBlocks = depthBlocks.where(
-    (b) => (b.depth ?? 0) > historyMsgs.length,
-  );
+  final deepBlocks = depthBlocks.where((b) => (b.depth ?? 0) > fullLength);
   result.addAll(deepBlocks);
+
+  if (omittedHistoryCount > 0) {
+    final inPrefix = <int, List<PromptMessage>>{};
+    for (final block in depthBlocks) {
+      final depth = block.depth ?? 0;
+      if (depth <= historyMsgs.length || depth > fullLength) continue;
+      (inPrefix[depth] ??= []).add(block);
+    }
+    // Keep the original first-history insertion point for recall/memory,
+    // which must precede depth blocks that followed the first omitted turn.
+    result.addAll(inPrefix.remove(fullLength) ?? const []);
+    result.add(omittedHistoryMarker!);
+    final depths = inPrefix.keys.toList()..sort((a, b) => b.compareTo(a));
+    for (final depth in depths) {
+      result.addAll(inPrefix[depth]!);
+    }
+  }
 
   for (int i = 0; i <= historyMsgs.length; i++) {
     final currentDepth = historyMsgs.length - i;

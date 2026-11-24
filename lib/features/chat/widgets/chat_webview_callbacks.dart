@@ -10,8 +10,8 @@ import 'webview_callbacks.dart';
 /// [ImageGenCallbacks], [ScrollCallbacks], and [MiscCallbacks].
 ///
 /// Extracted from `chat_webview_widget.dart` so `onWebViewCreated`
-/// stays focused on bridge setup. The `onLinkClick`, `onLoadMore`,
-/// and the message-id → index resolution in [onMessageContext] are
+/// stays focused on bridge setup. The `onLinkClick` callback and
+/// the message-id → index resolution in [onMessageContext] are
 /// inlined here because they need access to Riverpod / launchUrl.
 ///
 /// The class is a thin adapter: it captures the widget's `charId`,
@@ -162,9 +162,5 @@ class ChatWebViewCallbacks {
 
   void onLinkClick(String url) {
     launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-  }
-
-  void onLoadMore() {
-    ref.read(chatProvider(charId).notifier).loadOlderMessages();
   }
 }

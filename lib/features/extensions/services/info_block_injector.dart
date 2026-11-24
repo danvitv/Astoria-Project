@@ -26,8 +26,8 @@ class InfoBlockInjector {
   InfoBlockInjector(
     InfoBlockReader repository, {
     MacroContext Function()? macroContextResolver,
-  })  : _repository = repository,
-        _macroContext = macroContextResolver ?? _emptyMacroContext;
+  }) : _repository = repository,
+       _macroContext = macroContextResolver ?? _emptyMacroContext;
 
   static MacroContext _emptyMacroContext() => MacroContext.empty;
 
@@ -36,9 +36,14 @@ class InfoBlockInjector {
     required String sessionId,
     required ExtensionPreset preset,
   }) async {
-    final injectableBlocks =
-        preset.blocks.where((b) => b.enabled && b.inject).toList();
-    if (injectableBlocks.isEmpty) return messages;
+    final injectableBlocks = preset.blocks
+        .where((b) => b.enabled && b.inject)
+        .toList();
+    final maxTargets = injectableBlocks.fold<int>(
+      0,
+      (max, block) => block.injectLastN > max ? block.injectLastN : max,
+    );
+    if (maxTargets == 0) return messages;
 
     // Collect visible assistant messages from the end (newest first).
     final assistantIndices = <int>[];
@@ -47,6 +52,7 @@ class InfoBlockInjector {
       if (msg.isHidden || msg.isTyping) continue;
       if (msg.role == 'assistant' || msg.role == 'character') {
         assistantIndices.add(i);
+        if (assistantIndices.length == maxTargets) break;
       }
     }
 
@@ -54,6 +60,7 @@ class InfoBlockInjector {
 
     final result = List<ChatMessage>.from(messages);
     final macroCtx = _macroContext();
+    final storedByAnchor = <(String, int), List<InfoBlock>>{};
 
     for (final blockConfig in injectableBlocks) {
       final n = blockConfig.injectLastN.clamp(0, assistantIndices.length);
@@ -64,18 +71,18 @@ class InfoBlockInjector {
 
       for (final idx in targetIndices) {
         final msg = result[idx];
-        final blocks =
-            await _repository.getByMessageId(
-          sessionId,
-          msg.id,
-          swipeId: msg.swipeId,
-        );
-        final blockResults =
-            blocks.where((b) => b.blockId == blockConfig.id).toList();
+        final anchor = (msg.id, msg.swipeId);
+        final blocks = storedByAnchor[anchor] ??= await _repository
+            .getByMessageId(sessionId, msg.id, swipeId: msg.swipeId);
+        final blockResults = blocks
+            .where((b) => b.blockId == blockConfig.id)
+            .toList();
         if (blockResults.isEmpty) continue;
 
         final injected = blockResults
-            .map((b) => _formatInjectedContent(blockConfig, b.content, macroCtx))
+            .map(
+              (b) => _formatInjectedContent(blockConfig, b.content, macroCtx),
+            )
             .where((c) => c.trim().isNotEmpty)
             .join('\n')
             .trim();
@@ -109,9 +116,10 @@ class InfoBlockInjector {
     final expanded = expand(content, macroCtx).trim();
     if (expanded.isEmpty) return '';
 
-    final template = blockConfig.template
-        .trim()
-        .replaceAll('{{name}}', blockConfig.name);
+    final template = blockConfig.template.trim().replaceAll(
+      '{{name}}',
+      blockConfig.name,
+    );
     if (template.isEmpty) return expanded;
 
     final tag = blockTagName(blockConfig, template);

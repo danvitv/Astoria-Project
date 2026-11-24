@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
+import 'package:drift/drift.dart' show TableUpdateQuery;
+import 'package:flutter/material.dart' show StringCharacters, debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/db/app_db.dart' show AppDatabase, ChatMessageStorageStateRow;
+import '../../core/db/repositories/chat_message_storage_repo.dart';
 import '../../core/models/character.dart';
 import '../../core/models/chat_message.dart';
 import '../../core/models/persona.dart';
@@ -12,30 +16,233 @@ import '../../core/state/lorebook_provider.dart';
 import '../../core/state/lorebook_embedding_provider.dart';
 import '../../core/state/shared_prefs_provider.dart';
 import '../../core/utils/time_helpers.dart';
+import '../../core/utils/think_tags.dart';
 import '../../core/utils/sync_deletion_tracker.dart';
 import '../../core/state/db_provider.dart';
 import '../../core/state/chat_source_mutation_provider.dart';
 import 'initial_message_builder.dart';
 
+typedef ChatOpeningRequest = ({String charId, int? sessionIndex});
+
+/// A display snapshot, not a ChatSession or source for any chat action.
+final class ChatOpeningPage {
+  const ChatOpeningPage._({
+    required this.request,
+    required this.sessionIndex,
+    required this.startIndex,
+    required this.messages,
+    required this._database,
+    required this._storage,
+    required this._firstPosition,
+    required this._firstRowId,
+  });
+
+  final ChatOpeningRequest request;
+  final int sessionIndex;
+  final int startIndex;
+  final List<({String role, String? text})> messages;
+  final AppDatabase _database;
+  final ChatMessageStorageStateRow _storage;
+  final int _firstPosition;
+  final int _firstRowId;
+
+  int get totalCount => _storage.messageCount;
+  bool get hasOlder => startIndex > 0;
+}
+
+final chatOpeningServiceProvider = Provider(ChatSessionService.new);
+
+final chatOpeningPageProvider = FutureProvider.autoDispose
+    .family<ChatOpeningPage?, ChatOpeningRequest>((ref, request) async {
+      ref.watch(appDbProvider);
+      final service = ref.watch(chatOpeningServiceProvider);
+      try {
+        return await service.readOpeningPage(request);
+      } on Exception {
+        // Preview is optional. Leave normal loading/recovery and any error
+        // display to the canonical chat owner.
+        return null;
+      }
+    });
+
 class ChatSessionService {
   final Ref _ref;
+  static const openingPageSize = 20;
 
   static final int _maxCacheSize = 20;
   static final Map<String, ChatSession> _cache = {};
   static final List<String> _cacheAccessOrder = [];
 
-  /// Bumped by every eviction. Reads that started before an eviction (the
-  /// fire-and-forget [_prefetchAdjacent] pass) must not publish their result
-  /// afterwards: a prefetch of the session the user is about to delete lands
-  /// after [clearCache] and puts the deleted row straight back in the cache.
-  /// Session ids are `${charId}_$index` and a freed index is handed to the
-  /// next new chat, so that stale entry is served as "the new chat" — which is
-  /// exactly the deleted chat opening again.
+  /// An in-flight switch must not cache a transcript read before an explicit
+  /// invalidation (session deletion, sync, etc.).
   static int _cacheEpoch = 0;
 
   static int get cacheSize => _cache.length;
 
   ChatSessionService(this._ref);
+
+  /// Opens the exact recorded/requested session when it is row-backed and
+  /// longer than the opening window. Legacy, rebind/fallback, and short chats
+  /// use the normal full opening path. This never changes the current index.
+  Future<ChatOpeningPage?> readOpeningPage(ChatOpeningRequest request) {
+    final repo = _ref.read(chatRepoProvider);
+    final chars = _ref.read(characterRepoProvider);
+    final db = _ref.read(appDbProvider);
+    if (!repo.usesDatabase(db)) return Future.value();
+    final storage = ChatMessageStorageRepo(db);
+    return repo.transaction(() async {
+      final index =
+          request.sessionIndex ??
+          (await chars.getById(request.charId))?.currentSessionIndex ??
+          0;
+      final id = '${request.charId}_$index';
+      if (await repo.getCharacterIdBySessionId(id) != request.charId ||
+          await repo.getSessionIndex(id) != index) {
+        return null;
+      }
+      final state = await storage.stateFor(id);
+      if (state == null || state.messageCount <= openingPageSize) return null;
+      final rows = await storage.readPageBefore(state, limit: openingPageSize);
+      if (rows == null || rows.length != openingPageSize) return null;
+      return _openingPage(
+        request,
+        index,
+        db,
+        state,
+        state.messageCount - rows.length,
+        rows,
+      );
+    });
+  }
+
+  /// A null result means this snapshot is no longer safe to extend. Never
+  /// splice pages read before and after a mutation, rebind, or delete/recreate.
+  Future<ChatOpeningPage?> readOlderOpeningPage(ChatOpeningPage before) {
+    if (!before.hasOlder) return Future.value();
+    final repo = _ref.read(chatRepoProvider);
+    final db = _ref.read(appDbProvider);
+    if (!identical(before._database, db) || !repo.usesDatabase(db)) {
+      return Future.value();
+    }
+    final storage = ChatMessageStorageRepo(db);
+    final state = before._storage;
+    return repo.transaction(() async {
+      if (!await _openingPageMatches(before, storage)) return null;
+      final limit = math.min(before.startIndex, openingPageSize);
+      final rows = await storage.readPageBefore(
+        state,
+        position: before._firstPosition,
+        limit: limit,
+      );
+      if (rows == null || rows.length != limit) return null;
+      return _openingPage(
+        before.request,
+        before.sessionIndex,
+        db,
+        state,
+        before.startIndex - limit,
+        rows,
+      );
+    });
+  }
+
+  Stream<void> openingPageChanges(ChatOpeningPage page) {
+    final db = page._database;
+    return db
+        .tableUpdates(
+          TableUpdateQuery.onAllTables([
+            db.chatSessions,
+            db.chatMessageStorageRows,
+            db.chatMessageRows,
+            if (page.request.sessionIndex == null) db.characters,
+          ]),
+        )
+        .map<void>((_) {});
+  }
+
+  Future<bool> isOpeningPageCurrent(ChatOpeningPage page) {
+    final repo = _ref.read(chatRepoProvider);
+    final db = _ref.read(appDbProvider);
+    if (!identical(page._database, db) || !repo.usesDatabase(db)) {
+      return Future.value(false);
+    }
+    return repo.transaction(
+      () => _openingPageMatches(page, ChatMessageStorageRepo(db)),
+    );
+  }
+
+  Future<bool> _openingPageMatches(
+    ChatOpeningPage page,
+    ChatMessageStorageRepo storage,
+  ) async {
+    final repo = _ref.read(chatRepoProvider);
+    final chars = _ref.read(characterRepoProvider);
+    final request = page.request;
+    final state = page._storage;
+    if ((request.sessionIndex == null &&
+            ((await chars.getById(request.charId))?.currentSessionIndex ?? 0) !=
+                page.sessionIndex) ||
+        await repo.getCharacterIdBySessionId(state.sessionId) !=
+            request.charId ||
+        await repo.getSessionIndex(state.sessionId) != page.sessionIndex) {
+      return false;
+    }
+    // The physical cursor row also fences delete/recreate with a reused revision.
+    final boundary = await storage.readPageAfter(
+      state,
+      position: page._firstPosition - 1,
+      limit: 1,
+    );
+    return boundary?.singleOrNull?.row.rowId == page._firstRowId;
+  }
+
+  static ChatOpeningPage _openingPage(
+    ChatOpeningRequest request,
+    int index,
+    AppDatabase db,
+    ChatMessageStorageStateRow state,
+    int start,
+    List<StoredChatMessage> rows,
+  ) => ChatOpeningPage._(
+    request: request,
+    sessionIndex: index,
+    startIndex: start,
+    database: db,
+    storage: state,
+    firstPosition: rows.first.row.positionKey,
+    firstRowId: rows.first.row.rowId,
+    messages: List.unmodifiable(
+      rows.map((row) {
+        final message = row.message;
+        return (role: message.role, text: _openingText(message));
+      }),
+    ),
+  );
+
+  static String? _openingText(ChatMessage message) {
+    if (message.isHidden ||
+        message.isTyping ||
+        message.isError ||
+        !const {'user', 'assistant', 'character'}.contains(message.role)) {
+      return null;
+    }
+    // Reject raw media syntax before truncation can split an opening marker.
+    if (RegExp(
+      r'\[IMG\b|!\[',
+      caseSensitive: false,
+    ).hasMatch(message.content)) {
+      return null;
+    }
+    const limit = 1500;
+    final snippet = message.content.characters.take(limit).join();
+    final text = stripThinkTags(snippet);
+    // Preview is intentionally plain text, not the rich chat renderer. Do not
+    // expose markup, code blocks, macro sources, or unrecognized think tags.
+    if (text.contains(RegExp(r'<|`|\{\{'))) {
+      return null;
+    }
+    return snippet.length < message.content.length ? '$text…' : text;
+  }
 
   static void _touchCacheKey(String key) {
     _cacheAccessOrder.remove(key);
@@ -97,23 +304,41 @@ class ChatSessionService {
     final repo = _ref.read(chatRepoProvider);
     final character = await charRepo.getById(charId);
     final currentIdx = character?.currentSessionIndex ?? 0;
-
     final directId = '${charId}_$currentIdx';
-    var session = await repo.getById(directId);
-    if (session?.characterId == charId) return session;
+    final result = await repo
+        .readSessionSelection<({ChatSession? session, bool repairIndex})>((
+          hydrate,
+        ) async {
+          // Rebinding can leave this id attached to a different card. Do not
+          // deserialize that card's transcript just to check ownership.
+          if (await repo.getCharacterIdBySessionId(directId) == charId) {
+            return (session: await hydrate(directId), repairIndex: false);
+          }
 
-    final sessions = await repo.getByCharacterId(charId);
-    if (sessions.isEmpty) return null;
-    // The recorded index points at a session that is gone — the usual cause is
-    // deleting the chat you were in. Pick the most recent survivor (row order
-    // is not guaranteed, so choose explicitly) and repair the record, or every
-    // later `switchToSession(currentIdx)` keeps missing and throwing.
-    final fallback = sessions.reduce(
-      (a, b) => b.lastActivityMs > a.lastActivityMs ? b : a,
-    );
-    await saveCurrentSessionIndex(charId, fallback.sessionIndex);
-    return fallback;
+          // The recorded index points at a session that is gone. Pick the most
+          // recent survivor from metadata, then hydrate only that transcript.
+          final sessions = await repo.getMetadataByCharacterId(charId);
+          if (sessions.isEmpty) return (session: null, repairIndex: false);
+          final fallback = sessions.reduce(
+            (a, b) => _lastActivityMs(b) > _lastActivityMs(a) ? b : a,
+          );
+          return (
+            session: await hydrate(fallback.sessionId),
+            repairIndex: true,
+          );
+        });
+    final session = result.session;
+    if (session != null && result.repairIndex) {
+      await saveCurrentSessionIndex(charId, session.sessionIndex);
+    }
+    return session;
   }
+
+  // Same ordering inputs as ChatSessionX.lastActivityMs.
+  static int _lastActivityMs(SessionMetadata session) => math.max(
+    math.max(session.updatedAt * 1000, session.lastMessageTimestamp),
+    math.max(0, session.originTimestamp),
+  );
 
   Future<ChatSession> switchToSession(String charId, int sessionIndex) async {
     final cacheKey = '${charId}_$sessionIndex';
@@ -124,70 +349,33 @@ class ChatSessionService {
         cached.sessionIndex == sessionIndex) {
       _touchCacheKey(cacheKey);
       await saveCurrentSessionIndex(charId, sessionIndex);
-      _prefetchAdjacent(charId, sessionIndex);
       return cached;
     }
 
     final repo = _ref.read(chatRepoProvider);
-    final session = await repo.getById(cacheKey);
-    if (session == null ||
-        session.characterId != charId ||
-        session.sessionIndex != sessionIndex) {
-      final sessions = await repo.getByCharacterId(charId);
+    final epoch = _cacheEpoch;
+    final session = await repo.readSessionSelection<ChatSession?>((
+      hydrate,
+    ) async {
+      if (await repo.getCharacterIdBySessionId(cacheKey) == charId &&
+          await repo.getSessionIndex(cacheKey) == sessionIndex) {
+        return hydrate(cacheKey);
+      }
+      final sessions = await repo.getMetadataByCharacterId(charId);
       final target = sessions
           .where((s) => s.sessionIndex == sessionIndex)
           .firstOrNull;
-      if (target == null) {
-        throw StateError('Session $charId#$sessionIndex not found');
-      }
-      _cache[target.id] = target;
-      _touchCacheKey(target.id);
-      await saveCurrentSessionIndex(charId, sessionIndex);
-      _prefetchAdjacent(charId, target.sessionIndex);
-      return target;
+      return target == null ? null : hydrate(target.sessionId);
+    });
+    if (session == null) {
+      throw StateError('Session $charId#$sessionIndex not found');
     }
 
-    _cache[cacheKey] = session;
-    _touchCacheKey(cacheKey);
+    // Only cache explicitly opened sessions. Warming adjacent entries used to
+    // deserialize up to two complete, unopened transcripts on every switch.
+    if (_ref.mounted && epoch == _cacheEpoch) updateCache(session);
     await saveCurrentSessionIndex(charId, sessionIndex);
-    _prefetchAdjacent(charId, sessionIndex);
     return session;
-  }
-
-  void _prefetchAdjacent(String charId, int currentIdx) {
-    if (!_ref.mounted) return;
-    final repo = _ref.read(chatRepoProvider);
-    // Snapshotted before the reads start; a deletion between now and the reply
-    // bumps it and the result is dropped instead of resurrecting a row that no
-    // longer exists.
-    final epoch = _cacheEpoch;
-    () async {
-      try {
-        final futures = <Future<void>>[];
-
-        void publish(String key, ChatSession? session) {
-          if (session == null || epoch != _cacheEpoch) return;
-          _cache[key] = session;
-          _touchCacheKey(key);
-        }
-
-        if (currentIdx > 0) {
-          final prevKey = '${charId}_${currentIdx - 1}';
-          if (!_cache.containsKey(prevKey)) {
-            futures.add(repo.getById(prevKey).then((s) => publish(prevKey, s)));
-          }
-        }
-
-        final nextKey = '${charId}_${currentIdx + 1}';
-        if (!_cache.containsKey(nextKey)) {
-          futures.add(repo.getById(nextKey).then((s) => publish(nextKey, s)));
-        }
-
-        if (futures.isNotEmpty) await Future.wait(futures);
-      } catch (e) {
-        debugPrint('[ChatSessionService] _prefetchAdjacent error: $e');
-      }
-    }();
   }
 
   Future<ChatSession> createNewSession(String charId) async {

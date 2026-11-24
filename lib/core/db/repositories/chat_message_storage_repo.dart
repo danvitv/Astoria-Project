@@ -45,9 +45,129 @@ final class ChatMessageStorageRepo {
 
   final AppDatabase _db;
 
+  /// A transcript reused as a durable append prefix must not retain either
+  /// mutable input collections or mutable JSON nested inside a message.
+  static ChatMessage immutableMessage(ChatMessage message) => message.copyWith(
+    extraImagePaths: List<String>.unmodifiable(message.extraImagePaths),
+    swipes: List<String>.unmodifiable(message.swipes),
+    contextRefs: List<String>.unmodifiable(message.contextRefs),
+    triggeredLorebooks: List<TriggeredEntry>.unmodifiable(
+      message.triggeredLorebooks,
+    ),
+    triggeredMemories: List<TriggeredEntry>.unmodifiable(
+      message.triggeredMemories,
+    ),
+    swipesMeta: _immutableObjects(message.swipesMeta),
+    studioOutputs: _immutableObjects(message.studioOutputs),
+    agentSwipes: List<AgentSwipe>.unmodifiable(
+      message.agentSwipes.map(
+        (swipe) => swipe.copyWith(
+          studioOutputs: _immutableObjects(swipe.studioOutputs),
+        ),
+      ),
+    ),
+    memoryCoverage: _immutableObject(message.memoryCoverage),
+  );
+
+  static List<Map<String, dynamic>> _immutableObjects(
+    List<Map<String, dynamic>> values,
+  ) => List.unmodifiable(values.map(_immutableObject));
+
+  static Map<String, dynamic> _immutableObject(Map<String, dynamic> object) =>
+      Map.unmodifiable(
+        object.map((key, value) => MapEntry(key, _immutableJson(value))),
+      );
+
+  static Object? _immutableJson(Object? value) => switch (value) {
+    Map<Object?, Object?> object => _immutableObject(
+      Map<String, dynamic>.from(object),
+    ),
+    List<Object?> items => List<dynamic>.unmodifiable(
+      items.map(_immutableJson),
+    ),
+    _ => value,
+  };
+
   Future<ChatMessageStorageStateRow?> stateFor(String sessionId) => (_db.select(
     _db.chatMessageStorageRows,
   )..where((table) => table.sessionId.equals(sessionId))).getSingleOrNull();
+
+  /// The source clock includes the session incarnation (storage revision alone
+  /// can repeat after delete/recreate) and watches changes to active rows.
+  Future<({int incarnation, int revision})?> sourceVersionFor(
+    String sessionId,
+  ) async {
+    final table = _db.historySourceGenerations;
+    final query = _db.selectOnly(table)
+      ..addColumns([table.incarnation, table.revision])
+      ..where(table.sessionId.equals(sessionId) & table.alive.equals(true));
+    final row = await query.getSingleOrNull();
+    if (row == null) return null;
+    return (
+      incarnation: row.read(table.incarnation)!,
+      revision: row.read(table.revision)!,
+    );
+  }
+
+  /// Appends exactly one row to an already validated, current snapshot. The
+  /// caller must own the transaction that verified [state] and the source
+  /// version. No existing message payload is transferred from SQLite.
+  /// Returns null before writing if the ordering key has no room.
+  Future<ChatMessageStorageStateRow?> appendToCurrent({
+    required ChatMessageStorageStateRow state,
+    required ChatMessage message,
+    required int updatedAt,
+  }) async {
+    final table = _db.chatMessageRows;
+    final tail =
+        await (_db.selectOnly(table)
+              ..addColumns([table.positionKey])
+              ..where(
+                table.sessionId.equals(state.sessionId) &
+                    table.storageGeneration.equals(state.activeGeneration),
+              )
+              ..orderBy([OrderingTerm.desc(table.positionKey)])
+              ..limit(1))
+            .getSingleOrNull();
+    final position = tail?.read(table.positionKey);
+    if ((position == null) != (state.messageCount == 0)) {
+      throw StateError('Chat message count mismatch for ${state.sessionId}');
+    }
+    final left = position ?? 0;
+    if (left > 0x7fffffffffffffff - positionStep) return null;
+
+    final next = state.copyWith(
+      messageCount: state.messageCount + 1,
+      revision: state.revision + 1,
+    );
+    await _db
+        .into(table)
+        .insert(
+          _messageInsert(
+            sessionId: state.sessionId,
+            generation: state.activeGeneration,
+            positionKey: left + positionStep,
+            message: message,
+            updatedAt: updatedAt,
+          ),
+        );
+    final changed =
+        await (_db.update(_db.chatMessageStorageRows)..where(
+              (t) =>
+                  t.sessionId.equals(state.sessionId) &
+                  t.activeGeneration.equals(state.activeGeneration) &
+                  t.revision.equals(state.revision) &
+                  t.messageCount.equals(state.messageCount),
+            ))
+            .write(
+              ChatMessageStorageRowsCompanion(
+                revision: Value(next.revision),
+                messageCount: Value(next.messageCount),
+              ),
+            );
+    if (changed != 1) throw StateError('Chat message revision changed');
+    return next;
+  }
 
   static const maxReadPage = 128;
 
@@ -332,7 +452,9 @@ final class ChatMessageStorageRepo {
   /// prefix/suffix messages. Common append, edit and suffix-delete operations
   /// touch only their changed rows. A rare exhausted ordering gap falls back to
   /// an atomic generation replacement instead of unsafe in-place renumbering.
-  Future<ChatMessageStorageSnapshot> replaceMessages({
+  /// Callers already have the resulting message list; do not rehydrate it
+  /// from SQLite while the owning mutation transaction is open.
+  Future<void> replaceMessages({
     required String sessionId,
     required ChatMessageStorageSnapshot before,
     required List<ChatMessage> messages,
@@ -347,7 +469,7 @@ final class ChatMessageStorageRepo {
       throw StateError('Chat message storage state mismatch');
     }
     final previous = before.stored.map((entry) => entry.message).toList();
-    if (_sameMessages(previous, messages)) return before;
+    if (_sameMessages(previous, messages)) return;
 
     var prefix = 0;
     while (prefix < previous.length &&
@@ -388,12 +510,13 @@ final class ChatMessageStorageRepo {
         count: newMiddle.length,
       );
       if (keys == null) {
-        return _replaceGeneration(
+        await _replaceGeneration(
           sessionId: sessionId,
           state: state,
           messages: messages,
           updatedAt: updatedAt,
         );
+        return;
       }
       if (oldMiddle.isNotEmpty) {
         await (_db.delete(_db.chatMessageRows)..where(
@@ -430,22 +553,9 @@ final class ChatMessageStorageRepo {
               ),
             );
     if (changed != 1) throw StateError('Chat message revision changed');
-    return load(
-      ChatSessionRow(
-        sessionId: sessionId,
-        characterId: '',
-        sessionIndex: 0,
-        messagesJson: '[]',
-        updatedAt: updatedAt,
-        sessionVarsJson: null,
-        authorsNoteJson: null,
-        draft: null,
-        lastScrollAnchorJson: null,
-      ),
-    );
   }
 
-  Future<ChatMessageStorageSnapshot> _replaceGeneration({
+  Future<void> _replaceGeneration({
     required String sessionId,
     required ChatMessageStorageStateRow state,
     required List<ChatMessage> messages,
@@ -478,15 +588,6 @@ final class ChatMessageStorageRepo {
               table.storageGeneration.equals(state.activeGeneration),
         ))
         .go();
-    final nextState = state.copyWith(
-      activeGeneration: generation,
-      revision: state.revision + 1,
-      messageCount: messages.length,
-    );
-    return ChatMessageStorageSnapshot.rows(
-      state: nextState,
-      stored: await _loadActiveRows(nextState),
-    );
   }
 
   Future<void> _insertGeneration({
@@ -550,7 +651,7 @@ final class ChatMessageStorageRepo {
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('Chat message row is not an object');
       }
-      final message = ChatMessage.fromJson(decoded);
+      final message = immutableMessage(ChatMessage.fromJson(decoded));
       if (message.id != row.messageId ||
           message.role != row.role ||
           message.timestamp != row.messageTimestamp) {
@@ -594,6 +695,7 @@ final class ChatMessageStorageRepo {
   }) {
     if (count == 0) return const [];
     if (right == null) {
+      if (left > 0x7fffffffffffffff - count * positionStep) return null;
       return [
         for (var index = 1; index <= count; index++)
           left + index * positionStep,

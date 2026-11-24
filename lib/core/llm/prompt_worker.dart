@@ -313,11 +313,16 @@ class PromptWorker {
     PromptPayload payload, {
     PromptWorkerPriority priority = PromptWorkerPriority.foreground,
     String? debugLabel,
+    bool boundedOrdinaryHistory = false,
   }) async {
-    final json = jsonEncode(serializePayload(payload));
+    final useBoundedHistory =
+        boundedOrdinaryHistory && supportsBoundedOrdinaryHistory(payload);
+    final json = jsonEncode(
+      serializePayload(payload, projectOrdinaryHistory: useBoundedHistory),
+    );
     final response =
         await _send(
-              'buildPrompt',
+              useBoundedHistory ? 'buildOrdinarySendPrompt' : 'buildPrompt',
               json,
               priority: priority,
               timeout: timeoutForPayload(json.length),
@@ -334,11 +339,23 @@ class PromptWorker {
     PromptInputs inputs, {
     PromptWorkerPriority priority = PromptWorkerPriority.background,
     String? debugLabel,
+    bool boundedOrdinaryHistory = false,
   }) async {
-    final json = jsonEncode(inputs.toJson());
+    final bounded =
+        boundedOrdinaryHistory &&
+        inputs.effectiveCanonProjection == null &&
+        supportsOrdinaryHistoryPreset(
+          inputs.preset,
+          inputs.apiConfig.historyTrimMode,
+        );
+    final json = jsonEncode(
+      inputs.toJson(
+        encodeHistoryRow: bounded ? serializeOrdinaryHistoryRow : null,
+      ),
+    );
     final response =
         await _send(
-              'buildFromInputs',
+              bounded ? 'buildOrdinarySendFromInputs' : 'buildFromInputs',
               json,
               priority: priority,
               timeout: timeoutForPayload(json.length),
@@ -456,17 +473,25 @@ void _isolateEntryPoint(List<dynamic> args) {
           responseSendPort.send([id, 'ok']);
 
         case 'buildPrompt':
+        case 'buildOrdinarySendPrompt':
           final payload = deserializePayload(
             jsonDecode(data as String) as Map<String, dynamic>,
           );
-          final result = buildPrompt(payload);
+          final result = buildPrompt(
+            payload,
+            boundedOrdinaryHistory: command == 'buildOrdinarySendPrompt',
+          );
           responseSendPort.send([id, jsonEncode(serializeResult(result))]);
 
         case 'buildFromInputs':
+        case 'buildOrdinarySendFromInputs':
           final inputs = PromptInputs.fromJson(
             jsonDecode(data as String) as Map<String, dynamic>,
           );
-          final result2 = _buildFromInputs(inputs);
+          final result2 = _buildFromInputs(
+            inputs,
+            boundedOrdinaryHistory: command == 'buildOrdinarySendFromInputs',
+          );
           responseSendPort.send([id, jsonEncode(serializeResult(result2))]);
 
         case 'runTokenized':
@@ -510,7 +535,10 @@ void _isolateEntryPoint(List<dynamic> args) {
 }
 
 /// Builds a complete prompt from raw inputs in the isolate.
-PromptResult _buildFromInputs(PromptInputs inputs) {
+PromptResult _buildFromInputs(
+  PromptInputs inputs, {
+  required bool boundedOrdinaryHistory,
+}) {
   // 1. Memory injection (no vector search in isolate)
   String? memoryContent;
   String? memoryMacroContent;
@@ -699,7 +727,7 @@ PromptResult _buildFromInputs(PromptInputs inputs) {
   );
 
   // 3. Build prompt (lorebook scanning happens inside buildPrompt)
-  return buildPrompt(payload);
+  return buildPrompt(payload, boundedOrdinaryHistory: boundedOrdinaryHistory);
 }
 
 bool _glazeMatch(String key, String text) {

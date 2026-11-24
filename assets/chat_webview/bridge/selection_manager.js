@@ -81,8 +81,8 @@ export class SelectionManager {
   // Selects every message above (below === false) or below (below === true) the
   // anchor, exclusive. Pressing again while that whole run is already selected
   // deselects it, so the button toggles.
-  _selectSide(below) {
-    const order = this._getOrderedIds();
+  _selectSide(below, canonicalOrder) {
+    const order = Array.isArray(canonicalOrder) ? canonicalOrder : this._getOrderedIds();
     const anchor = this._rangeAnchor(order, below);
     if (anchor == null) return;
     const idx = order.indexOf(anchor);
@@ -99,9 +99,9 @@ export class SelectionManager {
     this.exitIfEmpty();
   }
 
-  selectAbove() { this._selectSide(false); }
+  selectAbove(order) { this._selectSide(false, order); }
 
-  selectBelow() { this._selectSide(true); }
+  selectBelow(order) { this._selectSide(true, order); }
 
   // Every message element the chat has, not only the ones the virtual list
   // currently mounts. A section built before this ran picks the classes up

@@ -44,6 +44,7 @@ class ChatMessageSync {
     required List<ChatMessage> oldMsgs,
     required List<ChatMessage> newMsgs,
     required int visibleStartIndex,
+    int? oldVisibleStartIndex,
     required bool busy,
     required bool sessionSwitching,
     void Function()? onDomReset,
@@ -77,17 +78,26 @@ class ChatMessageSync {
       return;
     }
 
+    final oldStart = oldVisibleStartIndex ?? visibleStartIndex;
+    final offsetChanged = oldStart != visibleStartIndex;
     if (newIds.length > oldIds.length) {
       final oldFirstId = oldIds.first;
       final newIdx = newIds.indexOf(oldFirstId);
-      if (newIdx > 0) {
+      if (newIdx > 0 &&
+          (oldVisibleStartIndex == null ||
+              newIdx == oldStart - visibleStartIndex) &&
+          chatMessageListsIdentical(oldMsgs, newMsgs.sublist(newIdx))) {
         await bridge.prependMessages(
           newMsgs.sublist(0, newIdx),
           visibleStartIndex: visibleStartIndex,
         );
         return;
       }
-      if (newLen > oldIds.length) {
+      if (!offsetChanged &&
+          chatMessageListsIdentical(
+            oldMsgs,
+            newMsgs.sublist(0, oldIds.length),
+          )) {
         final appends = newMsgs.sublist(oldIds.length, newLen);
         await bridge.appendMessages(
           appends,
@@ -102,6 +112,19 @@ class ChatMessageSync {
       }
     }
 
+    if (offsetChanged || newLen > oldIds.length) {
+      // A prepend mixed with an edit, append or deletion is not a pure page.
+      // Replacing in place keeps the existing ID anchor and editor draft.
+      onDomReset?.call();
+      await bridge.setMessages(
+        newMsgs,
+        visibleStartIndex: visibleStartIndex,
+        preserveScroll: true,
+      );
+      if (!busy) await bridge.setLastMessage(newMsgs.lastOrNull?.id);
+      return;
+    }
+
     if (newIds.length < oldIds.length) {
       // Every shrink that keeps the surviving ids in order — a head trim from
       // scrollback windowing, a tail trim from a branch/abort, a delete from
@@ -114,6 +137,17 @@ class ChatMessageSync {
       if (removed != null) {
         for (final id in removed) {
           await bridge.removeMessage(id);
+        }
+        if (oldVisibleStartIndex != null) {
+          final oldIndexes = {
+            for (var i = 0; i < oldIds.length; i++) oldIds[i]: oldStart + i,
+          };
+          final changed = <String, int>{
+            for (var i = 0; i < newLen; i++)
+              if (oldIndexes[newIds[i]] != visibleStartIndex + i)
+                newIds[i]: visibleStartIndex + i,
+          };
+          if (changed.isNotEmpty) await bridge.reindexMessages(changed);
         }
         if (!busy) {
           await bridge.setLastMessage(

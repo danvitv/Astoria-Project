@@ -10,6 +10,7 @@ class _FakeInfoBlockReader implements InfoBlockReader {
   _FakeInfoBlockReader(this._byMessageId);
 
   final Map<String, List<InfoBlock>> _byMessageId;
+  final reads = <(String, int)>[];
 
   @override
   Future<List<InfoBlock>> getByMessageId(
@@ -17,6 +18,7 @@ class _FakeInfoBlockReader implements InfoBlockReader {
     String messageId, {
     int swipeId = 0,
   }) async {
+    reads.add((messageId, swipeId));
     return _byMessageId[messageId] ?? const [];
   }
 }
@@ -41,6 +43,80 @@ InfoBlock _block({
 
 void main() {
   group('InfoBlockInjector', () {
+    test('reads each selected swipe once across overlapping blocks', () async {
+      const older = ChatMessage(id: 'old', role: 'assistant', content: 'old');
+      const previous = ChatMessage(id: 'a1', role: 'character', content: 'one');
+      const latest = ChatMessage(
+        id: 'a2',
+        role: 'assistant',
+        content: 'two',
+        swipeId: 3,
+      );
+      const hidden = ChatMessage(
+        id: 'hidden',
+        role: 'assistant',
+        content: '',
+        isHidden: true,
+      );
+      const typing = ChatMessage(
+        id: 'typing',
+        role: 'assistant',
+        content: '',
+        isTyping: true,
+      );
+      final repo = _FakeInfoBlockReader({
+        'a1': [_block(id: 'b1', messageId: 'a1', content: 'first')],
+        'a2': [
+          _block(id: 'b2', messageId: 'a2', content: 'second'),
+          const InfoBlock(
+            id: 'b3',
+            sessionId: 'sess1',
+            messageId: 'a2',
+            blockId: 'cfg2',
+            blockType: 'llm',
+            blockName: 'other',
+            content: 'third',
+            createdAt: 0,
+          ),
+        ],
+      });
+      final result = await InfoBlockInjector(repo).injectBlocks(
+        messages: const [older, previous, latest, hidden, typing],
+        sessionId: 'sess1',
+        preset: const ExtensionPreset(
+          id: 'p',
+          name: 'test',
+          createdAt: 0,
+          blocks: [
+            BlockConfig(
+              id: 'cfg1',
+              name: 'first',
+              enabled: true,
+              inject: true,
+              injectLastN: 2,
+              template: '',
+            ),
+            BlockConfig(
+              id: 'cfg2',
+              name: 'other',
+              enabled: true,
+              inject: true,
+              injectLastN: 1,
+              template: '',
+            ),
+          ],
+        ),
+      );
+      expect(repo.reads, [('a2', 3), ('a1', 0)]);
+      expect(result.map((m) => m.content), [
+        'old',
+        'one\n\nfirst',
+        'two\n\nsecond\n\nthird',
+        '',
+        '',
+      ]);
+    });
+
     test('appends each block only to its own assistant message', () async {
       const sessionId = 'sess1';
       final messages = [
@@ -143,11 +219,9 @@ void main() {
         ],
       );
 
-      final result = await InfoBlockInjector(repo).injectBlocks(
-        messages: messages,
-        sessionId: sessionId,
-        preset: preset,
-      );
+      final result = await InfoBlockInjector(
+        repo,
+      ).injectBlocks(messages: messages, sessionId: sessionId, preset: preset);
 
       expect(result[0].content, contains('my-content'));
       expect(result[0].content, isNot(contains('other-content')));

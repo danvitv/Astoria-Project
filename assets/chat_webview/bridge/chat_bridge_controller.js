@@ -485,6 +485,28 @@ export class Bridge {
       this._headerLastTop = st <= 0 ? 0 : st;
     };
 
+    const requestOlder = () => {
+      if (loadMoreCooldown || this._suppressLoadMore) return;
+      loadMoreCooldown = true;
+      this._sendToFlutter('onLoadMore', []);
+      setTimeout(() => { loadMoreCooldown = false; }, 500);
+    };
+    // A short page (or a page of compact system rows) need not have a scroll
+    // range. Its upward wheel or drag intent still has to reach the pager.
+    container.addEventListener('wheel', (event) => {
+      if (event.deltaY < 0 && container.scrollTop <= 1) requestOlder();
+    }, { passive: true });
+    let touchStartY = null;
+    container.addEventListener('touchstart', (event) => {
+      touchStartY = event.touches.length === 1 ? event.touches[0].clientY : null;
+    }, { passive: true });
+    container.addEventListener('touchmove', (event) => {
+      if (touchStartY === null || event.touches.length !== 1) return;
+      if (container.scrollTop <= 1 && event.touches[0].clientY > touchStartY + 24) {
+        touchStartY = null;
+        requestOlder();
+      }
+    }, { passive: true });
     container.addEventListener('scroll', () => {
       // Load-more on upward scroll near top.
       if (!loadMoreCooldown && !this._suppressLoadMore) {
@@ -492,9 +514,7 @@ export class Bridge {
         const scrollingUp = st < lastLoadTop;
         lastLoadTop = st;
         if (scrollingUp && this.virtualList.isNearTop(500)) {
-          loadMoreCooldown = true;
-          this._sendToFlutter('onLoadMore', []);
-          setTimeout(() => { loadMoreCooldown = false; }, 500);
+          requestOlder();
         }
       }
       // Header hide via rAF throttling.
@@ -792,20 +812,32 @@ export class Bridge {
     this.flush();
     this._suppressLoadMore = true;
     const messages = JSON.parse(messagesJson);
-    const container = this.virtualList.container;
-    const topBefore = container.scrollTop;
-    const scrollBefore = container.scrollHeight;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      const rendered = this.renderer.renderMessage(msg);
-      for (let j = rendered.length - 1; j >= 0; j--) {
-        const el = rendered[j];
-        const id = el.dataset.messageId || `__date_${el.dataset.dateSeparator || Date.now()}`;
-        this.virtualList.prepend(id, el);
+    const anchor = this.virtualList.captureAnchor({ messagesOnly: true });
+    const priorHead = this.virtualList.items[0];
+    const tailDates = this.renderer._lastTimestamps;
+    this.renderer.resetDateTracking();
+    const batch = [];
+    try {
+      // Render chronologically before inserting in reverse. Date grouping
+      // follows the historical rows, not the current tail's last date.
+      for (const msg of messages) {
+        for (const el of this.renderer.renderMessage(msg)) {
+          const id = el.dataset.messageId || (msg.__separator
+            ? '__date_origin' : `__date_before_${msg.id}`);
+          batch.push([id, el]);
+        }
       }
+      if (priorHead?.el.dataset.dateSeparator &&
+          priorHead.el.dataset.dateSeparator === this.renderer._lastTimestamps.date) {
+        this.virtualList.remove(priorHead.id);
+      }
+    } finally {
+      this.renderer._lastTimestamps = tailDates;
     }
-    const scrollAfter = container.scrollHeight;
-    container.scrollTop = topBefore + scrollAfter - scrollBefore;
+    for (let i = batch.length - 1; i >= 0; i--) {
+      this.virtualList.prepend(...batch[i]);
+    }
+    this.virtualList.restoreAnchor(anchor);
     this.virtualList.updateWindow();
     this._hideLoadingScreen();
     setTimeout(() => { this._suppressLoadMore = false; }, 500);
@@ -1025,6 +1057,19 @@ export class Bridge {
       this.renderer._appendRegenerateControls(center, section.dataset.messageId, (!isChar && isLast) || isError,
         isChar && isLast ? section._studioFinalOnly : null, hasSwipes || hasGreetings || hasAgentSwipes);
       if (finalOnlyFocused) center.querySelector('.studio-final-only')?.focus({ preventScroll: true });
+    }
+  }
+
+  reindexMessages(indices) {
+    this.flush();
+    for (const [id, messageIndex] of Object.entries(indices)) {
+      const section = this.virtualList.itemMap.get(id)?.el;
+      if (!section) continue;
+      section.dataset.messageIndex = String(messageIndex);
+      section.querySelectorAll('.msg-index').forEach((badge) => {
+        badge.textContent = `#${messageIndex + 1}`;
+      });
+      this._syncMessageControls(section, {});
     }
   }
 
@@ -1784,9 +1829,9 @@ export class Bridge {
   setSelectionMode(enabled) { this._selectionManager.setSelectionMode(enabled); }
 
   // Toolbar "select everything above / below the last tapped message" buttons.
-  selectMessagesAbove() { this._selectionManager.selectAbove(); }
+  selectMessagesAbove(order) { this._selectionManager.selectAbove(order); }
 
-  selectMessagesBelow() { this._selectionManager.selectBelow(); }
+  selectMessagesBelow(order) { this._selectionManager.selectBelow(order); }
 
   /* Every message element the chat holds, mounted or not. `items` keeps the
    * (possibly detached) element of each message, and the list re-mounts that

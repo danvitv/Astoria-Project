@@ -7,15 +7,20 @@ import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/character_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_message_migration_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/chat_message_storage_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/embedding_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/history_source_index_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/session_deletion_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/support_source_text_repo.dart';
+import 'package:glaze_flutter/core/llm/embedding_service.dart';
+import 'package:glaze_flutter/core/llm/message_recall_service.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/support/source_navigation.dart' as nav;
 import 'package:glaze_flutter/core/support/support_payload_cipher.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_engine.dart';
 import 'package:glaze_flutter/features/cloud_sync/sync_models.dart';
+import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -92,6 +97,12 @@ void main() {
 
       final original = await sender.history();
       await sender.push();
+      final emptyPeer = _Device(openDevice('empty.db'), cloud);
+      await emptyPeer.pull();
+      expect(
+        await emptyPeer.chats.getById(_chat.id),
+        await sender.chats.getById(_chat.id),
+      );
       await receiver.pull();
       expect(
         await receiver.storage.status(_chat.id),
@@ -102,7 +113,6 @@ void main() {
         await sender.chats.getById(_chat.id),
       );
 
-      final restored = await receiver.history();
       final projection = await original.readAll();
       expect(projection.map((record) => (record.$1, record.$2, record.$4)), [
         ('opening', 0, 'Opening 🐈'),
@@ -110,6 +120,47 @@ void main() {
         ('tail', 2, 'Tail stays unchanged'),
       ]);
       expect(projection[1].$3, '1');
+      // Derived vectors are device-local. Seed the equivalent rebuilt index
+      // on the receiver, then prove it against the actual pulled SQLite rows.
+      final embeddings = EmbeddingRepo(receiver.db);
+      const evidence = 'assistant: Selected reply';
+      await embeddings.putEmbeddingVector(
+        entryId: 'selected-reply',
+        sourceType: 'chat_message',
+        sourceId: _chat.id,
+        vectors: [
+          [1, 0],
+        ],
+        textHash: computeHash(evidence),
+        retrievalMetadata: {
+          'messageIds': ['reply'],
+          'chunks': [
+            {'index': 0, 'text': evidence},
+          ],
+        },
+      );
+      final rowStore = ChatMessageStorageRepo(receiver.db);
+      Future<MessageRecallResult> recall() async {
+        final state = (await rowStore.stateFor(_chat.id))!;
+        return MessageRecallService(embeddings, _FixedEmbedder()).recall(
+          sessionId: _chat.id,
+          currentText: 'What was the selected reply?',
+          config: const EmbeddingConfig(endpoint: 'test'),
+          readIndexedSources: (ids) async {
+            final rows = await rowStore.readByIds(state, ids);
+            return rows == null
+                ? null
+                : {for (final row in rows) row.message.id: row.message};
+          },
+          indexedSourcesCurrent: () async =>
+              await rowStore.stateFor(_chat.id) == state,
+        );
+      }
+
+      final recalled = (await recall()).matches.single;
+      expect(recalled.messageIds, ['reply']);
+      expect(recalled.text, contains('Selected reply'));
+      final restored = await receiver.history();
       expect(await restored.readAll(), projection);
       final first = await restored.contents();
       expect(first.next, isNotNull);
@@ -117,6 +168,19 @@ void main() {
       // An unchanged push/pull must not transfer or rewrite chat rows. The exact
       // same cursor (not one from a fresh observation) must still resume.
       final path = cloudPath('chat', _chat.id);
+      final key = entryKey('chat', _chat.id);
+      final manifestPath = cloudPath('manifest', 'manifest');
+      SyncManifest remoteManifest(_RecordingCloud target) =>
+          SyncManifest.fromJson(
+            jsonDecode(target.files[manifestPath]!) as Map<String, dynamic>,
+          );
+      final rowCloud = _RecordingCloud();
+      await _Device(receiver.db, rowCloud).push();
+      expect(rowCloud.files[path], cloud.files[path]);
+      expect(
+        remoteManifest(rowCloud).entries[key]!.hash,
+        remoteManifest(cloud).entries[key]!.hash,
+      );
       cloud.uploads.clear();
       cloud.downloadCalls.clear();
       await sender.push();
@@ -147,6 +211,11 @@ void main() {
       );
       expect(await receiver.chats.getById(_chat.id), edited);
       expect(
+        (await recall()).matches,
+        isEmpty,
+        reason: 'stale vector cannot prove edited source text',
+      );
+      expect(
         (await receiver.db.historySourceIndex.observe(_chat.id))['status'],
         'incomplete',
       );
@@ -163,11 +232,7 @@ void main() {
 
       // Ordinary outgoing chat deletions remove the entry from the manifest.
       // Inject an explicit incoming tombstone to exercise the pull cascade.
-      final key = entryKey('chat', _chat.id);
-      final manifestPath = cloudPath('manifest', 'manifest');
-      final manifest = SyncManifest.fromJson(
-        jsonDecode(cloud.files[manifestPath]!) as Map<String, dynamic>,
-      );
+      final manifest = remoteManifest(cloud);
       final tombstone = manifest.entries[key]!.copyWith(
         deleted: true,
         hash: '',
@@ -181,6 +246,7 @@ void main() {
       cloud.files.remove(path);
       await receiver.pull();
       expect(await receiver.chats.getById(_chat.id), isNull);
+      expect(await embeddings.getBySource('chat_message', _chat.id), isEmpty);
       expect(
         await receiver.db.select(receiver.db.chatMessageStorageRows).get(),
         isEmpty,
@@ -197,6 +263,18 @@ void main() {
       expect(await receiver.navigation().observe(_sourceKey, _bound), isNull);
     },
   );
+}
+
+class _FixedEmbedder extends EmbeddingService {
+  @override
+  Future<List<EmbeddingChunk>> getEmbeddingsWithChunks(
+    List<String> texts,
+    EmbeddingConfig config, {
+    cancelToken,
+    captureContext,
+  }) async => [
+    EmbeddingChunk(text: texts.single, vector: [1, 0]),
+  ];
 }
 
 final _changed = isA<SupportSourceReadException>().having(

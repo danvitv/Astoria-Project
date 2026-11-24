@@ -84,6 +84,7 @@ class _DelayedAppend extends ChatRepo {
     required ChatMessage message,
     required LorebookUseGenerationIdentity expectedPrecedingAssistant,
     required int updatedAt,
+    ChatSession? baseSession,
   }) async {
     await gate.wait();
     return super.appendUserMessageAndAcceptCurrentVariation(
@@ -91,6 +92,7 @@ class _DelayedAppend extends ChatRepo {
       message: message,
       expectedPrecedingAssistant: expectedPrecedingAssistant,
       updatedAt: updatedAt,
+      baseSession: baseSession,
     );
   }
 }

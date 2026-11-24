@@ -11,12 +11,42 @@ import 'package:glaze_flutter/core/db/repositories/chat_message_storage_repo.dar
 import 'package:glaze_flutter/core/db/repositories/chat_message_storage_sql.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 
+final class _TranscriptReadProbe extends QueryInterceptor {
+  int count = 0;
+  final selects = <String>[];
+  final parents = <String>[];
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    if (RegExp(
+      r'\bFROM\s+"?chat_message_rows\b',
+      caseSensitive: false,
+    ).hasMatch(statement)) {
+      count++;
+      selects.add(statement);
+    }
+    if (RegExp(
+      r'\bFROM\s+"?chat_sessions\b',
+      caseSensitive: false,
+    ).hasMatch(statement)) {
+      parents.add(statement);
+    }
+    return executor.runSelect(statement, args);
+  }
+}
+
 void main() {
   late AppDatabase db;
   late ChatRepo chats;
+  late _TranscriptReadProbe probe;
 
   setUp(() {
-    db = AppDatabase.forTesting(NativeDatabase.memory());
+    probe = _TranscriptReadProbe();
+    db = AppDatabase.forTesting(NativeDatabase.memory().interceptWith(probe));
     chats = ChatRepo(db);
   });
 
@@ -118,17 +148,121 @@ void main() {
   });
 
   test(
+    'proven Send reads only the indexed tail position and fresh metadata',
+    () async {
+      final session = _session().copyWith(
+        messages: [
+          for (var i = 0; i < 256; i++)
+            ChatMessage(id: 'm$i', role: 'user', content: 'Message $i'),
+        ],
+      );
+      await chats.insertIfAbsent(session);
+      final base = (await chats.readSessionSelection(
+        (hydrate) => hydrate(session.id),
+      ))!;
+      final fromComposer = base.copyWith(draft: 'local snapshot');
+      await (db.update(
+        db.chatSessions,
+      )..where((t) => t.sessionId.equals(session.id))).write(
+        const ChatSessionsCompanion(
+          draft: Value('newer draft'),
+          sessionVarsJson: Value('{"preserved":"newer"}'),
+        ),
+      );
+      probe.selects.clear();
+      probe.parents.clear();
+      const outgoing = ChatMessage(
+        id: 'outgoing',
+        role: 'user',
+        content: 'Sent',
+      );
+      final appended = (await chats.appendUserMessageAndClearDraft(
+        sessionId: session.id,
+        message: outgoing,
+        updatedAt: 10,
+        baseSession: fromComposer,
+      ))!;
+
+      expect(probe.selects, hasLength(1));
+      expect(probe.selects.single.toLowerCase(), contains('position_key'));
+      expect(
+        probe.selects.single.toLowerCase(),
+        isNot(contains('message_json')),
+      );
+      expect(probe.selects.single.toLowerCase(), contains('limit'));
+      expect(probe.parents, hasLength(1));
+      expect(
+        probe.parents.single.toLowerCase(),
+        isNot(contains('messages_json')),
+      );
+      expect(probe.parents.single, isNot(contains('*')));
+      expect(appended.messages, [...base.messages, outgoing]);
+      expect(appended.sessionVars['preserved'], 'newer');
+      expect(appended.draft, '');
+      expect(appended, await chats.getById(session.id));
+    },
+  );
+
+  test(
+    'proof rejects an older prefix even when row storage state is unchanged',
+    () async {
+      final session = _session().copyWith(
+        messages: const [
+          ChatMessage(id: 'older', role: 'user', content: 'old'),
+          ChatMessage(id: 'tail', role: 'user', content: 'tail'),
+        ],
+      );
+      await chats.insertIfAbsent(session);
+      final storage = ChatMessageStorageRepo(db);
+      final base = (await chats.getById(session.id))!;
+      final state = await storage.stateFor(session.id);
+      final edited = base.messages.first.copyWith(content: 'newer');
+      await (db.update(db.chatMessageRows)..where(
+            (t) =>
+                t.sessionId.equals(session.id) & t.messageId.equals(edited.id),
+          ))
+          .write(
+            ChatMessageRowsCompanion(
+              messageJson: Value(jsonEncode(edited.toJson())),
+            ),
+          );
+      expect(await storage.stateFor(session.id), state);
+      final staleCommit = await chats.commitGenerationResult(
+        baseSession: base,
+        generatedSession: base.copyWith(
+          messages: [
+            ...base.messages,
+            const ChatMessage(id: 'stale', role: 'assistant', content: 'stale'),
+          ],
+        ),
+        regenTargetId: null,
+      );
+      expect(staleCommit, isNull);
+      final appended = (await chats.appendUserMessageAndClearDraft(
+        sessionId: session.id,
+        message: const ChatMessage(id: 'sent', role: 'user', content: 'sent'),
+        updatedAt: 10,
+        baseSession: base,
+      ))!;
+      expect(appended.messages.first, edited);
+      expect(appended, await chats.getById(session.id));
+    },
+  );
+
+  test(
     'row-backed append edit and suffix delete retain unaffected rows',
     () async {
       final session = _session();
       await chats.insertIfAbsent(session);
       final before = await _rows(db, session.id);
 
+      probe.count = 0;
       final appended = await chats.appendUserMessageAndClearDraft(
         sessionId: session.id,
         message: const ChatMessage(id: 'tail', role: 'user', content: 'tail'),
         updatedAt: 10,
       );
+      expect(probe.count, 1, reason: 'no full readback after user append');
       expect(appended?.messages.length, 3);
       final appendState = ChatRepo.appendedStorageFor(db, appended!);
       expect(
@@ -183,6 +317,65 @@ void main() {
     },
   );
 
+  for (final rowBacked in [true, false]) {
+    test(
+      'generation returns post-reconciliation metadata (rows=$rowBacked)',
+      () async {
+        final session = _session();
+        if (rowBacked) {
+          await chats.insertIfAbsent(session);
+        } else {
+          await chats.put(session);
+        }
+        final base = (await chats.getById(session.id))!;
+        const reply = ChatMessage(
+          id: 'reply',
+          role: 'assistant',
+          content: 'reply',
+        );
+        final committed = await chats.commitGenerationResult(
+          baseSession: base,
+          generatedSession: base.copyWith(messages: [...base.messages, reply]),
+          regenTargetId: null,
+          beforeWrite: (before, after) async {
+            await (db.update(db.chatSessions)
+                  ..where((row) => row.sessionId.equals(session.id)))
+                .write(const ChatSessionsCompanion(sessionIndex: Value(88)));
+          },
+        );
+        expect(committed?.messages.last, reply);
+        expect(committed?.sessionIndex, 88);
+        final durable = (await chats.getById(session.id))!;
+        expect(durable.sessionIndex, 88);
+        expect(durable.messages.last, reply);
+      },
+    );
+  }
+
+  test(
+    'metadata-only clock change before generation commit preserves reply',
+    () async {
+      final session = _session();
+      await chats.insertIfAbsent(session);
+      final base = (await chats.getById(session.id))!;
+      await (db.update(db.chatSessions)
+            ..where((row) => row.sessionId.equals(session.id)))
+          .write(const ChatSessionsCompanion(sessionIndex: Value(96)));
+      const reply = ChatMessage(
+        id: 'reply',
+        role: 'assistant',
+        content: 'reply',
+      );
+      final committed = await chats.commitGenerationResult(
+        baseSession: base,
+        generatedSession: base.copyWith(messages: [...base.messages, reply]),
+        regenTargetId: null,
+      );
+      expect(committed?.sessionIndex, 96);
+      expect(committed?.messages.last, reply);
+    },
+  );
+
   test(
     'generation commit appends through the row backend atomically',
     () async {
@@ -195,6 +388,8 @@ void main() {
         timestamp: 3000,
       );
 
+      probe.count = 0;
+      probe.selects.clear();
       final committed = await chats.commitGenerationResult(
         baseSession: base,
         generatedSession: base.copyWith(
@@ -203,6 +398,9 @@ void main() {
         regenTargetId: null,
       );
 
+      expect(probe.count, 1);
+      expect(probe.selects.single.toLowerCase(), contains('position_key'));
+      expect(probe.selects.single.toLowerCase(), isNot(contains('raw_json')));
       expect(committed?.messages.last, assistant);
       expect((await _rows(db, 'session')).map((row) => row.messageId), [
         '',
@@ -215,6 +413,34 @@ void main() {
             )..where((table) => table.sessionId.equals('session'))).getSingle())
             .messagesJson,
         '[]',
+      );
+    },
+  );
+
+  test(
+    'an old Send cannot append to a recreated session with the same id',
+    () async {
+      final session = _session();
+      await chats.insertIfAbsent(session);
+      final old = (await chats.getById(session.id))!;
+      await chats.delete(session.id);
+      await chats.insertIfAbsent(session);
+      expect(
+        await chats.appendUserMessageAndClearDraft(
+          sessionId: session.id,
+          message: const ChatMessage(
+            id: 'retired',
+            role: 'user',
+            content: 'old',
+          ),
+          updatedAt: 10,
+          baseSession: old,
+        ),
+        isNull,
+      );
+      expect(
+        jsonEncode((await chats.getById(session.id))?.messages),
+        jsonEncode(old.messages),
       );
     },
   );
