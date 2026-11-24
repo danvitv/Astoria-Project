@@ -7,6 +7,7 @@ import '../chat/chat_actions_service.dart';
 import '../chat/chat_provider.dart';
 import 'chat_history_provider.dart';
 import 'chat_history_selection_provider.dart';
+import 'chat_message_migration_sheet.dart';
 
 /// The dialogs-list action menu, shared by a row's own context menu and by the
 /// header's overflow button while a multi-selection is running — they are the
@@ -24,7 +25,9 @@ Future<void> showChatSessionActions(
   final rootNav = Navigator.of(context, rootNavigator: true);
   final result = await GlazeBottomSheet.show<String>(
     context,
-    title: single ? 'Session' : '${sessions.length} ${'selected_count'.tr()}',
+    title: single
+        ? 'chat_message_migration.session_menu'.tr()
+        : '${sessions.length} ${'selected_count'.tr()}',
     items: [
       BottomSheetItem(
         icon: Icons.upload_file,
@@ -38,6 +41,12 @@ Future<void> showChatSessionActions(
           icon: Icons.drive_file_rename_outline,
           label: 'action_rename'.tr(),
           onTap: () => rootNav.pop('rename'),
+        ),
+      if (single)
+        BottomSheetItem(
+          icon: Icons.storage_rounded,
+          label: 'chat_message_migration.title'.tr(),
+          onTap: () => rootNav.pop('message_migration'),
         ),
       BottomSheetItem(
         icon: Icons.delete_outline,
@@ -53,6 +62,9 @@ Future<void> showChatSessionActions(
       await _exportSessions(context, ref, sessions);
     case 'rename':
       _showRenameSheet(context, ref, sessions.first);
+    case 'message_migration':
+      ref.read(chatHistorySelectionProvider.notifier).clear();
+      await showChatMessageMigrationSheet(context, ref, sessions.single);
     case 'delete':
       _confirmDelete(context, ref, sessions);
   }

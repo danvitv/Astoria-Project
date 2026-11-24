@@ -318,7 +318,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 145;
+  int get schemaVersion => 146;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -351,6 +351,7 @@ class AppDatabase extends _$AppDatabase {
       await _installHistoryInvalidation();
       await _installCardEvolutionJobLifecycle();
       await _installChatMessageStorageLifecycle();
+      await _installChatMessageStagingLifecycle();
     },
     onUpgrade: (Migrator m, int from, int to) async {
       await _upgradeV2ToV50(m, from);
@@ -369,6 +370,7 @@ class AppDatabase extends _$AppDatabase {
       await _upgradeV143(m, from);
       await _upgradeV144(m, from);
       await _upgradeV145(m, from);
+      if (from < 146) await _installChatMessageStagingLifecycle();
       // Local v136 repairs missing indexes/triggers and replaces the request
       // capture trigger. Only install current-schema integrity after all
       // historical table rebuilds and data normalization have finished.

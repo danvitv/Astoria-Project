@@ -487,14 +487,14 @@ ORDER BY $orderBy
     required ChatMessage message,
     required int updatedAt,
   }) async {
-    if (await _messageStorage.stateFor(sessionId) != null) {
-      return _appendRowBackedUserMessage(
-        sessionId: sessionId,
-        message: message,
-        updatedAt: updatedAt,
-      );
-    }
     while (true) {
+      if (await _messageStorage.stateFor(sessionId) != null) {
+        return _appendRowBackedUserMessage(
+          sessionId: sessionId,
+          message: message,
+          updatedAt: updatedAt,
+        );
+      }
       final snapshot = await (_db.select(
         _db.chatSessions,
       )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
@@ -511,6 +511,9 @@ ORDER BY $orderBy
             _db.chatSessions,
           )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
           if (current == null) return (retry: false, value: null);
+          if (await _messageStorage.stateFor(sessionId) != null) {
+            return (retry: true, value: null);
+          }
           if (current.messagesJson != snapshot.messagesJson) {
             return (retry: true, value: null);
           }
@@ -556,15 +559,15 @@ ORDER BY $orderBy
     if (expectedPrecedingAssistant.sessionId != sessionId) {
       return null;
     }
-    if (await _messageStorage.stateFor(sessionId) != null) {
-      return _appendRowBackedAcceptedUserMessage(
-        sessionId: sessionId,
-        message: message,
-        expectedPrecedingAssistant: expectedPrecedingAssistant,
-        updatedAt: updatedAt,
-      );
-    }
     while (true) {
+      if (await _messageStorage.stateFor(sessionId) != null) {
+        return _appendRowBackedAcceptedUserMessage(
+          sessionId: sessionId,
+          message: message,
+          expectedPrecedingAssistant: expectedPrecedingAssistant,
+          updatedAt: updatedAt,
+        );
+      }
       final snapshot = await (_db.select(
         _db.chatSessions,
       )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
@@ -575,6 +578,7 @@ ORDER BY $orderBy
         message: message,
         expectedPrecedingAssistant: expectedPrecedingAssistant,
       );
+      if (await _messageStorage.stateFor(sessionId) != null) continue;
       if (prepared == null) return null;
 
       // A retry after a completed transaction must not append the same user
@@ -602,6 +606,9 @@ ORDER BY $orderBy
             _db.chatSessions,
           )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
           if (row == null) return (retry: false, value: null);
+          if (await _messageStorage.stateFor(sessionId) != null) {
+            return (retry: true, value: null);
+          }
           if (row.messagesJson != snapshot.messagesJson) {
             return (retry: true, value: null);
           }

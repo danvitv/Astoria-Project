@@ -214,6 +214,65 @@ void main() {
     },
   );
 
+  for (final rowBacked in [false, true]) {
+    repairTest(
+      'unpublished messages stay out of ${rowBacked ? 'row-backed' : 'legacy'} repair evidence',
+      (f) async {
+        if (rowBacked) {
+          await f.db
+              .into(f.db.chatMessageRows)
+              .insert(
+                ChatMessageRowsCompanion.insert(
+                  sessionId: RepairFixture.session,
+                  storageGeneration: 1,
+                  positionKey: 1,
+                  messageId: 'active',
+                  role: 'user',
+                  messageJson: '{"id":"active","role":"user","content":"kept"}',
+                ),
+              );
+          await f.db
+              .into(f.db.chatMessageStorageRows)
+              .insert(
+                ChatMessageStorageRowsCompanion.insert(
+                  sessionId: RepairFixture.session,
+                  messageCount: const Value(1),
+                ),
+              );
+        }
+
+        final initial = (await f.inspect()).toMetadata();
+        final plan = (await f.correction())!;
+        final stagedId = await f.db
+            .into(f.db.chatMessageRows)
+            .insert(
+              ChatMessageRowsCompanion.insert(
+                sessionId: RepairFixture.session,
+                storageGeneration: rowBacked ? 2 : 1,
+                positionKey: 1,
+                messageId: 'unpublished',
+                role: 'user',
+                // This would trip the per-row inspection limit if read at all.
+                messageJson: jsonEncode({
+                  'id': 'unpublished',
+                  'role': 'user',
+                  'content': 'x' * 65536,
+                }),
+              ),
+            );
+        expect((await f.inspect()).toMetadata(), initial);
+        final receipt = await f.apply(plan);
+        expect(receipt?.outcome, SessionRepairOutcome.applied);
+
+        // Removing a staged copy is also not a source change for Undo.
+        await (f.db.delete(
+          f.db.chatMessageRows,
+        )..where((r) => r.rowId.equals(stagedId))).go();
+        expect((await f.undo(receipt!))?.outcome, SessionRepairOutcome.undone);
+      },
+    );
+  }
+
   repairTest(
     'invalid/partial/empty values and unknown/protected keys have no effect',
     (f) async {

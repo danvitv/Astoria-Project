@@ -148,9 +148,24 @@ final class _RepairRawStore {
     // Message rows replaced one legacy aggregate row. Keep the total image and
     // per-row byte fences, but do not turn the generic 64-row relation bound
     // into an accidental 64-message chat limit.
-    final rowLimit = identical(table, db.chatMessageRows)
-        ? maxMessageRows
-        : maxRows;
+    final isMessageRows = identical(table, db.chatMessageRows);
+    final rowLimit = isMessageRows ? maxMessageRows : maxRows;
+    // Only published messages are evidence. Apply this predicate before the
+    // bounds and reads so staged copies cannot affect the stamp or byte budget.
+    // With no storage row the subquery returns NULL, matching no message rows.
+    final activeGeneration = isMessageRows
+        ? '''
+      AND storage_generation = (
+        SELECT active_generation FROM chat_message_storage_rows
+        WHERE session_id IS ? COLLATE BINARY
+      )'''
+        : '';
+    final scope = '${q(column)} IS ? COLLATE BINARY $activeGeneration';
+    final variables = [
+      Variable.withString(id),
+      if (isMessageRows) Variable.withString(id),
+    ];
+    final readsFrom = {table, if (isMessageRows) db.chatMessageStorageRows};
     final schema = await checked(
       current,
       () => db
@@ -174,9 +189,9 @@ final class _RepairRawStore {
       current,
       () => db
           .customSelect(
-            'SELECT ($size) AS bytes FROM ${q(table.actualTableName)} WHERE ${q(column)} IS ? COLLATE BINARY LIMIT ${rowLimit + 1}',
-            variables: [Variable<String>(id)],
-            readsFrom: {table},
+            'SELECT ($size) AS bytes FROM ${q(table.actualTableName)} WHERE $scope LIMIT ${rowLimit + 1}',
+            variables: variables,
+            readsFrom: readsFrom,
           )
           .get(),
     );
@@ -194,9 +209,9 @@ final class _RepairRawStore {
       current,
       () => db
           .customSelect(
-            'SELECT $order FROM ${q(table.actualTableName)} WHERE ${q(column)} IS ? COLLATE BINARY AND ($size) <= $maxRowBytes ORDER BY $order LIMIT ${rowLimit + 1}',
-            variables: [Variable<String>(id)],
-            readsFrom: {table},
+            'SELECT $order FROM ${q(table.actualTableName)} WHERE $scope AND ($size) <= $maxRowBytes ORDER BY $order LIMIT ${rowLimit + 1}',
+            variables: variables,
+            readsFrom: readsFrom,
           )
           .get(),
     );

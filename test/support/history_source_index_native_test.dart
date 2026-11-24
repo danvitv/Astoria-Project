@@ -115,7 +115,7 @@ void main() {
       final migrated = AppDatabase.fixedNativeFile(File(f.sourcePath));
       try {
         await migrated.customSelect('SELECT 1').get();
-        expect(migrated.schemaVersion, 145);
+        expect(migrated.schemaVersion, 146);
         expect(migrated.allTables.length, 73);
         final before =
             (await migrated
@@ -237,11 +237,11 @@ void main() {
         );
         try {
           await migrated.customSelect('SELECT 1').get();
-          expect(migrated.schemaVersion, 145);
+          expect(migrated.schemaVersion, 146);
           expect(
             (await migrated.customSelect('PRAGMA user_version').getSingle())
                 .read<int>('user_version'),
-            145,
+            146,
           );
           expect(migrated.allTables.length, 73);
           expect(
