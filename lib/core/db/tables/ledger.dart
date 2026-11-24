@@ -261,6 +261,89 @@ class LedgerReconciliationEffects extends Table {
   ];
 }
 
+/// Compact, lossless reconciliation history staged per session. A baseline is
+/// the state before ordinal 1; each run stores an external-state bridge and its
+/// exact before→after effect delta. Legacy v1 effects remain authoritative until
+/// the session publication marker is set by the migration repository.
+@DataClassName('ReconciliationStateStorageRow')
+class ReconciliationStateStorageRows extends Table {
+  @override
+  String get tableName => 'reconciliation_state_storage_rows';
+
+  TextColumn get sessionId => text()();
+  IntColumn get formatVersion => integer()();
+  IntColumn get migratedRunCount => integer().withDefault(const Constant(0))();
+  BoolColumn get isPublished => boolean().withDefault(const Constant(false))();
+  IntColumn get updatedAt => integer().withDefault(const Constant(0))();
+
+  @override
+  Set<Column> get primaryKey => {sessionId};
+
+  @override
+  List<String> get customConstraints => [
+    'CHECK (format_version > 0 AND migrated_run_count >= 0)',
+  ];
+}
+
+@DataClassName('ReconciliationStateCheckpointRow')
+@TableIndex(
+  name: 'idx_reconciliation_state_checkpoint_session_ordinal',
+  columns: {#sessionId, #runOrdinal},
+  unique: true,
+)
+class ReconciliationStateCheckpointRows extends Table {
+  @override
+  String get tableName => 'reconciliation_state_checkpoint_rows';
+
+  TextColumn get id => text()();
+  TextColumn get sessionId => text()();
+  IntColumn get runOrdinal => integer()();
+  TextColumn get ledgerJson => text()();
+  TextColumn get knowledgeJson => text()();
+  TextColumn get stateHash => text()();
+  IntColumn get createdAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+
+  @override
+  List<String> get customConstraints => [
+    'CHECK (run_ordinal >= 0 AND ledger_json <> \'\' '
+        'AND knowledge_json <> \'\' AND state_hash <> \'\')',
+  ];
+}
+
+@DataClassName('ReconciliationStateTransitionRow')
+@TableIndex(
+  name: 'idx_reconciliation_state_transition_session_ordinal',
+  columns: {#sessionId, #runOrdinal},
+  unique: true,
+)
+class ReconciliationStateTransitionRows extends Table {
+  @override
+  String get tableName => 'reconciliation_state_transition_rows';
+
+  TextColumn get runId => text()();
+  TextColumn get sessionId => text()();
+  IntColumn get runOrdinal => integer()();
+  TextColumn get bridgeDeltaJson => text()();
+  TextColumn get effectDeltaJson => text()();
+  TextColumn get beforeStateHash => text()();
+  TextColumn get afterStateHash => text()();
+  TextColumn get effectsHash => text()();
+  IntColumn get createdAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {runId};
+
+  @override
+  List<String> get customConstraints => [
+    'CHECK (run_ordinal > 0 AND bridge_delta_json <> \'\' '
+        'AND effect_delta_json <> \'\' AND before_state_hash <> \'\' '
+        'AND after_state_hash <> \'\' AND effects_hash <> \'\')',
+  ];
+}
+
 @DataClassName('LedgerReconciliationRunInvalidationRow')
 class LedgerReconciliationRunInvalidations extends Table {
   @override

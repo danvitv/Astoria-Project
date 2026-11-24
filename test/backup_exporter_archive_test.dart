@@ -7,11 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_repo.dart';
 import 'package:glaze_flutter/core/services/backup/archive_stream.dart';
 import 'package:glaze_flutter/core/services/backup/backup_exporter.dart';
+import 'package:glaze_flutter/core/services/backup/backup_cancel.dart';
 import 'package:glaze_flutter/core/services/backup/backup_secrets.dart';
 import 'package:glaze_flutter/core/services/backup/flutter_backup_importer.dart';
 import 'package:glaze_flutter/core/services/image_storage_service.dart';
+import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 
 void main() {
   late AppDatabase db;
@@ -30,6 +33,199 @@ void main() {
     if (await tempDir.exists()) {
       await tempDir.delete(recursive: true);
     }
+  });
+
+  const sessionId = 'session';
+  const runId = 'run';
+  const compactTables = [
+    'reconciliation_state_storage_rows',
+    'reconciliation_state_checkpoint_rows',
+    'reconciliation_state_transition_rows',
+  ];
+
+  Future<({Map<String, dynamic> legacy, LedgerReconciliationEffectRow effect})>
+  seedPublishedEffect() async {
+    await db
+        .into(db.chatSessions)
+        .insert(
+          ChatSessionsCompanion.insert(
+            sessionId: sessionId,
+            characterId: 'character',
+            sessionIndex: 0,
+            messagesJson:
+                '[{"id":"message","role":"assistant","content":"canonical","swipes":["canonical"],"agentSwipes":[]}]',
+          ),
+        );
+    final repo = LedgerReconciliationRunRepo(db);
+    final run = LedgerReconciliationRun(
+      id: runId,
+      sessionId: sessionId,
+      ordinal: 1,
+      anchors: [
+        ReconciliationAnchor(
+          messageId: 'message',
+          swipeId: 0,
+          agentSwipeId: 0,
+          role: 'assistant',
+          contentHash: computeHash('canonical'),
+        ),
+      ],
+      acceptedManifestRefs: const [],
+      effectiveCanonStamp: 'stamp',
+      effectiveCanonRevision: 1,
+      effectiveCanonHash: 'canon',
+      canonicalResult: const {'facts': <String>[]},
+      predecessorChainHash: '',
+      contractVersion: 1,
+      opsApplied: const [],
+      createdAt: 1,
+    );
+    expect(await repo.append(run), isA<ReconciliationRunAppended>());
+    await repo.recordEffect(
+      runId: runId,
+      sessionId: sessionId,
+      before: const ReconciliationStateSnapshot(
+        ledgerJson: '[]',
+        knowledgeJson: '[{"id":"prior"}]',
+      ),
+      after: const ReconciliationStateSnapshot(
+        ledgerJson: '[]',
+        knowledgeJson: '[{"id":"updated"}]',
+      ),
+      createdAt: 123,
+    );
+    final legacy =
+        (await db
+                .customSelect('SELECT * FROM ledger_reconciliation_effects')
+                .getSingle())
+            .data;
+    final expected = (await repo.readEffect(runId))!;
+    expect(await repo.stageNextReconciliationEffect(sessionId), isTrue);
+    expect(await repo.publishStagedReconciliation(sessionId), isTrue);
+    expect(
+      (await db.select(db.ledgerReconciliationEffects).getSingle())
+          .beforeKnowledgeJson,
+      '[]',
+    );
+    return (legacy: legacy, effect: expected);
+  }
+
+  test('compacted effects export and restore as exact legacy rows', () async {
+    const effectPath = 'tables/ledger_reconciliation_effects.jsonl';
+    final (:legacy, effect: expected) = await seedPublishedEffect();
+
+    final file = await BackupExporter(db, imageStorage).buildArchive(tempDir);
+    final input = InputFileStream(file.path);
+    final decoded = ZipDecoder().decodeStream(input);
+    final partial = Archive();
+    try {
+      final manifestBytes = decoded.findFile('manifest.json')!.readBytes()!;
+      final manifest = jsonDecode(utf8.decode(manifestBytes)) as Map;
+      expect(manifest['schemaVersion'], 15);
+      for (final table in compactTables) {
+        expect(manifest['tables'], isNot(contains(table)));
+        expect(decoded.findFile('tables/$table.jsonl'), isNull);
+      }
+      final entry = decoded.findFile(effectPath)!;
+      final line = await readArchiveFileLines(entry).single;
+      expect(jsonDecode(line), legacy);
+
+      // Restore only effects, so chat deletion cannot clear compact state for us.
+      partial.addFile(ArchiveFile.bytes('manifest.json', manifestBytes));
+      partial.addFile(ArchiveFile.bytes(effectPath, utf8.encode('$line\n')));
+      partial.addFile(
+        ArchiveFile.bytes(
+          'tables/${compactTables.first}.jsonl',
+          utf8.encode(
+            '{"session_id":"$sessionId","format_version":1,"is_published":1}\n',
+          ),
+        ),
+      );
+    } finally {
+      await decoded.clear();
+      await input.close();
+    }
+    final restore = File('${tempDir.path}/partial.glz');
+    await restore.writeAsBytes(ZipEncoder().encode(partial));
+    await FlutterBackupImporter(
+      db,
+      imageStorage,
+    ).importFromZipFile(restore.path);
+    for (final table in compactTables) {
+      expect(await db.customSelect('SELECT * FROM $table').get(), isEmpty);
+    }
+    expect(
+      await db.select(db.ledgerReconciliationEffects).getSingle(),
+      expected,
+    );
+    expect(await LedgerReconciliationRunRepo(db).readEffect(runId), expected);
+  });
+
+  test('cancelling restore after chat replacement preserves compact Ledger',
+      () async {
+    final (:effect, legacy: _) = await seedPublishedEffect();
+    final file = await BackupExporter(db, imageStorage).buildArchive(tempDir);
+    final beforeChat = await db.select(db.chatSessions).getSingle();
+    var sawChats = false;
+    var cancelled = false;
+    final token = ImportCancellationToken.wrap(
+      isCancelled: () => cancelled,
+      check: () {
+        if (cancelled) throw const ImportCancelledException();
+      },
+    );
+    await expectLater(
+      FlutterBackupImporter(db, imageStorage, token).importFromZipFile(
+        file.path,
+        onProgress: (stage) {
+          if (stage == 'Importing chat_sessions...') sawChats = true;
+          if (stage == 'Importing ledger_reconciliation_effects...') {
+            expect(sawChats, isTrue);
+            cancelled = true;
+          }
+        },
+      ),
+      throwsA(isA<ImportCancelledException>()),
+    );
+    expect(cancelled, isTrue);
+    expect(await db.select(db.chatSessions).getSingle(), beforeChat);
+    expect(
+      (await db.select(db.reconciliationStateStorageRows).getSingle())
+          .isPublished,
+      isTrue,
+    );
+    expect(await LedgerReconciliationRunRepo(db).readEffect(runId), effect);
+  });
+
+  test('neither backup format can import a publication ticket', () async {
+    const ticketTable = 'reconciliation_publication_ticket';
+    final importer = FlutterBackupImporter(db, imageStorage);
+    await db.customStatement("INSERT INTO $ticketTable VALUES (1, 'local')");
+    final archive = Archive()
+      ..addFile(ArchiveFile.bytes(
+        'manifest.json',
+        utf8.encode('{"schemaVersion":15}'),
+      ))
+      ..addFile(ArchiveFile.bytes(
+        'tables/$ticketTable.jsonl',
+        utf8.encode('{"singleton":1,"token":"from-zip"}\n'),
+      ));
+    final file = File('${tempDir.path}/publication-ticket.glz');
+    await file.writeAsBytes(ZipEncoder().encode(archive));
+    Future<String> readTicket() async => (await db
+            .customSelect('SELECT token FROM $ticketTable')
+            .getSingle())
+        .read<String>('token');
+    await importer.importFromZipFile(file.path);
+    expect(await readTicket(), 'local');
+    await importer.importFromLegacyJson({
+      'tables': {
+        ticketTable: [
+          {'singleton': 1, 'token': 'from-legacy'},
+        ],
+      },
+    });
+    expect(await readTicket(), 'local');
   });
 
   test(

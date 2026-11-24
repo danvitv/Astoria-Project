@@ -6,10 +6,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/repositories/chat_message_migration_repo.dart';
 import '../../../core/state/db_provider.dart';
+import 'chat_open_ledger_migration.dart';
 
 const chatOpenMigrationEnabled = bool.fromEnvironment(
   'ASTORIA_CHAT_AUTOMIGRATION',
   defaultValue: true,
+);
+// Opt in for device rehearsal before enabling automatic snapshot retirement.
+const chatOpenLedgerMigrationEnabled = bool.fromEnvironment(
+  'ASTORIA_LEDGER_AUTOMIGRATION',
 );
 
 typedef ChatOpenMigrationRunner =
@@ -41,11 +46,15 @@ class ChatOpenMigration extends ConsumerStatefulWidget {
     required this.sessionId,
     required this.child,
     this.onBlockingChanged,
+    this.migrateMessages = chatOpenMigrationEnabled,
+    this.migrateLedger = chatOpenLedgerMigrationEnabled,
   });
 
   final String? sessionId;
   final Widget child;
   final ValueChanged<bool>? onBlockingChanged;
+  final bool migrateMessages;
+  final bool migrateLedger;
 
   @override
   ConsumerState<ChatOpenMigration> createState() => _ChatOpenMigrationState();
@@ -58,6 +67,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   bool _blocking = false;
   bool _preparing = false;
   bool _failed = false;
+  bool _ledgerPhase = false;
   bool _finishedForSession = false;
   int _copied = 0;
   int _total = 0;
@@ -108,7 +118,11 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
 
   void _schedule() {
     final id = widget.sessionId;
-    if (id == null || _started || _finishedForSession || !_isForeground) {
+    if (id == null ||
+        _started ||
+        _finishedForSession ||
+        !_isForeground ||
+        (!widget.migrateMessages && !widget.migrateLedger)) {
       return;
     }
     final epoch = _epoch;
@@ -116,8 +130,9 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
       if (!mounted || _started || epoch != _epoch) return;
       _started = true;
       _failed = false;
+      _ledgerPhase = false;
       _preparing = true;
-      _setBlocking(true);
+      _setBlocking(widget.migrateMessages);
       unawaited(_run(id, epoch));
     });
     _binding.ensureVisualUpdate();
@@ -125,28 +140,40 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
 
   Future<void> _run(String id, int epoch) async {
     try {
-      await _binding.endOfFrame;
+      if (widget.migrateMessages) await _binding.endOfFrame;
       if (!mounted || epoch != _epoch) return;
-      final result = await ref.read(chatOpenMigrationRunnerProvider)(
-        id,
-        () => !mounted || epoch != _epoch || !_isForeground,
-        (copied, total) {
-          if (!mounted || epoch != _epoch) return;
-          setState(() {
-            _preparing = false;
-            _copied = copied;
-            _total = total;
-          });
-        },
-      );
-      if (!mounted || epoch != _epoch) return;
-      if (result != ChatMessageMigrationStatus.rows) {
-        _failed = true;
-      } else {
-        _failed = false;
+      bool shouldPause() => !mounted || epoch != _epoch || !_isForeground;
+      void progress(int copied, int total) {
+        if (shouldPause()) return;
+        setState(() {
+          _preparing = false;
+          _copied = copied;
+          _total = total;
+        });
+        if (_ledgerPhase) _setBlocking(true);
       }
+
+      if (widget.migrateMessages) {
+        final result = await ref.read(chatOpenMigrationRunnerProvider)(
+          id,
+          shouldPause,
+          progress,
+        );
+        if (shouldPause()) return;
+        _failed = result != ChatMessageMigrationStatus.rows;
+      }
+      if (_failed || !widget.migrateLedger) return;
+      _ledgerPhase = true;
+      _setBlocking(false);
+      await ref.read(chatOpenLedgerMigrationRunnerProvider)(
+        id,
+        shouldPause,
+        progress,
+      );
     } catch (_) {
-      if (mounted && epoch == _epoch) _failed = true;
+      // Ledger keeps the old reader until verified publication; a failed
+      // best-effort attempt must never prevent entering the chat.
+      if (mounted && epoch == _epoch && !_ledgerPhase) _failed = true;
     } finally {
       if (mounted && epoch == _epoch) {
         _started = true;
@@ -162,6 +189,10 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   }
 
   void _continueLegacy() {
+    if (_ledgerPhase) {
+      _epoch++;
+      _finishedForSession = true;
+    }
     _failed = false;
     _setBlocking(false);
   }
@@ -185,7 +216,10 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   Widget build(BuildContext context) {
     if (!_blocking) return widget.child;
     final scheme = Theme.of(context).colorScheme;
-    final progress = _total > 0 ? (_copied / _total).clamp(0.0, 1.0) : null;
+    final verifyingLedger = _ledgerPhase && _copied >= _total;
+    final progress = _total > 0 && !verifyingLedger
+        ? (_copied / _total).clamp(0.0, 1.0)
+        : null;
     return Focus(
       autofocus: true,
       onKeyEvent: (_, _) => KeyEventResult.handled,
@@ -216,7 +250,17 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
                       LinearProgressIndicator(value: progress),
                       const SizedBox(height: 12),
                       Text(
-                        _preparing || _total == 0
+                        _ledgerPhase
+                            ? (verifyingLedger
+                                  ? 'chat_message_migration.ledger_verifying'
+                                        .tr()
+                                  : 'chat_message_migration.ledger_progress'.tr(
+                                      namedArgs: {
+                                        'copied': '$_copied',
+                                        'total': '$_total',
+                                      },
+                                    ))
+                            : _preparing || _total == 0
                             ? 'chat_message_migration.blocking_preparing'.tr()
                             : 'chat_message_migration.progress'.tr(
                                 namedArgs: {
@@ -233,12 +277,17 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
                           textAlign: TextAlign.center,
                           style: TextStyle(color: scheme.error),
                         ),
+                      ],
+                      if (_failed || _ledgerPhase) ...[
                         const SizedBox(height: 14),
                         TextButton(
                           key: const ValueKey('continue-legacy'),
                           onPressed: _continueLegacy,
                           child: Text(
-                            'chat_message_migration.continue_legacy'.tr(),
+                            (_ledgerPhase
+                                    ? 'chat_message_migration.ledger_continue'
+                                    : 'chat_message_migration.continue_legacy')
+                                .tr(),
                           ),
                         ),
                       ],

@@ -1,5 +1,11 @@
 part of '../support_source_text_repo.dart';
 
+const _reconciliationRunColumns =
+    'id,session_id,ordinal,start_message_id,start_swipe_id,start_agent_swipe_id,end_message_id,'
+    'end_swipe_id,end_agent_swipe_id,anchors_json,range_hash,accepted_manifest_refs_json,'
+    'effective_canon_stamp,effective_canon_revision,effective_canon_hash,canonical_result_json,'
+    'content_hash,predecessor_chain_hash,chain_hash,contract_version,ops_applied_json,created_at';
+
 const _reconciliationTables = <_NavTable>[
   _NavTable(
     'ledger_reconciliation_checkpoints',
@@ -10,10 +16,7 @@ const _reconciliationTables = <_NavTable>[
   _NavTable(
     'reconciliation_successful_runs',
     'session_id',
-    'id,session_id,ordinal,start_message_id,start_swipe_id,start_agent_swipe_id,end_message_id,'
-        'end_swipe_id,end_agent_swipe_id,anchors_json,range_hash,accepted_manifest_refs_json,'
-        'effective_canon_stamp,effective_canon_revision,effective_canon_hash,canonical_result_json,'
-        'content_hash,predecessor_chain_hash,chain_hash,contract_version,ops_applied_json,created_at',
+    _reconciliationRunColumns,
     {'results', 'evidence'},
   ),
   _NavTable(
@@ -44,6 +47,106 @@ String _navCanonicalJson(Object? value) => jsonEncode(_navCanonical(value));
 String _navHash(String raw) => sha256.convert(utf8.encode(raw)).toString();
 
 extension _NavReconciliation on SupportSourceNavigationRepo {
+  /// Called in the same snapshot as the physical row read. Admit every compact
+  /// input by SQLite byte length before the owner hydrates or decodes it, then
+  /// also charge for the full v1 projection (including unchanged rows).
+  Future<Map<String, Object?>> _readReconciliationEffect(
+    String session,
+    Map<String, Object?> row,
+    int byteLimit,
+  ) async {
+    final runId = _shape.id(row['run_id']);
+    final sessionArg = Variable.withString(session);
+    String size(String columns) =>
+        columns.split(',').map((c) => 'coalesce(octet_length($c),0)').join('+');
+    final marker = await _sql(
+      'SELECT ${size('session_id,format_version,migrated_run_count,is_published,updated_at')} AS bytes '
+      'FROM reconciliation_state_storage_rows '
+      'WHERE session_id = ? AND is_published = 1',
+      [sessionArg],
+    );
+    final run = await _sql(
+      'SELECT ordinal${marker.isEmpty ? '' : ', ${size(_reconciliationRunColumns)} AS bytes'} '
+      'FROM reconciliation_successful_runs WHERE session_id = ? AND id = ?',
+      [sessionArg, Variable.withString(runId)],
+    );
+    if (run.length != 1) _shape.bad();
+    if (marker.isEmpty) return row;
+
+    var bytes =
+        (row['_native_bytes'] as int) +
+        run.single.read<int>('bytes') +
+        marker.single.read<int>('bytes');
+    void admit(int extra) {
+      bytes += extra;
+      if (bytes > byteLimit) _fail(SupportSourceReadFailure.tooLarge);
+    }
+
+    admit(0);
+    final ordinal = run.single.read<int>('ordinal');
+    final compact = await _sql(
+      '''
+      SELECT 1 FROM reconciliation_state_transition_rows t
+      JOIN reconciliation_state_storage_rows m USING (session_id)
+      WHERE t.session_id = ? AND t.run_id = ? AND t.run_ordinal = ?
+        AND m.is_published = 1 AND t.run_ordinal <= m.migrated_run_count
+    ''',
+      [sessionArg, Variable.withString(runId), Variable.withInt(ordinal)],
+    );
+    if (compact.isEmpty) {
+      // Legacy tails and late gap fills are admitted by physical row size.
+      // Still ask the owner to reject missing compact evidence.
+      if (await LedgerReconciliationRunRepo(_db).readEffectInSnapshot(runId) ==
+          null) {
+        _shape.bad();
+      }
+      return row;
+    }
+    final checkpoint = await _sql(
+      'SELECT run_ordinal, ${size('id,session_id,run_ordinal,ledger_json,knowledge_json,state_hash,created_at')} AS bytes '
+      'FROM reconciliation_state_checkpoint_rows WHERE session_id = ? AND run_ordinal < ? '
+      'ORDER BY run_ordinal DESC LIMIT 1',
+      [sessionArg, Variable.withInt(ordinal)],
+    );
+    if (checkpoint.length != 1) _shape.bad();
+    final start = checkpoint.single.read<int>('run_ordinal');
+    const interval =
+        LedgerReconciliationRunRepo.reconciliationCheckpointInterval;
+    if (start < 0 || ordinal - start > interval) _shape.bad();
+    admit(checkpoint.single.read<int>('bytes'));
+    final transitions = await _sql(
+      'SELECT ${size('run_id,session_id,run_ordinal,bridge_delta_json,effect_delta_json,before_state_hash,after_state_hash,effects_hash,created_at')} AS bytes '
+      'FROM reconciliation_state_transition_rows WHERE session_id = ? AND run_ordinal > ? AND run_ordinal <= ? '
+      'ORDER BY run_ordinal LIMIT ${interval + 1}',
+      [sessionArg, Variable.withInt(start), Variable.withInt(ordinal)],
+    );
+    if (transitions.length != ordinal - start) _shape.bad();
+    for (final transition in transitions) {
+      admit(transition.read<int>('bytes'));
+    }
+    final effect = await LedgerReconciliationRunRepo(
+      _db,
+    ).readEffectInSnapshot(runId);
+    _guard();
+    _rootValidation?._check();
+    if (effect == null || effect.sessionId != session) _shape.bad();
+    final states = {
+      'before_ledger_json': effect.beforeLedgerJson,
+      'after_ledger_json': effect.afterLedgerJson,
+      'before_knowledge_json': effect.beforeKnowledgeJson,
+      'after_knowledge_json': effect.afterKnowledgeJson,
+    };
+    final expansion = states.entries.fold<int>(
+      0,
+      (sum, e) =>
+          sum +
+          utf8.encode(e.value).length -
+          utf8.encode(row[e.key] as String).length,
+    );
+    if (expansion > 0) admit(expansion);
+    return {...row, ...states, '_native_bytes': bytes};
+  }
+
   Future<List<nav.DataRecord>> _reconciliationUnits(
     _NavSource source,
     _NavTable table,
@@ -119,16 +222,6 @@ extension _NavReconciliation on SupportSourceNavigationRepo {
       case 'reconciliation_successful_runs':
         return _runUnits(source, row, prefix);
       case 'ledger_reconciliation_effects':
-        final related = await _sql(
-          'SELECT ordinal FROM reconciliation_successful_runs '
-          'WHERE session_id = ? AND id = ? LIMIT 1',
-          [
-            Variable.withString(source.observation.key.nativeId),
-            Variable.withString(row['run_id'] as String),
-          ],
-        );
-        _guard();
-        if (related.isEmpty) _shape.bad();
         return _effectUnits(source, row, prefix);
       case 'reconciliation_run_invalidations':
         _shape.fields(

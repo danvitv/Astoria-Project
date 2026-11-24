@@ -22,6 +22,239 @@ void main() {
   });
   tearDown(() => db.close());
 
+  test('staging resumes by ordinal and reconstructs a bridged effect', () async {
+    await _seedSession(db);
+    final first = _run();
+    final second = _run(
+      id: 'run-2',
+      ordinal: 2,
+      predecessor: first.chainHash,
+      result: const {
+        'facts': ['second'],
+      },
+    );
+    const empty = ReconciliationStateSnapshot(
+      ledgerJson: '[]',
+      knowledgeJson: '[]',
+    );
+    const external = ReconciliationStateSnapshot(
+      ledgerJson: '[]',
+      knowledgeJson: '[{"id":"external"}]',
+    );
+    for (final run in [first, second]) {
+      expect(await repo.append(run), isA<ReconciliationRunAppended>());
+      await repo.recordEffect(
+        runId: run.id,
+        sessionId: 'session',
+        before: run.ordinal == 1 ? empty : external,
+        after: empty,
+        createdAt: run.ordinal,
+      );
+    }
+    final expected = await repo.readEffect(second.id);
+    expect(await repo.stageNextReconciliationEffect('session'), isTrue);
+    repo = LedgerReconciliationRunRepo(db);
+    expect(await repo.stageNextReconciliationEffect('session'), isTrue);
+    expect(await repo.stageNextReconciliationEffect('session'), isFalse);
+    final marker = await db
+        .select(db.reconciliationStateStorageRows)
+        .getSingle();
+    expect(marker.migratedRunCount, 2);
+    expect(marker.isPublished, isFalse);
+    expect(await repo.readEffect(second.id), expected);
+
+    // Replacing an input with identical bytes must still invalidate the
+    // verification. A count/hash comparison alone would miss this race.
+    for (final mutation in [
+      '''UPDATE reconciliation_state_checkpoint_rows
+           SET ledger_json = ledger_json WHERE session_id = 'session' ''',
+      '''INSERT OR REPLACE INTO ledger_reconciliation_effects
+           SELECT * FROM ledger_reconciliation_effects WHERE run_id = 'run-2' ''',
+      '''DELETE FROM reconciliation_state_transition_rows WHERE run_id = 'run-2' ''',
+    ]) {
+      final transition = await (db.select(
+        db.reconciliationStateTransitionRows,
+      )..where((t) => t.runId.equals(second.id))).getSingle();
+      expect(
+        await repo.publishStagedReconciliation(
+          'session',
+          onVerified: () => db.customStatement(mutation),
+        ),
+        isFalse,
+      );
+      expect(
+        (await db.select(db.reconciliationStateStorageRows).getSingle())
+            .isPublished,
+        isFalse,
+      );
+      expect(await repo.readEffect(second.id), expected);
+      await db
+          .into(db.reconciliationStateTransitionRows)
+          .insertOnConflictUpdate(transition);
+    }
+
+    var paused = false;
+    expect(
+      await repo.publishStagedReconciliation(
+        'session',
+        shouldPause: () => paused,
+        onVerified: () async {
+          paused = true;
+        },
+      ),
+      isFalse,
+    );
+    expect(await repo.readEffect(second.id), expected);
+
+    // Fail after the marker flips and after SQLite has begun retirement.
+    await db.customStatement('''
+        CREATE TEMP TRIGGER deny_retirement BEFORE UPDATE
+        ON ledger_reconciliation_effects WHEN NEW.run_id = 'run-2'
+        BEGIN SELECT RAISE(ABORT, 'injected retirement failure'); END
+      ''');
+    await expectLater(
+      repo.publishStagedReconciliation('session'),
+      throwsA(anything),
+    );
+    expect(
+      (await db.select(db.reconciliationStateStorageRows).getSingle())
+          .isPublished,
+      isFalse,
+    );
+    expect(await repo.readEffect(second.id), expected);
+    await db.customStatement('DROP TRIGGER deny_retirement');
+    expect(await repo.publishStagedReconciliation('session'), isTrue);
+    expect(await repo.readEffect(second.id), expected);
+    final retired = await (db.select(
+      db.ledgerReconciliationEffects,
+    )..where((row) => row.runId.equals(second.id))).getSingle();
+    expect(retired.beforeKnowledgeJson, '[]');
+    expect(retired.beforeStateHash, expected!.beforeStateHash);
+
+    final third = _run(
+      id: 'run-3',
+      ordinal: 3,
+      predecessor: second.chainHash,
+      result: const {
+        'facts': ['third'],
+      },
+    );
+    expect(await repo.append(third), isA<ReconciliationRunAppended>());
+    await repo.recordEffect(
+      runId: third.id,
+      sessionId: 'session',
+      before: external,
+      after: empty,
+      createdAt: 3,
+    );
+    expect(
+      (await repo.readEffect(third.id))!.beforeKnowledgeJson,
+      external.knowledgeJson,
+    );
+    await (db.delete(
+      db.reconciliationStateTransitionRows,
+    )..where((t) => t.runId.equals(first.id))).go();
+    await expectLater(repo.readEffect(second.id), throwsStateError);
+  });
+
+  test(
+    'publication preserves historical gaps and accepts later full effects',
+    () async {
+      await _seedSession(db);
+      final first = _run();
+      final second = _run(
+        id: 'run-2',
+        ordinal: 2,
+        predecessor: first.chainHash,
+        result: const {
+          'facts': ['second'],
+        },
+      );
+      for (final run in [first, second]) {
+        expect(await repo.append(run), isA<ReconciliationRunAppended>());
+      }
+      const state = ReconciliationStateSnapshot(
+        ledgerJson: '[]',
+        knowledgeJson: '[{"id":"existing"}]',
+      );
+      Future<void> record(String id) => repo.recordEffect(
+        runId: id,
+        sessionId: 'session',
+        before: state,
+        after: state,
+        createdAt: 1,
+      );
+      await record(second.id);
+      final expected = await repo.readEffect(second.id);
+      expect(await repo.stageNextReconciliationEffect('session'), isTrue);
+      expect(await repo.stageNextReconciliationEffect('session'), isTrue);
+      expect(await repo.publishStagedReconciliation('session'), isTrue);
+      expect(await repo.readEffect(first.id), isNull);
+      expect(await repo.readEffect(second.id), expected);
+      await record(first.id);
+      expect(
+        (await repo.readEffect(first.id))!.beforeKnowledgeJson,
+        state.knowledgeJson,
+      );
+      expect(await repo.readEffect(second.id), expected);
+    },
+  );
+
+  test(
+    'compact writes preserve a legacy sync tail and restart after a gap',
+    () async {
+      await _seedSession(db);
+      final state = ReconciliationStateSnapshot(
+        ledgerJson: '[]',
+        knowledgeJson: '[{"id":"fact","text":"${'x' * 4096}"}]',
+      );
+      var predecessor = '';
+      for (var ordinal = 1; ordinal <= 5; ordinal++) {
+        final run = _run(
+          id: 'write-$ordinal',
+          ordinal: ordinal,
+          predecessor: predecessor,
+          result: {
+            'facts': ['$ordinal'],
+          },
+        );
+        expect(await repo.append(run), isA<ReconciliationRunAppended>());
+        predecessor = run.chainHash;
+        if (ordinal == 3) continue;
+        await repo.recordEffect(
+          runId: run.id,
+          sessionId: 'session',
+          before: state,
+          after: state,
+          createdAt: ordinal,
+          preferCompact: ordinal != 2,
+        );
+        final physical = await (db.select(
+          db.ledgerReconciliationEffects,
+        )..where((row) => row.runId.equals(run.id))).getSingle();
+        expect(
+          physical.beforeKnowledgeJson,
+          ordinal == 2 ? state.knowledgeJson : '[]',
+        );
+        expect(
+          (await repo.readEffect(run.id))!.beforeKnowledgeJson,
+          state.knowledgeJson,
+        );
+      }
+      expect(await repo.readEffect('write-3'), isNull);
+      expect(
+        (await repo.readEffect('write-2'))!.afterKnowledgeJson,
+        state.knowledgeJson,
+      );
+      await expectLater(
+        db.transaction(
+          () => repo.readEffectInSnapshot('write-5', replayByteLimit: 128),
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('appends genesis at ordinal one, replays exactly, and chains', () async {
     await _seedSession(db);
     final first = _run();

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../db/app_db.dart';
 import '../../db/repositories/backup_export_repo.dart';
+import '../../db/repositories/ledger_reconciliation_run_repo.dart';
 import '../file_export_service.dart';
 import '../image_storage_service.dart';
 import 'backup_archive_writer.dart';
@@ -149,7 +150,10 @@ Future<String> _buildInWorker(
 ) => db.computeWithDatabase(
   connect: AppDatabase.backupReader,
   computation: (workerDb) =>
-      BackupArchiveWriter(BackupExportRepo(workerDb)).build(
+      BackupArchiveWriter(
+        BackupExportRepo(workerDb),
+        LedgerReconciliationRunRepo(workerDb),
+      ).build(
         directory: directory,
         imageDirectory: imageDirectory,
         tableNames: BackupExporter.tableNames,

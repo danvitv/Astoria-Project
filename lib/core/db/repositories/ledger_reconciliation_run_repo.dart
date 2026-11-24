@@ -7,6 +7,7 @@ import '../../utils/cast_helpers.dart';
 import '../app_db.dart';
 import 'chat_message_storage_repo.dart';
 import 'lorebook_use_manifest_repo.dart';
+import 'reconciliation_state_delta_codec.dart';
 
 /// A versioned, exact projection of one message variation.
 final class ReconciliationAnchor {
@@ -905,23 +906,10 @@ class LedgerReconciliationRunRepo {
       }
       return;
     }
-    await _db
-        .into(_db.ledgerReconciliationEffects)
-        .insert(
-          LedgerReconciliationEffectsCompanion.insert(
-            runId: branchRunId,
-            sessionId: toSessionId,
-            beforeLedgerJson: effect.beforeLedgerJson,
-            afterLedgerJson: effect.afterLedgerJson,
-            beforeKnowledgeJson: effect.beforeKnowledgeJson,
-            afterKnowledgeJson: effect.afterKnowledgeJson,
-            actualEffectsJson: effect.actualEffectsJson,
-            beforeStateHash: effect.beforeStateHash,
-            afterStateHash: effect.afterStateHash,
-            effectsHash: effect.effectsHash,
-            createdAt: effect.createdAt,
-          ),
-        );
+    await _insertEffect(
+      effect.copyWith(runId: branchRunId, sessionId: toSessionId),
+      preferCompact: true,
+    );
   }
 
   static LedgerReconciliationRun _withId(
@@ -1146,10 +1134,596 @@ class LedgerReconciliationRunRepo {
     }
   }
 
+  static const reconciliationCheckpointInterval = 16;
+
+  Future<({bool isPublished, int stagedRuns, int totalRuns, bool hasEffects})>
+  readReconciliationMigrationProgress(String sessionId) async {
+    final row = await _db.customSelect('''
+      SELECT coalesce(m.is_published, 0) AS published,
+        coalesce(m.migrated_run_count, 0) AS staged,
+        coalesce((SELECT ordinal FROM reconciliation_successful_runs
+          WHERE session_id = ? ORDER BY ordinal DESC LIMIT 1), 0) AS total,
+        EXISTS (SELECT 1 FROM ledger_reconciliation_effects
+          WHERE session_id = ?) AS has_effects
+      FROM (SELECT 1) LEFT JOIN reconciliation_state_storage_rows m
+        ON m.session_id = ?
+    ''', variables: List.generate(3, (_) => Variable(sessionId))).getSingle();
+    return (
+      isPublished: row.read<int>('published') != 0,
+      stagedRuns: row.read<int>('staged'),
+      totalRuns: row.read<int>('total'),
+      hasEffects: row.read<int>('has_effects') != 0,
+    );
+  }
+
+  /// Verifies without holding a transaction across the scan. The publication
+  /// ticket is cancelled by any committed change to the verification inputs.
+  /// [onVerified] runs outside the transaction, before the final fenced write.
+  Future<bool> publishStagedReconciliation(
+    String sessionId, {
+    bool Function()? shouldPause,
+    Future<void> Function()? onVerified,
+  }) async {
+    if (shouldPause?.call() == true) return false;
+    final ticket = await _db.transaction(() async {
+      await _db.customStatement('''
+        INSERT OR REPLACE INTO reconciliation_publication_ticket
+        VALUES (1, lower(hex(randomblob(16))))
+      ''');
+      return (await _db.customSelect('''
+        SELECT token FROM reconciliation_publication_ticket WHERE singleton = 1
+      ''').getSingle()).read<String>('token');
+    });
+    var published = false;
+    try {
+      final int? verified;
+      try {
+        verified = await _verifyStagedReconciliation(sessionId, shouldPause);
+      } catch (_) {
+        // A concurrent mutation may have produced mixed reads during the scan.
+        if (await (_db.customSelect(
+              '''
+          SELECT token FROM reconciliation_publication_ticket
+          WHERE singleton = 1 AND token = ?
+        ''',
+              variables: [Variable(ticket)],
+            )).getSingleOrNull() ==
+            null) {
+          return false;
+        }
+        rethrow;
+      }
+      if (verified == null) return false;
+      await onVerified?.call();
+      if (shouldPause?.call() == true) return false;
+      published = await _retireVerifiedReconciliation(
+        sessionId,
+        ticket,
+        verified,
+        shouldPause,
+      );
+      return published;
+    } finally {
+      if (!published) {
+        await _db.customStatement(
+          '''
+        DELETE FROM reconciliation_publication_ticket
+        WHERE singleton = 1 AND token = ?
+      ''',
+          [ticket],
+        );
+      }
+    }
+  }
+
+  Future<int?> _verifyStagedReconciliation(
+    String sessionId,
+    bool Function()? shouldPause,
+  ) async {
+    final markers = _db.reconciliationStateStorageRows;
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    final marker = await (_db.select(
+      markers,
+    )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
+    if (marker == null || marker.isPublished) return null;
+    if (marker.formatVersion != ReconciliationStateDeltaCodec.version ||
+        marker.migratedRunCount == 0) {
+      throw StateError('Invalid reconciliation staging marker');
+    }
+    final newest =
+        await (_db.select(runs)
+              ..where((t) => t.sessionId.equals(sessionId))
+              ..orderBy([(t) => OrderingTerm.desc(t.ordinal)])
+              ..limit(1))
+            .getSingleOrNull();
+    if (newest?.ordinal != marker.migratedRunCount) return null;
+    var exactEffects = 0;
+    ReconciliationStateSnapshot? previous;
+    final transitions = _db.reconciliationStateTransitionRows;
+    final checkpoints = _db.reconciliationStateCheckpointRows;
+    for (var ordinal = 1; ordinal <= marker.migratedRunCount; ordinal++) {
+      if (shouldPause?.call() == true) return null;
+      final run =
+          await (_db.select(runs)..where(
+                (t) =>
+                    t.sessionId.equals(sessionId) & t.ordinal.equals(ordinal),
+              ))
+              .getSingleOrNull();
+      if (run == null) throw StateError('Missing staged reconciliation run');
+      final original = await _readLegacyEffect(run.id);
+      final transition =
+          await (_db.select(transitions)..where(
+                (t) =>
+                    t.sessionId.equals(sessionId) &
+                    t.runOrdinal.equals(ordinal),
+              ))
+              .getSingleOrNull();
+      if (original == null && transition == null) {
+        previous = null;
+        continue;
+      }
+      final validation = validateEffectRow(run, original);
+      if (validation is! ReconciliationEffectValid ||
+          transition == null ||
+          transition.runId != run.id ||
+          transition.beforeStateHash != original!.beforeStateHash ||
+          transition.afterStateHash != original.afterStateHash ||
+          transition.effectsHash != original.effectsHash) {
+        throw StateError('Reconciliation reconstruction differs from source');
+      }
+      final base = previous ?? validation.before;
+      final checkpoint =
+          await (_db.select(checkpoints)..where(
+                (t) =>
+                    t.sessionId.equals(sessionId) &
+                    t.runOrdinal.equals(ordinal - 1),
+              ))
+              .getSingleOrNull();
+      final needsCheckpoint =
+          previous == null ||
+          (ordinal - 1) % reconciliationCheckpointInterval == 0;
+      if (needsCheckpoint != (checkpoint != null) ||
+          checkpoint != null &&
+              (checkpoint.ledgerJson != base.ledgerJson ||
+                  checkpoint.knowledgeJson != base.knowledgeJson ||
+                  checkpoint.stateHash != base.hash)) {
+        throw StateError(
+          'Staged reconciliation checkpoint differs from source',
+        );
+      }
+      final before = ReconciliationStateDeltaCodec.apply(
+        ledgerJson: base.ledgerJson,
+        knowledgeJson: base.knowledgeJson,
+        deltaJson: transition.bridgeDeltaJson,
+      );
+      final after = ReconciliationStateDeltaCodec.apply(
+        ledgerJson: before.ledgerJson,
+        knowledgeJson: before.knowledgeJson,
+        deltaJson: transition.effectDeltaJson,
+      );
+      if (before.ledgerJson != validation.before.ledgerJson ||
+          before.knowledgeJson != validation.before.knowledgeJson ||
+          after.ledgerJson != validation.after.ledgerJson ||
+          after.knowledgeJson != validation.after.knowledgeJson) {
+        throw StateError('Reconciliation reconstruction differs from source');
+      }
+      previous = validation.after;
+      exactEffects++;
+    }
+    return exactEffects == 0 ? null : exactEffects;
+  }
+
+  Future<bool> _retireVerifiedReconciliation(
+    String sessionId,
+    String ticket,
+    int exactEffects,
+    bool Function()? shouldPause,
+  ) => _db.transaction(() async {
+    if (shouldPause?.call() == true) return false;
+    final markers = _db.reconciliationStateStorageRows;
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    // Check and consume the ticket in the first write. A separate read then
+    // write would risk upgrading a stale SQLite snapshot on another handle.
+    final flipped = await _db.customUpdate(
+      '''
+        UPDATE reconciliation_state_storage_rows SET is_published = 1
+        WHERE session_id = ? AND is_published = 0 AND EXISTS (
+          SELECT 1 FROM reconciliation_publication_ticket
+          WHERE singleton = 1 AND token = ?
+        )
+      ''',
+      variables: [Variable(sessionId), Variable(ticket)],
+      updates: {markers},
+      updateKind: UpdateKind.update,
+    );
+    if (flipped != 1) return false;
+    final effects = _db.ledgerReconciliationEffects;
+    final changed =
+        await (_db.update(effects)..where(
+              (t) =>
+                  t.sessionId.equals(sessionId) &
+                  t.runId.isInQuery(
+                    _db.selectOnly(runs)
+                      ..addColumns([runs.id])
+                      ..where(runs.sessionId.equals(sessionId)),
+                  ),
+            ))
+            .write(
+              const LedgerReconciliationEffectsCompanion(
+                beforeLedgerJson: Value('[]'),
+                afterLedgerJson: Value('[]'),
+                beforeKnowledgeJson: Value('[]'),
+                afterKnowledgeJson: Value('[]'),
+              ),
+            );
+    if (changed != exactEffects) {
+      throw StateError('Reconciliation publication count changed');
+    }
+    return true;
+  });
+
+  /// Stages at most one effect for this session. The caller may pause between
+  /// steps. This never publishes or modifies the legacy evidence.
+  Future<bool> stageNextReconciliationEffect(String sessionId) async {
+    final markers = _db.reconciliationStateStorageRows;
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    final transitions = _db.reconciliationStateTransitionRows;
+    Future<ReconciliationStateStorageRow?> marker() => (_db.select(
+      markers,
+    )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
+    Future<LedgerReconciliationSuccessfulRunRow?> atOrdinal(int ordinal) =>
+        (_db.select(runs)..where(
+              (t) => t.sessionId.equals(sessionId) & t.ordinal.equals(ordinal),
+            ))
+            .getSingleOrNull();
+
+    final observed = await marker();
+    if (observed?.isPublished == true) return false;
+    if (observed != null &&
+        observed.formatVersion != ReconciliationStateDeltaCodec.version) {
+      throw StateError('Unsupported reconciliation staging format');
+    }
+    final cursor = observed?.migratedRunCount ?? 0;
+    final run = await atOrdinal(cursor + 1);
+    if (run == null) return false;
+    final effect = await _readLegacyEffect(run.id);
+    final verified = validateEffectRow(run, effect);
+    if (effect != null && verified is! ReconciliationEffectValid) {
+      throw StateError('Cannot stage a run without an exact effect');
+    }
+    final previousRun = cursor == 0 ? null : await atOrdinal(cursor);
+    final previous = previousRun == null
+        ? null
+        : await _readLegacyEffect(previousRun.id);
+    if (previous != null && previous.sessionId != sessionId) {
+      throw StateError('Reconciliation staging predecessor is missing');
+    }
+    final base = previous == null
+        ? (verified is ReconciliationEffectValid ? verified.before : null)
+        : ReconciliationStateSnapshot._canonical(
+            ledgerJson: previous.afterLedgerJson,
+            knowledgeJson: previous.afterKnowledgeJson,
+          );
+
+    String exactDelta(
+      ReconciliationStateSnapshot from,
+      ReconciliationStateSnapshot to,
+    ) {
+      final delta = ReconciliationStateDeltaCodec.encode(
+        beforeLedgerJson: from.ledgerJson,
+        afterLedgerJson: to.ledgerJson,
+        beforeKnowledgeJson: from.knowledgeJson,
+        afterKnowledgeJson: to.knowledgeJson,
+      );
+      final restored = ReconciliationStateDeltaCodec.apply(
+        ledgerJson: from.ledgerJson,
+        knowledgeJson: from.knowledgeJson,
+        deltaJson: delta,
+      );
+      if (restored.ledgerJson != to.ledgerJson ||
+          restored.knowledgeJson != to.knowledgeJson) {
+        throw StateError('Reconciliation delta does not round-trip exactly');
+      }
+      return delta;
+    }
+
+    final bridge = verified is ReconciliationEffectValid
+        ? exactDelta(base!, verified.before)
+        : null;
+    final delta = verified is ReconciliationEffectValid
+        ? exactDelta(verified.before, verified.after)
+        : null;
+    return _db.transaction(() async {
+      final sessions = _db.chatSessions;
+      final session =
+          await (_db.selectOnly(sessions)
+                ..addColumns([sessions.sessionId])
+                ..where(sessions.sessionId.equals(sessionId)))
+              .getSingleOrNull();
+      if (session == null ||
+          await marker() != observed ||
+          await atOrdinal(run.ordinal) != run ||
+          await _readLegacyEffect(run.id) != effect) {
+        throw StateError('Reconciliation staging source changed');
+      }
+      if (effect != null && previous != null) {
+        final predecessor =
+            await (_db.select(transitions)..where(
+                  (t) =>
+                      t.sessionId.equals(sessionId) &
+                      t.runOrdinal.equals(cursor),
+                ))
+                .getSingleOrNull();
+        if (predecessor?.runId != previous.runId ||
+            predecessor?.afterStateHash != base!.hash ||
+            previous.afterStateHash != base.hash) {
+          throw StateError('Reconciliation staging predecessor changed');
+        }
+      }
+      await _db
+          .into(markers)
+          .insertOnConflictUpdate(
+            ReconciliationStateStorageRowsCompanion.insert(
+              sessionId: sessionId,
+              formatVersion: ReconciliationStateDeltaCodec.version,
+              migratedRunCount: Value(run.ordinal),
+              updatedAt: Value(run.createdAt),
+            ),
+          );
+      if (effect == null) return true;
+      final checkpointState = base!;
+      if (previous == null || cursor % reconciliationCheckpointInterval == 0) {
+        await _db
+            .into(_db.reconciliationStateCheckpointRows)
+            .insert(
+              ReconciliationStateCheckpointRowsCompanion.insert(
+                id: '$sessionId:$cursor',
+                sessionId: sessionId,
+                runOrdinal: cursor,
+                ledgerJson: checkpointState.ledgerJson,
+                knowledgeJson: checkpointState.knowledgeJson,
+                stateHash: checkpointState.hash,
+                createdAt: effect.createdAt,
+              ),
+            );
+      }
+      await _db
+          .into(transitions)
+          .insert(
+            ReconciliationStateTransitionRowsCompanion.insert(
+              runId: run.id,
+              sessionId: sessionId,
+              runOrdinal: run.ordinal,
+              bridgeDeltaJson: bridge!,
+              effectDeltaJson: delta!,
+              beforeStateHash: effect.beforeStateHash,
+              afterStateHash: effect.afterStateHash,
+              effectsHash: effect.effectsHash,
+              createdAt: effect.createdAt,
+            ),
+          );
+      return true;
+    });
+  }
+
   Future<LedgerReconciliationEffectRow?> readEffect(String runId) =>
+      _db.transaction(() => readEffectInSnapshot(runId));
+
+  /// The caller must already hold a transaction covering the entire read.
+  Future<LedgerReconciliationEffectRow?> readEffectInSnapshot(
+    String runId, {
+    int? replayByteLimit,
+  }) async {
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    final storage = _db.reconciliationStateStorageRows;
+    final published =
+        await (_db.select(runs).join([
+              innerJoin(storage, storage.sessionId.equalsExp(runs.sessionId)),
+            ])..where(
+              runs.id.equals(runId) &
+                  storage.isPublished.equals(true) &
+                  runs.ordinal.isSmallerOrEqual(storage.migratedRunCount),
+            ))
+            .getSingleOrNull();
+    if (published == null) return _readLegacyEffect(runId);
+    if (published.readTable(storage).formatVersion !=
+        ReconciliationStateDeltaCodec.version) {
+      throw StateError('Unsupported reconciliation storage format');
+    }
+    final run = published.readTable(runs);
+    final physical = await _readLegacyEffect(runId);
+    if (physical == null) return null;
+    final transitions = _db.reconciliationStateTransitionRows;
+    final transition =
+        await (_db.selectOnly(transitions)
+              ..addColumns([transitions.runId])
+              ..where(transitions.runId.equals(runId)))
+            .getSingleOrNull();
+    // A late sync may supply the full effect of a historical gap.
+    if (transition == null &&
+        validateEffectRow(run, physical) is ReconciliationEffectValid) {
+      return physical;
+    }
+    return _readCompactedEffect(
+      run,
+      physical: physical,
+      replayByteLimit: replayByteLimit,
+    );
+  }
+
+  Future<LedgerReconciliationEffectRow?> _readLegacyEffect(String runId) =>
       (_db.select(
         _db.ledgerReconciliationEffects,
       )..where((row) => row.runId.equals(runId))).getSingleOrNull();
+
+  Future<LedgerReconciliationEffectRow?> _readCompactedEffect(
+    LedgerReconciliationSuccessfulRunRow run, {
+    LedgerReconciliationEffectRow? physical,
+    int? replayByteLimit,
+  }) async {
+    if (replayByteLimit != null) {
+      final args = [Variable(run.sessionId), Variable(run.ordinal)];
+      final row = await _db
+          .customSelect(
+            '''
+        WITH checkpoint AS (
+          SELECT run_ordinal, octet_length(ledger_json) +
+            octet_length(knowledge_json) AS bytes
+          FROM reconciliation_state_checkpoint_rows
+          WHERE session_id = ? AND run_ordinal < ? ORDER BY run_ordinal DESC LIMIT 1
+        )
+        SELECT checkpoint.bytes AS checkpoint_bytes, coalesce((SELECT max(
+          max(octet_length(bridge_delta_json), octet_length(effect_delta_json)))
+          FROM reconciliation_state_transition_rows WHERE session_id = ?
+            AND run_ordinal > checkpoint.run_ordinal AND run_ordinal <= ?), 0)
+          AS delta_bytes FROM checkpoint WHERE ? - checkpoint.run_ordinal <= ?
+      ''',
+            variables: [
+              ...args,
+              ...args,
+              Variable(run.ordinal),
+              Variable(reconciliationCheckpointInterval),
+            ],
+          )
+          .getSingleOrNull();
+      // A delta can contain both complete boundaries plus its envelope.
+      if (row != null &&
+          (row.read<int>('checkpoint_bytes') > replayByteLimit ||
+              row.read<int>('delta_bytes') > 2 * replayByteLimit + 4096)) {
+        throw const FormatException(
+          'Reconciliation replay exceeds byte budget',
+        );
+      }
+    }
+    void admit(({String ledgerJson, String knowledgeJson}) state) {
+      if (replayByteLimit != null &&
+          utf8.encode(state.ledgerJson).length +
+                  utf8.encode(state.knowledgeJson).length >
+              replayByteLimit) {
+        throw const FormatException('Reconciliation state exceeds byte budget');
+      }
+    }
+
+    final table = _db.reconciliationStateCheckpointRows;
+    final checkpoint =
+        await (_db.select(table)
+              ..where((row) => row.sessionId.equals(run.sessionId))
+              ..where((row) => row.runOrdinal.isSmallerThanValue(run.ordinal))
+              ..orderBy([(row) => OrderingTerm.desc(row.runOrdinal)])
+              ..limit(1))
+            .getSingleOrNull();
+    if (checkpoint == null ||
+        run.ordinal - checkpoint.runOrdinal >
+            reconciliationCheckpointInterval) {
+      throw StateError('Reconciliation checkpoint is missing or out of range');
+    }
+    var ledgerJson = checkpoint.ledgerJson;
+    var knowledgeJson = checkpoint.knowledgeJson;
+    if (_stateHash(ledgerJson, knowledgeJson) != checkpoint.stateHash) {
+      throw StateError('Reconciliation checkpoint hash mismatch');
+    }
+    final transitionTable = _db.reconciliationStateTransitionRows;
+    Stream<ReconciliationStateTransitionRow> readTransitions() async* {
+      if (replayByteLimit != null) {
+        for (
+          var ordinal = checkpoint.runOrdinal + 1;
+          ordinal <= run.ordinal;
+          ordinal++
+        ) {
+          final row =
+              await (_db.select(transitionTable)..where(
+                    (t) =>
+                        t.sessionId.equals(run.sessionId) &
+                        t.runOrdinal.equals(ordinal),
+                  ))
+                  .getSingleOrNull();
+          if (row == null) {
+            throw StateError('Reconciliation transition chain has a gap');
+          }
+          yield row;
+        }
+        return;
+      }
+      yield* Stream.fromIterable(
+        await (_db.select(transitionTable)
+              ..where(
+                (row) =>
+                    row.sessionId.equals(run.sessionId) &
+                    row.runOrdinal.isBiggerThanValue(checkpoint.runOrdinal) &
+                    row.runOrdinal.isSmallerOrEqualValue(run.ordinal),
+              )
+              ..orderBy([(row) => OrderingTerm.asc(row.runOrdinal)]))
+            .get(),
+      );
+    }
+
+    var expectedOrdinal = checkpoint.runOrdinal + 1;
+    await for (final transition in readTransitions()) {
+      if (transition.runOrdinal != expectedOrdinal++) {
+        throw StateError('Reconciliation transition chain has a gap');
+      }
+      final bridged = ReconciliationStateDeltaCodec.apply(
+        ledgerJson: ledgerJson,
+        knowledgeJson: knowledgeJson,
+        deltaJson: transition.bridgeDeltaJson,
+      );
+      admit(bridged);
+      if (_stateHash(bridged.ledgerJson, bridged.knowledgeJson) !=
+          transition.beforeStateHash) {
+        throw StateError('Reconciliation bridge hash mismatch');
+      }
+      final after = ReconciliationStateDeltaCodec.apply(
+        ledgerJson: bridged.ledgerJson,
+        knowledgeJson: bridged.knowledgeJson,
+        deltaJson: transition.effectDeltaJson,
+      );
+      admit(after);
+      final afterHash = _stateHash(after.ledgerJson, after.knowledgeJson);
+      if (afterHash != transition.afterStateHash) {
+        throw StateError('Reconciliation effect hash mismatch');
+      }
+      ledgerJson = after.ledgerJson;
+      knowledgeJson = after.knowledgeJson;
+      if (transition.runOrdinal == run.ordinal) {
+        if (transition.runId != run.id) {
+          throw StateError('Reconciliation transition belongs to another run');
+        }
+        final legacy = physical ?? await _readLegacyEffect(run.id);
+        if (legacy == null ||
+            legacy.sessionId != run.sessionId ||
+            legacy.beforeStateHash != transition.beforeStateHash ||
+            legacy.afterStateHash != transition.afterStateHash ||
+            legacy.effectsHash != transition.effectsHash) {
+          throw StateError('Compacted effect is not bound to its legacy proof');
+        }
+        final effect = LedgerReconciliationEffectRow(
+          runId: legacy.runId,
+          sessionId: legacy.sessionId,
+          beforeLedgerJson: bridged.ledgerJson,
+          afterLedgerJson: after.ledgerJson,
+          beforeKnowledgeJson: bridged.knowledgeJson,
+          afterKnowledgeJson: after.knowledgeJson,
+          actualEffectsJson: legacy.actualEffectsJson,
+          beforeStateHash: transition.beforeStateHash,
+          afterStateHash: transition.afterStateHash,
+          effectsHash: transition.effectsHash,
+          createdAt: legacy.createdAt,
+        );
+        if (validateEffectRow(run, effect) is! ReconciliationEffectValid) {
+          throw StateError('Reconstructed reconciliation effect is invalid');
+        }
+        return effect;
+      }
+    }
+    throw StateError('Published reconciliation transition is missing');
+  }
+
+  String _stateHash(String ledgerJson, String knowledgeJson) => computeHash(
+    _canonicalJson({
+      'knowledge': jsonDecode(knowledgeJson),
+      'ledger': jsonDecode(ledgerJson),
+    }),
+  );
 
   Future<List<LedgerReconciliationEffectRow>> readEffects(String sessionId) =>
       (_db.select(_db.ledgerReconciliationEffects)
@@ -1301,6 +1875,7 @@ class LedgerReconciliationRunRepo {
     required ReconciliationStateSnapshot before,
     required ReconciliationStateSnapshot after,
     required int createdAt,
+    bool preferCompact = false,
   }) async {
     final effectsJson = _canonicalJson({
       'ledger': _diffRows(
@@ -1314,23 +1889,192 @@ class LedgerReconciliationRunRepo {
         identityKey: 'id',
       ),
     });
+    await _insertEffect(
+      LedgerReconciliationEffectRow(
+        runId: runId,
+        sessionId: sessionId,
+        beforeLedgerJson: before.ledgerJson,
+        afterLedgerJson: after.ledgerJson,
+        beforeKnowledgeJson: before.knowledgeJson,
+        afterKnowledgeJson: after.knowledgeJson,
+        actualEffectsJson: effectsJson,
+        beforeStateHash: before.hash,
+        afterStateHash: after.hash,
+        effectsHash: computeHash(effectsJson),
+        createdAt: createdAt,
+      ),
+      preferCompact: preferCompact,
+    );
+  }
+
+  Future<void> _insertEffect(
+    LedgerReconciliationEffectRow effect, {
+    required bool preferCompact,
+  }) async {
+    if (!preferCompact) {
+      await _db.into(_db.ledgerReconciliationEffects).insert(effect);
+      return;
+    }
+    await _db.transaction(() async {
+      if (!await _tryInsertCompactEffect(effect)) {
+        await _db.into(_db.ledgerReconciliationEffects).insert(effect);
+      }
+    });
+  }
+
+  Future<bool> _tryInsertCompactEffect(
+    LedgerReconciliationEffectRow effect,
+  ) async {
+    final sessionId = effect.sessionId;
+    final markers = _db.reconciliationStateStorageRows;
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    final run =
+        await (_db.select(runs)..where(
+              (t) => t.id.equals(effect.runId) & t.sessionId.equals(sessionId),
+            ))
+            .getSingleOrNull();
+    if (run == null) return false;
+    final marker = await (_db.select(
+      markers,
+    )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
+    final cursor = run.ordinal - 1;
+    if (marker == null
+        ? cursor != 0
+        : !marker.isPublished ||
+              marker.formatVersion != ReconciliationStateDeltaCodec.version ||
+              cursor < marker.migratedRunCount) {
+      return false;
+    }
+    final validation = validateEffectRow(run, effect);
+    if (validation is! ReconciliationEffectValid) return false;
+    var base = validation.before;
+    var checkpoint = true;
+    if (marker != null &&
+        cursor == marker.migratedRunCount &&
+        cursor % reconciliationCheckpointInterval != 0) {
+      // Only extend a contiguous compact chain. A gap (including a late full
+      // effect or a legacy/cloud suffix) starts a fresh checkpoint instead.
+      final transitions = _db.reconciliationStateTransitionRows;
+      final previousTransition =
+          await (_db.selectOnly(transitions)
+                ..addColumns([transitions.runId])
+                ..where(
+                  transitions.sessionId.equals(sessionId) &
+                      transitions.runOrdinal.equals(cursor),
+                ))
+              .getSingleOrNull();
+      if (previousTransition != null) {
+        final previous = await readEffectInSnapshot(
+          previousTransition.read(transitions.runId)!,
+        );
+        if (previous != null) {
+          base = ReconciliationStateSnapshot._canonical(
+            ledgerJson: previous.afterLedgerJson,
+            knowledgeJson: previous.afterKnowledgeJson,
+          );
+          checkpoint = false;
+        }
+      }
+    }
+    String? encode(
+      ReconciliationStateSnapshot from,
+      ReconciliationStateSnapshot to,
+    ) {
+      final encoded = ReconciliationStateDeltaCodec.encode(
+        beforeLedgerJson: from.ledgerJson,
+        afterLedgerJson: to.ledgerJson,
+        beforeKnowledgeJson: from.knowledgeJson,
+        afterKnowledgeJson: to.knowledgeJson,
+      );
+      final restored = ReconciliationStateDeltaCodec.apply(
+        ledgerJson: from.ledgerJson,
+        knowledgeJson: from.knowledgeJson,
+        deltaJson: encoded,
+      );
+      return restored.ledgerJson == to.ledgerJson &&
+              restored.knowledgeJson == to.knowledgeJson
+          ? encoded
+          : null;
+    }
+
+    final String? bridge;
+    final String? delta;
+    try {
+      bridge = encode(base, validation.before);
+      delta = encode(validation.before, validation.after);
+    } on FormatException {
+      return false;
+    }
+    if (bridge == null || delta == null) return false;
+    // Do not emit compact data when it would store at least as much JSON as
+    // the original. The next eligible run can restart from its own checkpoint.
+    if (marker != null &&
+        bridge.length +
+                delta.length +
+                (checkpoint
+                    ? base.ledgerJson.length + base.knowledgeJson.length
+                    : 0) >=
+            effect.beforeLedgerJson.length +
+                effect.afterLedgerJson.length +
+                effect.beforeKnowledgeJson.length +
+                effect.afterKnowledgeJson.length) {
+      return false;
+    }
+    if (checkpoint) {
+      await _db
+          .into(_db.reconciliationStateCheckpointRows)
+          .insert(
+            ReconciliationStateCheckpointRowsCompanion.insert(
+              id: '$sessionId:$cursor',
+              sessionId: sessionId,
+              runOrdinal: cursor,
+              ledgerJson: base.ledgerJson,
+              knowledgeJson: base.knowledgeJson,
+              stateHash: base.hash,
+              createdAt: effect.createdAt,
+            ),
+          );
+    }
+    await _db
+        .into(_db.reconciliationStateTransitionRows)
+        .insert(
+          ReconciliationStateTransitionRowsCompanion.insert(
+            runId: effect.runId,
+            sessionId: sessionId,
+            runOrdinal: run.ordinal,
+            bridgeDeltaJson: bridge,
+            effectDeltaJson: delta,
+            beforeStateHash: effect.beforeStateHash,
+            afterStateHash: effect.afterStateHash,
+            effectsHash: effect.effectsHash,
+            createdAt: effect.createdAt,
+          ),
+        );
     await _db
         .into(_db.ledgerReconciliationEffects)
         .insert(
-          LedgerReconciliationEffectsCompanion.insert(
-            runId: runId,
-            sessionId: sessionId,
-            beforeLedgerJson: before.ledgerJson,
-            afterLedgerJson: after.ledgerJson,
-            beforeKnowledgeJson: before.knowledgeJson,
-            afterKnowledgeJson: after.knowledgeJson,
-            actualEffectsJson: effectsJson,
-            beforeStateHash: before.hash,
-            afterStateHash: after.hash,
-            effectsHash: computeHash(effectsJson),
-            createdAt: createdAt,
+          effect.copyWith(
+            beforeLedgerJson: '[]',
+            afterLedgerJson: '[]',
+            beforeKnowledgeJson: '[]',
+            afterKnowledgeJson: '[]',
           ),
         );
+    await _db
+        .into(markers)
+        .insertOnConflictUpdate(
+          ReconciliationStateStorageRowsCompanion.insert(
+            sessionId: sessionId,
+            formatVersion: ReconciliationStateDeltaCodec.version,
+            isPublished: const Value(true),
+            migratedRunCount: Value(run.ordinal),
+            updatedAt: Value(effect.createdAt),
+          ),
+        );
+    if (await readEffectInSnapshot(effect.runId) != effect) {
+      throw StateError('New compact reconciliation effect differs from source');
+    }
+    return true;
   }
 
   Future<List<LedgerReconciliationSuccessfulRunRow>> readSession(

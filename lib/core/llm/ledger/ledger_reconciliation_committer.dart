@@ -355,6 +355,7 @@ final class LedgerReconciliationCommitter {
         before: beforeState,
         after: afterState,
         createdAt: candidate.createdAt,
+        preferCompact: true,
       );
       await _canonAuthority.throwIfCommitStale(
         sessionId: request.sessionId,

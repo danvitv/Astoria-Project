@@ -1330,6 +1330,9 @@ class ReconciliationStateSyncStore
   }
 
   Future<void> _clearReconciliationLane(String sessionId) async {
+    await (_db.delete(_db.reconciliationStateStorageRows)
+          ..where((row) => row.sessionId.equals(sessionId)))
+        .go();
     await (_db.delete(
       _db.ledgerReconciliationCheckpoints,
     )..where((row) => row.sessionId.equals(sessionId))).go();
@@ -1599,16 +1602,13 @@ class ReconciliationStateSyncStore
         throw StateError('Reconciliation effect references an unknown run');
       }
       final row = original.copyWith(runId: mappedRunId);
-      final existing = await (_db.select(
-        _db.ledgerReconciliationEffects,
-      )..where((table) => table.runId.equals(mappedRunId))).getSingleOrNull();
+      final repo = LedgerReconciliationRunRepo(_db);
+      final existing = await repo.readEffect(mappedRunId);
       _requireExact(existing, row);
       if (existing == null) {
         await _db.into(_db.ledgerReconciliationEffects).insert(row);
       }
-      final validation = await LedgerReconciliationRunRepo(
-        _db,
-      ).validateEffect(run);
+      final validation = repo.validateEffectRow(run, row);
       if (validation is! ReconciliationEffectValid) {
         throw StateError('Invalid reconciliation effect payload');
       }

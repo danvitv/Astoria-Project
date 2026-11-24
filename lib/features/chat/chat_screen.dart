@@ -629,7 +629,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ),
       ),
     );
-    if (!chatOpenMigrationEnabled) return screen;
+    if (!chatOpenMigrationEnabled && !chatOpenLedgerMigrationEnabled) {
+      return screen;
+    }
     final awaitingMigrationPreference =
         !_migrationPreferenceConfirmed &&
         (widget.forceNewSession || widget.initialSessionIndex != null);

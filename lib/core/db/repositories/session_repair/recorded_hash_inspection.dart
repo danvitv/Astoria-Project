@@ -46,6 +46,7 @@ final class _RepairRecordedHashReader {
         _repairRequire(owner._support.usesDatabase(db));
         final image = await owner._raw.capture(session, parent, current);
         final repo = LedgerReconciliationRunRepo(db);
+        final effectReader = _RepairEffectReader(image, owner._raw, repo);
         final issues = <SessionRecordedHashIssue>{};
         var runs = 0, effects = 0;
         // Strict hydration happens before invoking tolerant evidence readers.
@@ -86,10 +87,7 @@ final class _RepairRecordedHashReader {
                   (m) => m[1]!.toUpperCase(),
                 ): row[c.name],
             });
-            final effect = await owner._raw.checked(
-              current,
-              () => repo.validateEffect(hydrated),
-            );
+            final effect = await effectReader.validate(hydrated, current);
             effects++;
             if (effect is ReconciliationEffectValid) {
               ReconciliationStateCodec.decode(

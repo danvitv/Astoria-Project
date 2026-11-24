@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/models/session_repair.dart';
+import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/session_repair_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_repo.dart';
@@ -13,6 +14,78 @@ import 'session_repair_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  repairTest('published compact effects retain repair and recorded hash checks', (
+    f,
+  ) async {
+    await f.collector();
+    final runs = LedgerReconciliationRunRepo(f.db);
+    final legacy = await f.inspect();
+    for (var i = 0; i < 3; i++) {
+      expect(
+        await runs.stageNextReconciliationEffect(RepairFixture.session),
+        isTrue,
+      );
+    }
+    // Staged data is not part of the repair stamp or its size budget.
+    final staged = await f.inspect();
+    expect(staged.issues, isEmpty);
+    expect(
+      staged.targets.map((t) => t.opaqueId),
+      legacy.targets.map((t) => t.opaqueId),
+    );
+    await f.db.customStatement(
+      'UPDATE reconciliation_state_storage_rows SET is_published = 1',
+    );
+    await f.db.customStatement('''UPDATE ledger_reconciliation_effects SET
+      before_ledger_json = '[]', after_ledger_json = '[]',
+      before_knowledge_json = '[]', after_knowledge_json = '[]' ''');
+
+    final inspection = await f.inspect();
+    expect(inspection.issues, isEmpty);
+    expect(
+      inspection.targets.map((t) => t.opaqueId),
+      isNot(staged.targets.map((t) => t.opaqueId)),
+    );
+    Future<SessionRecordedHashInspection> recorded() =>
+        f.repo.inspectRecordedHashes(
+          targetSessionId: RepairFixture.session,
+          supportSessionId: MaintenanceFixture.sessionId,
+          isCurrent: f.isCurrent,
+        );
+    final verified = await recorded();
+    expect(verified.effects, 3);
+    expect(verified.issues, isEmpty);
+
+    final collector = inspection.targets.singleWhere(
+      (target) => target.kind == SessionRepairTargetKind.collectorAttempt,
+    );
+    expect(
+      collector.availability,
+      SessionRepairAvailability.deleteUnusedAttempt,
+    );
+    // Reconstruction ignores this clock, but repair still binds the raw row.
+    await f.db.customStatement(
+      'UPDATE reconciliation_state_transition_rows SET created_at = created_at + 1',
+    );
+    final stale = await f.repo.prepareDeleteUnusedCollectorAttempt(
+      target: collector,
+      operationId: 'synthetic-compact-stale',
+      createdAt: 20,
+      isCurrent: f.isCurrent,
+    );
+    expect(stale.issue, SessionRepairIssue.staleSource);
+
+    // An oversized published checkpoint cannot be hidden by the small stubs.
+    await f.db.customStatement(
+      'UPDATE reconciliation_state_checkpoint_rows SET ledger_json = ?',
+      ['x' * 65537],
+    );
+    expect((await f.inspect()).issues, contains(SessionRepairIssue.oversized));
+    final refused = await recorded();
+    expect(refused.truncated, isTrue);
+    expect(refused.effects, 0);
+  });
 
   repairTest(
     'malformed Collector payload stays visible with fixed issue codes',

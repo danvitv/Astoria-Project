@@ -131,7 +131,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
       expect(
         await upgraded
             .customSelect("PRAGMA table_info('chat_message_rows')")
@@ -158,6 +158,134 @@ void runDbMigrationTests() {
       expect(
         await upgraded
             .customSelect('SELECT * FROM chat_message_storage_rows')
+            .get(),
+        isEmpty,
+      );
+    });
+
+    test('v146 adds reconciliation delta staging without migrating effects', () async {
+      final file = File(
+        '${Directory.systemTemp.path}/glaze_mig_reconciliation_delta_${DateTime.now().microsecondsSinceEpoch}.db',
+      );
+      addTearDown(() async {
+        if (file.existsSync()) await file.delete();
+      });
+
+      final seeded = AppDatabase.forTesting(
+        NativeDatabase.createInBackground(file),
+      );
+      await seeded.customSelect('SELECT 1').get();
+      await seeded.customStatement(
+        'INSERT INTO chat_sessions '
+        '(session_id,character_id,session_index,messages_json,updated_at) '
+        'VALUES (?,?,?,?,?)',
+        ['reconcile', 'character', 0, '[]', 1],
+      );
+      await seeded.customStatement(
+        'INSERT INTO reconciliation_successful_runs '
+        '(id,session_id,ordinal,start_message_id,start_swipe_id,'
+        'start_agent_swipe_id,end_message_id,end_swipe_id,end_agent_swipe_id,'
+        'anchors_json,range_hash,accepted_manifest_refs_json,'
+        'effective_canon_stamp,effective_canon_revision,effective_canon_hash,'
+        'canonical_result_json,content_hash,predecessor_chain_hash,chain_hash,'
+        'contract_version,ops_applied_json,created_at) '
+        "VALUES ('run','reconcile',1,'m',0,0,'m',0,0,'[]','range','[]',"
+        "'stamp',1,'canon','{}','content','', 'chain',1,'[]',1)",
+      );
+      await seeded.customStatement(
+        'INSERT INTO ledger_reconciliation_effects '
+        '(run_id,session_id,before_ledger_json,after_ledger_json,'
+        'before_knowledge_json,after_knowledge_json,actual_effects_json,'
+        'before_state_hash,after_state_hash,effects_hash,created_at) '
+        "VALUES ('run','reconcile','[]','[]','[]','[]','{}','before','after','effects',1)",
+      );
+      await seeded.customStatement('PRAGMA user_version = 146');
+      await seeded.close();
+
+      final upgraded = AppDatabase.forTesting(
+        NativeDatabase.createInBackground(file),
+      );
+      addTearDown(() async => upgraded.close());
+      await upgraded.customSelect('SELECT 1').get();
+
+      final version = await upgraded
+          .customSelect('PRAGMA user_version')
+          .getSingle();
+      expect(version.read<int>('user_version'), 147);
+      expect(
+        await upgraded
+            .customSelect(
+              "PRAGMA table_info('reconciliation_state_storage_rows')",
+            )
+            .get(),
+        isNotEmpty,
+      );
+      expect(
+        await upgraded
+            .customSelect(
+              "PRAGMA table_info('reconciliation_state_checkpoint_rows')",
+            )
+            .get(),
+        isNotEmpty,
+      );
+      expect(
+        await upgraded
+            .customSelect(
+              "PRAGMA table_info('reconciliation_state_transition_rows')",
+            )
+            .get(),
+        isNotEmpty,
+      );
+      expect(
+        await upgraded
+            .customSelect(
+              'SELECT before_knowledge_json, after_knowledge_json '
+              'FROM ledger_reconciliation_effects WHERE run_id = ?',
+              variables: [Variable.withString('run')],
+            )
+            .getSingle()
+            .then(
+              (row) => [
+                row.read<String>('before_knowledge_json'),
+                row.read<String>('after_knowledge_json'),
+              ],
+            ),
+        ['[]', '[]'],
+      );
+      await upgraded.customStatement(
+        'INSERT INTO reconciliation_state_storage_rows '
+        '(session_id,format_version,migrated_run_count,is_published,updated_at) '
+        "VALUES ('reconcile',1,0,0,1)",
+      );
+      await upgraded.customStatement(
+        'INSERT INTO reconciliation_state_checkpoint_rows '
+        '(id,session_id,run_ordinal,ledger_json,knowledge_json,state_hash,created_at) '
+        "VALUES ('base','reconcile',0,'[]','[]','hash',1)",
+      );
+      await upgraded.customStatement(
+        'INSERT INTO reconciliation_state_transition_rows '
+        '(run_id,session_id,run_ordinal,bridge_delta_json,effect_delta_json,'
+        'before_state_hash,after_state_hash,effects_hash,created_at) '
+        "VALUES ('run','reconcile',1,'{}','{}','before','after','effects',1)",
+      );
+      await upgraded.customStatement(
+        "DELETE FROM chat_sessions WHERE session_id = 'reconcile'",
+      );
+      expect(
+        await upgraded
+            .customSelect('SELECT * FROM reconciliation_state_storage_rows')
+            .get(),
+        isEmpty,
+      );
+      expect(
+        await upgraded
+            .customSelect('SELECT * FROM reconciliation_state_checkpoint_rows')
+            .get(),
+        isEmpty,
+      );
+      expect(
+        await upgraded
+            .customSelect('SELECT * FROM reconciliation_state_transition_rows')
             .get(),
         isEmpty,
       );
@@ -190,7 +318,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
       expect(
         await upgraded
             .customSelect("PRAGMA table_info('memory_consolidation_job_rows')")
@@ -367,7 +495,7 @@ void runDbMigrationTests() {
         final version = await upgraded
             .customSelect('PRAGMA user_version')
             .get();
-        expect(version.first.read<int>('user_version'), 146);
+        expect(version.first.read<int>('user_version'), 147);
         expect(names, contains('variant_group_id'));
         expect(names, contains('hidden'));
         final invalidationTable = await upgraded
@@ -417,7 +545,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test(
@@ -767,7 +895,7 @@ void runDbMigrationTests() {
     test('current schema includes atomic character fact tables', () async {
       final db = currentDatabase();
       final version = await db.customSelect('PRAGMA user_version').getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
 
       final factColumns = await db
           .customSelect("PRAGMA table_info('character_knowledge_fact_rows')")
@@ -880,7 +1008,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test(
@@ -990,7 +1118,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v80 adds Responses API toggle defaulting to off', () async {
@@ -1030,7 +1158,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v81 adds composite embedding source index', () async {
@@ -1064,7 +1192,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v82 creates rewrite persistence schema and provenance columns', () async {
@@ -1138,7 +1266,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v83 rebuilds interim text revision columns without losing rows', () async {
@@ -1593,7 +1721,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
 
       // Rows and payloads survive; legacy statuses pass through or are
       // normalized fail-closed, and new columns carry neutral defaults.
@@ -1798,7 +1926,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
       final row = await upgraded
           .customSelect(
             'SELECT blocks_json FROM studio_preset_rows WHERE preset_id = ?',
@@ -1914,7 +2042,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
       final check = await upgraded.customSelect('PRAGMA integrity_check').get();
       expect(check.single.read<String>('integrity_check'), 'ok');
     });
@@ -2587,7 +2715,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test(
@@ -2685,7 +2813,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v118 defaults prompt post-processing without a preset', () async {
@@ -2815,7 +2943,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v120 adds the ledger debug journal to an older database', () async {
@@ -2901,7 +3029,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v121 adds the session canon timeline foundation', () async {
@@ -2961,7 +3089,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v122 adds the embedding request rate limit', () async {
@@ -3000,7 +3128,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v123 raises only the legacy Studio final history limit', () async {
@@ -3052,7 +3180,7 @@ void runDbMigrationTests() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v124 and v125 add LLM capture history and linkage', () async {
@@ -3126,7 +3254,7 @@ void runDbMigrationTests() {
           'idx_llm_call_event_call_attempt',
         ]),
       );
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v125 upgrades an existing v124 request capture table', () async {
@@ -3184,7 +3312,7 @@ void runDbMigrationTests() {
         contains('call_id'),
       );
       expect(eventColumns, isNotEmpty);
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v126 adds immutable reconciliation effects', () async {
@@ -3235,7 +3363,7 @@ void runDbMigrationTests() {
         indexes.map((row) => row.read<String>('name')),
         contains('idx_reconciliation_effect_session_created'),
       );
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test(
@@ -3312,7 +3440,7 @@ INSERT INTO card_evolution_collector_runs VALUES
         );
         // v132 intentionally resets pair-based Collector journals.
         expect(rows, isEmpty);
-        expect(version.read<int>('user_version'), 146);
+        expect(version.read<int>('user_version'), 147);
       },
     );
 
@@ -3401,7 +3529,7 @@ INSERT INTO card_evolution_claims VALUES
         writerIndexes.map((row) => row.read<String>('name')),
         contains('idx_card_evolution_writer_call_session_updated'),
       );
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v129 adds active job and immutable audit guards', () async {
@@ -3478,7 +3606,7 @@ INSERT INTO card_evolution_claims VALUES
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
       await upgraded.customStatement(
         "INSERT INTO ledger_reconciliation_leases VALUES ('session', 'owner', 'normal', 2, 1)",
       );
@@ -3816,7 +3944,7 @@ INSERT INTO card_evolution_claims VALUES
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 146);
+      expect(version.read<int>('user_version'), 147);
     });
 
     test('v132 resets pair-based Collector state only', () async {

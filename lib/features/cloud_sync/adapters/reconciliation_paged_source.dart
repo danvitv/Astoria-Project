@@ -112,7 +112,10 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
     ], integerOrder: true)) {
       ReconciliationJsonCodec.encodeRow(json);
       final run = LedgerReconciliationSuccessfulRunRow.fromJson(json);
-      final effect = await repo.readEffect(run.id);
+      final effect = await repo.readEffectInSnapshot(
+        run.id,
+        replayByteLimit: ReconciliationJsonCodec.maxRecordBytes,
+      );
       if (effect == null) continue;
       final encoded = effect.toJson();
       // Check the record budget before decoding its potentially huge states.

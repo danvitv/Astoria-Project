@@ -155,6 +155,9 @@ class SessionDeletionQueries {
       _db.ledgerReconciliationRunInvalidations,
     )..where((row) => row.sessionId.equals(sessionId))).go();
     await (_db.delete(
+      _db.reconciliationStateStorageRows,
+    )..where((row) => row.sessionId.equals(sessionId))).go();
+    await (_db.delete(
       _db.ledgerReconciliationEffects,
     )..where((row) => row.sessionId.equals(sessionId))).go();
     await (_db.delete(

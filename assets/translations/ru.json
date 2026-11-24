@@ -757,6 +757,9 @@
   "chat_message_migration": {
     "blocking_title": "Подготавливаем чат",
     "blocking_preparing": "Проверяем и переносим сообщения…",
+    "ledger_progress": "Сжимаем историю Ledger: {copied} из {total}",
+    "ledger_verifying": "Проверяем историю Ledger…",
+    "ledger_continue": "Перейти в чат",
     "blocking_failed": "Не удалось перенести сообщения. Исходный чат сохранён.",
     "continue_legacy": "Продолжить со старой историей",
     "session_menu": "Сессия",

@@ -238,6 +238,16 @@ Future<void> _allDomains(SupportSourceTextNativeFixture f) async {
           createdAt: run.createdAt,
         ),
       );
+  final unchanged = {
+    'sessionId': _session,
+    'name': 'scene.unchanged',
+    'value': 'unchanged effect needle',
+    'scope': 'ledger',
+    'provenance': 'saved',
+    'basisRevision': 0,
+    'basisRevisionHash': '',
+    'updatedAt': 1,
+  };
   final ledger = [
     {
       'sessionId': _session,
@@ -249,16 +259,17 @@ Future<void> _allDomains(SupportSourceTextNativeFixture f) async {
       'basisRevisionHash': '',
       'updatedAt': 1,
     },
+    unchanged,
   ];
   final before = ReconciliationStateSnapshot(
-    ledgerJson: '[]',
+    ledgerJson: _json([unchanged]),
     knowledgeJson: '[]',
   );
   final after = ReconciliationStateSnapshot(
     ledgerJson: _json(ledger),
     knowledgeJson: '[]',
   );
-  // Only fixture setup uses a writer. The adapter never calls this repository.
+  // Only fixture setup uses a writer.
   await LedgerReconciliationRunRepo(f.db).recordEffect(
     runId: run.id,
     sessionId: _session,
@@ -772,6 +783,54 @@ void main() {
         isNotEmpty,
       );
       expect(await _searchAll(repo, recon, 'saved effect needle'), isNotEmpty);
+    },
+  );
+
+  test(
+    'compact reconciliation restores unchanged snapshot fields and bounds inputs',
+    () async {
+      await _allDomains(f);
+      final runs = LedgerReconciliationRunRepo(f.db);
+      expect(await runs.stageNextReconciliationEffect(_session), isTrue);
+      const key = nav.SourceKey(nav.SourceDomain.reconciliation, _session);
+      final legacy = _repo(f);
+      final legacySource = (await legacy.observe(key, _bound))!;
+      expect(
+        await _searchAll(legacy, legacySource, 'unchanged effect needle'),
+        hasLength(2),
+      );
+      await f.db.customStatement(
+        'UPDATE reconciliation_state_storage_rows SET is_published = 1',
+      );
+      await f.db.customStatement('''UPDATE ledger_reconciliation_effects SET
+        before_ledger_json = '[]', after_ledger_json = '[]',
+        before_knowledge_json = '[]', after_knowledge_json = '[]' ''');
+      final repo = _repo(f);
+      final source = (await repo.observe(key, _bound))!;
+      final hits = await _searchAll(repo, source, 'unchanged effect needle');
+      expect(hits, hasLength(2)); // Before and after; absent from the diff.
+      expect(
+        hits.every((hit) => hit.state == nav.SourceState.historicalCommitted),
+        isTrue,
+      );
+
+      await f.db.customStatement(
+        'UPDATE reconciliation_state_transition_rows SET bridge_delta_json = ?',
+        ['x' * 65537],
+      );
+      expect(await repo.revalidate(source, _bound), isFalse);
+      final fresh = _repo(f);
+      final oversized = (await fresh.observe(key, _bound))!;
+      await expectLater(
+        _searchAll(fresh, oversized, 'unchanged effect needle'),
+        throwsA(
+          isA<SupportSourceReadException>().having(
+            (e) => e.failure,
+            'failure',
+            SupportSourceReadFailure.tooLarge,
+          ),
+        ),
+      );
     },
   );
 

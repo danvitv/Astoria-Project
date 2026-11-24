@@ -80,6 +80,85 @@ void main() {
     },
   );
 
+  test(
+    'staging and reconstruction preserve the sync payload and hash',
+    () async {
+      await _completeFixture(sourceDb);
+      final before = (await sourceStore.getBySessionId('session'))!;
+      final fingerprint = (await sourceStore.fingerprintBySessionId(
+        'session',
+      ))!;
+      final repo = LedgerReconciliationRunRepo(sourceDb);
+      for (var i = 0; i < 6; i++) {
+        expect(await repo.stageNextReconciliationEffect('session'), isTrue);
+      }
+      expect(await sourceStore.getBySessionId('session'), before);
+      expect(await repo.publishStagedReconciliation('session'), isTrue);
+      final physical = await sourceDb
+          .select(sourceDb.ledgerReconciliationEffects)
+          .get();
+      expect(physical, hasLength(6));
+      expect(
+        physical.every(
+          (row) =>
+              row.beforeKnowledgeJson == '[]' &&
+              row.afterKnowledgeJson == '[]' &&
+              row.beforeLedgerJson == '[]' &&
+              row.afterLedgerJson == '[]',
+        ),
+        isTrue,
+      );
+      final reconstructed = (await sourceStore.getBySessionId('session'))!;
+      expect(reconstructed, before);
+      final after = (await sourceStore.fingerprintBySessionId('session'))!;
+      expect(after.hash, fingerprint.hash);
+      expect(after.jsonBytes, fingerprint.jsonBytes);
+
+      await legacyStore.mergeBySessionId('session', reconstructed);
+      await legacyStore.mergeBySessionId('session', reconstructed);
+      await sourceStore.mergeBySessionId('session', before);
+      final target = (await legacyStore.getBySessionId('session'))!;
+      expect(target['effects'], before['effects']);
+    },
+  );
+
+  test('direct compact writes match legacy sync and repeat merge', () async {
+    final snapshot = ReconciliationStateSnapshot(
+      ledgerJson: '[]',
+      knowledgeJson: '[{"id":"fact","text":"${'x' * 4096}"}]',
+    );
+    await _completeFixture(
+      sourceDb,
+      compact: true,
+      effectState: snapshot,
+      effectsOnly: true,
+    );
+    await _completeFixture(pagedDb, effectState: snapshot, effectsOnly: true);
+    final compact = (await sourceStore.getBySessionId('session'))!;
+    expect(
+      compact,
+      await ReconciliationStateSyncStore(pagedDb).getBySessionId('session'),
+    );
+    final expected = (await pagedStore.fingerprintBySessionId('session'))!;
+    final actual = (await sourceStore.fingerprintBySessionId('session'))!;
+    expect(
+      (actual.hash, actual.jsonBytes),
+      (expected.hash, expected.jsonBytes),
+    );
+    expect(
+      (await sourceDb.select(sourceDb.reconciliationStateTransitionRows).get()),
+      hasLength(6),
+    );
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await legacyStore.mergeBySessionId('session', compact);
+      await sourceStore.mergeBySessionId(
+        'session',
+        (await legacyStore.getBySessionId('session'))!,
+      );
+    }
+    expect(await sourceStore.getBySessionId('session'), compact);
+  });
+
   test('an export source cannot escape its transaction', () async {
     expect(await pagedStore.hasBySessionId('session'), isFalse);
     expect(await pagedStore.fingerprintBySessionId('session'), isNull);
@@ -616,11 +695,14 @@ Future<void> _appendRuns(AppDatabase db, int count) async {
 Future<void> _completeFixture(
   AppDatabase db, {
   bool invalidEffect = false,
+  bool compact = false,
+  ReconciliationStateSnapshot? effectState,
+  bool effectsOnly = false,
 }) async {
   await _appendRuns(db, 6);
   final runRepo = LedgerReconciliationRunRepo(db);
   final runs = await runRepo.readSession('session');
-  final state = await runRepo.captureState('session');
+  final state = effectState ?? await runRepo.captureState('session');
   for (final run in runs) {
     if (invalidEffect && run.ordinal == 2) {
       await db
@@ -648,8 +730,10 @@ Future<void> _completeFixture(
       before: state,
       after: state,
       createdAt: run.createdAt,
+      preferCompact: compact,
     );
   }
+  if (effectsOnly) return;
   final collectors = <CardEvolutionCollectorRunRow>[];
   for (var i = 0; i < runs.length; i += collectorReconciliationBatchSize) {
     final batch = CardEvolutionCollectorBatch(

@@ -367,7 +367,7 @@ extension _NavRecords on SupportSourceNavigationRepo {
           candidatesExamined: examined,
         );
       }
-      final row = await _nextRow(
+      final row = await _nextAdmittedRow(
         table,
         source.observation.key.nativeId,
         after,
@@ -494,6 +494,23 @@ extension _NavRecords on SupportSourceNavigationRepo {
 
   int _payloadBytes(Object? payload) =>
       utf8.encode(payload is String ? payload : jsonEncode(payload)).length;
+
+  Future<Map<String, Object?>?> _nextAdmittedRow(
+    _NavTable table,
+    String owner,
+    int after, {
+    required bool repeat,
+    required int byteLimit,
+  }) {
+    Future<Map<String, Object?>?> next() =>
+        _nextRow(table, owner, after, repeat: repeat, byteLimit: byteLimit);
+    if (table.table != 'ledger_reconciliation_effects') return next();
+    return _db.transaction(() async {
+      final row = await next();
+      if (row == null) return null;
+      return _readReconciliationEffect(owner, row, min(byteLimit, 65536));
+    });
+  }
 
   Future<Map<String, Object?>?> _nextRow(
     _NavTable table,

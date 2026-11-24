@@ -4,9 +4,68 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_message_migration_repo.dart';
+import 'package:glaze_flutter/features/chat/services/chat_open_ledger_migration.dart';
 import 'package:glaze_flutter/features/chat/services/chat_open_migration.dart';
 
 void main() {
+  testWidgets(
+    'Ledger tracks only the open chat and can be paused from progress',
+    (tester) async {
+      final session = ValueNotifier<String?>('first');
+      addTearDown(session.dispose);
+      final pending = Completer<void>();
+      final attempts = <String>[];
+      final pauses = <bool Function()>[];
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            chatOpenLedgerMigrationRunnerProvider.overrideWithValue((
+              id,
+              pause,
+              progress,
+            ) async {
+              attempts.add(id);
+              pauses.add(pause);
+              progress(1, 3);
+              await pending.future;
+              return ChatOpenLedgerMigrationStatus.paused;
+            }),
+          ],
+          child: MaterialApp(
+            home: ValueListenableBuilder(
+              valueListenable: session,
+              builder: (_, id, _) => ChatOpenMigration(
+                sessionId: id,
+                migrateLedger: true,
+                migrateMessages: false,
+                child: const Scaffold(body: Text('Open chat')),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+      }
+      expect(attempts, ['first']);
+      expect(pauses.single(), isFalse);
+      await tester.tap(find.byKey(const ValueKey('continue-legacy')));
+      await tester.pump();
+      expect(pauses.single(), isTrue);
+      expect(find.byKey(const ValueKey('continue-legacy')), findsNothing);
+      session.value = 'second';
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+      }
+      expect(attempts, ['first', 'second']);
+      expect(pauses.last(), isFalse);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('continue-legacy')), findsNothing);
+    },
+  );
+
   testWidgets(
     'only rendered chat starts; switching and leaving stop old work',
     (tester) async {

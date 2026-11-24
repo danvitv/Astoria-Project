@@ -24,6 +24,10 @@ final class _RepairImage {
   const _RepairImage(this.targetSession, this.supportSession, this.slices);
   final String targetSession, supportSession;
   final List<_RepairSlice> slices;
+  int get bytes => slices.fold(
+    0,
+    (sum, slice) => sum + utf8.encode(jsonEncode(slice.rows)).length,
+  );
   String get stamp => _repairHash(
     slices
         .map((s) => [s.table.actualTableName, s.column, s.id, s.rows])
@@ -41,6 +45,73 @@ final class _RepairImage {
       slices.map((s) => identical(s.table, table) ? s.withRows(rows) : s),
     ),
   );
+}
+
+/// The physical rows suffice for orphan/reference checks, but not state/hash
+/// verification. Reconstruct only effects admitted in this transaction's image.
+final class _RepairEffectReader {
+  _RepairEffectReader(_RepairImage image, this.raw, this.repo)
+    : _bytes = image.bytes,
+      _published = image.rows(raw.db.reconciliationStateStorageRows).isNotEmpty,
+      _effects = {
+        for (final row in image.rows(raw.db.ledgerReconciliationEffects))
+          row['run_id'] as String: row,
+      };
+
+  final _RepairRawStore raw;
+  final LedgerReconciliationRunRepo repo;
+  final bool _published;
+  final Map<String, Map<String, Object?>> _effects;
+  int _bytes;
+
+  Future<ReconciliationEffectValidation> validate(
+    LedgerReconciliationSuccessfulRunRow run,
+    bool Function() current,
+  ) async {
+    final physical = _effects[run.id];
+    if (physical == null) return repo.validateEffectRow(run, null);
+    final legacy = LedgerReconciliationEffectRow(
+      runId: physical['run_id'] as String,
+      sessionId: physical['session_id'] as String,
+      beforeLedgerJson: physical['before_ledger_json'] as String,
+      afterLedgerJson: physical['after_ledger_json'] as String,
+      beforeKnowledgeJson: physical['before_knowledge_json'] as String,
+      afterKnowledgeJson: physical['after_knowledge_json'] as String,
+      actualEffectsJson: physical['actual_effects_json'] as String,
+      beforeStateHash: physical['before_state_hash'] as String,
+      afterStateHash: physical['after_state_hash'] as String,
+      effectsHash: physical['effects_hash'] as String,
+      createdAt: physical['created_at'] as int,
+    );
+    if (!_published) return repo.validateEffectRow(run, legacy);
+
+    final logical = await raw.checked(current, () => repo.readEffect(run.id));
+    if (logical == null) return repo.validateEffectRow(run, null);
+    final logicalRow = {
+      ...physical,
+      'before_ledger_json': logical.beforeLedgerJson,
+      'after_ledger_json': logical.afterLedgerJson,
+      'before_knowledge_json': logical.beforeKnowledgeJson,
+      'after_knowledge_json': logical.afterKnowledgeJson,
+    };
+    _repairRequire(
+      logicalRow.values.fold<int>(
+            0,
+            (sum, value) => sum + utf8.encode(value.toString()).length,
+          ) <=
+          _RepairRawStore.maxRowBytes,
+      SessionRepairIssue.oversized,
+    );
+    final expansion =
+        utf8.encode(jsonEncode(logicalRow)).length -
+        utf8.encode(jsonEncode(physical)).length;
+    if (expansion > 0) _bytes += expansion;
+    _repairRequire(
+      _bytes <= _RepairRawStore.maxImageBytes,
+      SessionRepairIssue.oversized,
+    );
+    return repo.validateEffectRow(run, logical);
+  }
 }
 
 List<dynamic> _repairMessagePayloads(_RepairImage image, AppDatabase db) {
@@ -160,12 +231,29 @@ final class _RepairRawStore {
         WHERE session_id IS ? COLLATE BINARY
       )'''
         : '';
-    final scope = '${q(column)} IS ? COLLATE BINARY $activeGeneration';
+    final compactInputs =
+        identical(table, db.reconciliationStateCheckpointRows) ||
+        identical(table, db.reconciliationStateTransitionRows);
+    // Staging is not evidence. Keep the published inputs and their absence in
+    // the same raw image/stamp as the physical run and effect proof.
+    final published =
+        compactInputs || identical(table, db.reconciliationStateStorageRows)
+        ? '''
+      AND EXISTS (SELECT 1 FROM reconciliation_state_storage_rows AS marker
+        WHERE marker.session_id IS ? COLLATE BINARY AND marker.is_published = 1)'''
+        : '';
+    final scope =
+        '${q(column)} IS ? COLLATE BINARY $activeGeneration $published';
     final variables = [
       Variable.withString(id),
       if (isMessageRows) Variable.withString(id),
+      if (published.isNotEmpty) Variable.withString(id),
     ];
-    final readsFrom = {table, if (isMessageRows) db.chatMessageStorageRows};
+    final readsFrom = {
+      table,
+      if (isMessageRows) db.chatMessageStorageRows,
+      if (compactInputs) db.reconciliationStateStorageRows,
+    };
     final schema = await checked(
       current,
       () => db
@@ -280,6 +368,9 @@ final class _RepairRawStore {
       (db.characterKnowledgeFactRows, 'chat_session_id', target),
       (db.ledgerReconciliationSuccessfulRuns, 'session_id', target),
       (db.ledgerReconciliationEffects, 'session_id', target),
+      (db.reconciliationStateStorageRows, 'session_id', target),
+      (db.reconciliationStateCheckpointRows, 'session_id', target),
+      (db.reconciliationStateTransitionRows, 'session_id', target),
       (db.ledgerReconciliationRunInvalidations, 'session_id', target),
       (db.ledgerReconciliationCursors, 'session_id', target),
       (db.ledgerReconciliationCheckpoints, 'session_id', target),
@@ -290,7 +381,9 @@ final class _RepairRawStore {
       (db.llmRequestCaptureRows, 'session_id', target),
     ];
     final slices = <_RepairSlice>[sessions, parents];
-    var bytes = utf8.encode(jsonEncode([sessions.rows, parents.rows])).length;
+    var bytes =
+        utf8.encode(jsonEncode(sessions.rows)).length +
+        utf8.encode(jsonEncode(parents.rows)).length;
     for (final spec in specs) {
       final found = await slice(spec.$1, spec.$2, spec.$3, current);
       bytes += utf8.encode(jsonEncode(found.rows)).length;

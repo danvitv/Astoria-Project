@@ -5,13 +5,15 @@ import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as p;
 
 import '../../db/repositories/backup_export_repo.dart';
+import '../../db/repositories/ledger_reconciliation_run_repo.dart';
 import 'backup_secrets.dart';
 
 /// Runs entirely in a backup isolate. No platform channels or UI state.
 final class BackupArchiveWriter {
-  BackupArchiveWriter(this._repo);
+  BackupArchiveWriter(this._repo, this._reconciliation);
 
   final BackupExportRepo _repo;
+  final LedgerReconciliationRunRepo _reconciliation;
   static const _compressInMemoryBytes = 4 * 1024 * 1024;
 
   Future<String> build({
@@ -99,9 +101,12 @@ final class BackupArchiveWriter {
       final sink = _BackupFileSink(file);
       await for (final rows in _repo.pages(table)) {
         for (final row in rows) {
+          final wireRow = table == 'ledger_reconciliation_effects'
+              ? await _readReconciliationEffect(row['run_id'] as String)
+              : row;
           final data = includeApiKeys
-              ? row
-              : BackupSecrets.stripRow(table, row);
+              ? wireRow
+              : BackupSecrets.stripRow(table, wireRow);
           // Chunked UTF-8 writes avoid a second row-sized JSON string/byte
           // array and an unbounded IOSink queue for a single huge chat.
           final json = JsonUtf8Encoder().startChunkedConversion(sink);
@@ -113,6 +118,29 @@ final class BackupArchiveWriter {
     } finally {
       file.closeSync();
     }
+  }
+
+  Future<Map<String, dynamic>> _readReconciliationEffect(String runId) async {
+    // Physical effect rows may only carry metadata once compacted state is
+    // published. Reconstruct one at a time to keep the legacy wire shape and
+    // avoid buffering a page of expanded snapshots.
+    final effect = await _reconciliation.readEffect(runId);
+    if (effect == null) {
+      throw StateError('Reconciliation effect disappeared during backup');
+    }
+    return {
+      'run_id': effect.runId,
+      'session_id': effect.sessionId,
+      'before_ledger_json': effect.beforeLedgerJson,
+      'after_ledger_json': effect.afterLedgerJson,
+      'before_knowledge_json': effect.beforeKnowledgeJson,
+      'after_knowledge_json': effect.afterKnowledgeJson,
+      'actual_effects_json': effect.actualEffectsJson,
+      'before_state_hash': effect.beforeStateHash,
+      'after_state_hash': effect.afterStateHash,
+      'effects_hash': effect.effectsHash,
+      'created_at': effect.createdAt,
+    };
   }
 
   Future<void> _addTable(ZipFileEncoder encoder, File file, String name) async {

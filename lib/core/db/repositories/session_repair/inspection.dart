@@ -470,6 +470,7 @@ final class _RepairInspectionReader {
   }) async {
     final issues = <SessionRepairIssue>[];
     final repo = LedgerReconciliationRunRepo(db);
+    final effects = _RepairEffectReader(image, owner._raw, repo);
     final runIds = image
         .rows(db.ledgerReconciliationSuccessfulRuns)
         .map((r) => r['id'])
@@ -519,10 +520,7 @@ final class _RepairInspectionReader {
               (m) => m[1]!.toUpperCase(),
             ): row[c.name],
         });
-        final effect = await owner._raw.checked(
-          current,
-          () => repo.validateEffect(run),
-        );
+        final effect = await effects.validate(run, current);
         if (effect is! ReconciliationEffectValid) {
           found.add(SessionRepairIssue.invalidEffect);
         } else {
