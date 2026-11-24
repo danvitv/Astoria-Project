@@ -1,6 +1,8 @@
 // Opt-in rehearsal for slice C on private copies of a real database. It is
 // skipped unless ASTORIA_CHAT_MIGRATION_REHEARSAL_DIR names a directory with
 // `control.db` and `migrated.db`, both copied from the same legacy database.
+// Set ASTORIA_CHAT_MIGRATION_REHEARSAL_NATIVE=1 to use the production native
+// executor composition with those explicit copy paths, not the live DB path.
 // Nothing is printed except counts, timings and hashes: no chat text.
 //
 // The control copy keeps the legacy backend; the other copy is migrated. Both
@@ -90,7 +92,10 @@ Object? _normalize(Object? value) {
 }
 
 Future<AppDatabase> _open(File file) async {
-  final db = AppDatabase.forTesting(NativeDatabase.createInBackground(file));
+  final db =
+      Platform.environment['ASTORIA_CHAT_MIGRATION_REHEARSAL_NATIVE'] == '1'
+      ? AppDatabase.fixedNativeFile(file)
+      : AppDatabase.forTesting(NativeDatabase.createInBackground(file));
   await db.customSelect('SELECT 1').get();
   return db;
 }
