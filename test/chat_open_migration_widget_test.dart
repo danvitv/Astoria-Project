@@ -8,6 +8,51 @@ import 'package:glaze_flutter/features/chat/services/chat_open_ledger_migration.
 import 'package:glaze_flutter/features/chat/services/chat_open_migration.dart';
 
 void main() {
+  testWidgets('migrated chat stays unblocked on open and across replies', (
+    tester,
+  ) async {
+    final ready = ValueNotifier(true);
+    addTearDown(ready.dispose);
+    final checked = Completer<ChatMessageMigrationStatus>();
+    var checks = 0;
+    final changes = <bool>[];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          chatOpenMigrationRunnerProvider.overrideWithValue((_, _, _) {
+            checks++;
+            return checked.future;
+          }),
+        ],
+        child: MaterialApp(
+          home: ValueListenableBuilder(
+            valueListenable: ready,
+            builder: (_, value, _) => ChatOpenMigration(
+              sessionId: 'already-migrated',
+              ready: value,
+              onBlockingChanged: changes.add,
+              child: const Scaffold(body: Text('Open chat')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(checks, 1);
+    expect(changes, isEmpty);
+    checked.complete(ChatMessageMigrationStatus.rows);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 2; i++) {
+      ready.value = false;
+      await tester.pumpAndSettle();
+      ready.value = true;
+      await tester.pumpAndSettle();
+    }
+    expect(checks, 1);
+    expect(changes, isEmpty);
+  });
+
   testWidgets(
     'Ledger tracks only the open chat and can be paused from progress',
     (tester) async {
@@ -159,9 +204,14 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          chatOpenMigrationRunnerProvider.overrideWithValue(
-            (_, _, _) async => ChatMessageMigrationStatus.legacy,
-          ),
+          chatOpenMigrationRunnerProvider.overrideWithValue((
+            _,
+            _,
+            progress,
+          ) async {
+            progress(0, 2);
+            return ChatMessageMigrationStatus.legacy;
+          }),
         ],
         child: MaterialApp(
           home: ChatOpenMigration(

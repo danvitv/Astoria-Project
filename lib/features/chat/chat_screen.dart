@@ -642,14 +642,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         if (blocking) _drawerCtrl.inputFocus.unfocus();
         setState(() => _chatMigrationBlocking = blocking);
       },
-      sessionId:
-          awaitingInitialSession ||
-              awaitingMigrationPreference ||
-              chatState?.isGenerating == true ||
-              chatStateAsync.isLoading ||
-              chatStateAsync.hasError
-          ? null
-          : session?.id,
+      sessionId: session?.id,
+      ready:
+          !awaitingInitialSession &&
+          !awaitingMigrationPreference &&
+          chatState?.isSendPending != true &&
+          chatState?.isGenerating != true &&
+          !chatStateAsync.isLoading &&
+          !chatStateAsync.hasError,
       child: screen,
     );
   }

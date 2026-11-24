@@ -45,6 +45,7 @@ class ChatOpenMigration extends ConsumerStatefulWidget {
     super.key,
     required this.sessionId,
     required this.child,
+    this.ready = true,
     this.onBlockingChanged,
     this.migrateMessages = chatOpenMigrationEnabled,
     this.migrateLedger = chatOpenLedgerMigrationEnabled,
@@ -52,6 +53,7 @@ class ChatOpenMigration extends ConsumerStatefulWidget {
 
   final String? sessionId;
   final Widget child;
+  final bool ready;
   final ValueChanged<bool>? onBlockingChanged;
   final bool migrateMessages;
   final bool migrateLedger;
@@ -65,7 +67,6 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   late final AppLifecycleListener _lifecycle;
   bool _started = false;
   bool _blocking = false;
-  bool _preparing = false;
   bool _failed = false;
   bool _ledgerPhase = false;
   bool _finishedForSession = false;
@@ -105,20 +106,29 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   @override
   void didUpdateWidget(ChatOpenMigration oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sessionId == widget.sessionId) return;
+    if (oldWidget.sessionId == widget.sessionId) {
+      if (oldWidget.ready && !widget.ready && !_finishedForSession) {
+        _epoch++;
+        _started = false;
+        _setBlocking(false, deferNotification: true);
+      }
+      if (!oldWidget.ready && widget.ready) _schedule();
+      return;
+    }
     _epoch++;
     _started = false;
     _failed = false;
     _finishedForSession = false;
     _copied = 0;
     _total = 0;
-    _setBlocking(false);
+    _setBlocking(false, deferNotification: true);
     _schedule();
   }
 
   void _schedule() {
     final id = widget.sessionId;
     if (id == null ||
+        !widget.ready ||
         _started ||
         _finishedForSession ||
         !_isForeground ||
@@ -127,12 +137,10 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     }
     final epoch = _epoch;
     _binding.addPostFrameCallback((_) {
-      if (!mounted || _started || epoch != _epoch) return;
+      if (!mounted || !widget.ready || _started || epoch != _epoch) return;
       _started = true;
       _failed = false;
       _ledgerPhase = false;
-      _preparing = true;
-      _setBlocking(widget.migrateMessages);
       unawaited(_run(id, epoch));
     });
     _binding.ensureVisualUpdate();
@@ -140,17 +148,16 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
 
   Future<void> _run(String id, int epoch) async {
     try {
-      if (widget.migrateMessages) await _binding.endOfFrame;
-      if (!mounted || epoch != _epoch) return;
-      bool shouldPause() => !mounted || epoch != _epoch || !_isForeground;
+      bool shouldPause() =>
+          !mounted || epoch != _epoch || !_isForeground || !widget.ready;
+      if (shouldPause()) return;
       void progress(int copied, int total) {
         if (shouldPause()) return;
         setState(() {
-          _preparing = false;
           _copied = copied;
           _total = total;
         });
-        if (_ledgerPhase) _setBlocking(true);
+        _setBlocking(true);
       }
 
       if (widget.migrateMessages) {
@@ -178,8 +185,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
       if (mounted && epoch == _epoch) {
         _started = true;
         _finishedForSession = true;
-        _preparing = false;
-        if (_failed) {
+        if (_failed && _blocking) {
           setState(() {});
         } else {
           _setBlocking(false);
@@ -197,11 +203,21 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     _setBlocking(false);
   }
 
-  void _setBlocking(bool value) {
+  void _setBlocking(bool value, {bool deferNotification = false}) {
     if (_blocking == value) return;
     _blocking = value;
-    widget.onBlockingChanged?.call(value);
-    if (mounted) setState(() {});
+    if (deferNotification) {
+      // didUpdateWidget already schedules a build. Notify the ancestor after
+      // this frame rather than asking it to rebuild from a descendant's build.
+      _binding.addPostFrameCallback((_) {
+        if (mounted && _blocking == value) {
+          widget.onBlockingChanged?.call(value);
+        }
+      });
+    } else {
+      widget.onBlockingChanged?.call(value);
+      if (mounted) setState(() {});
+    }
   }
 
   @override
@@ -260,7 +276,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
                                         'total': '$_total',
                                       },
                                     ))
-                            : _preparing || _total == 0
+                            : _total == 0
                             ? 'chat_message_migration.blocking_preparing'.tr()
                             : 'chat_message_migration.progress'.tr(
                                 namedArgs: {
