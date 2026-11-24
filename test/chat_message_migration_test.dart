@@ -97,6 +97,33 @@ void main() {
     expect(await repo.status('chat'), ChatMessageMigrationStatus.rows);
   });
 
+  test('automatic retries once if source changes during admission', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await seed(db);
+    var changed = false;
+    final repo = ChatMessageMigrationRepo(db);
+    await repo.migrateOnOpen(
+      'chat',
+      shouldPause: () => false,
+      freeBytes: () async {
+        if (!changed) {
+          changed = true;
+          await db.customStatement(
+            'UPDATE chat_sessions SET messages_json=? WHERE session_id=?',
+            [jsonEncode(messages), 'chat'],
+          );
+        }
+        return 1 << 30;
+      },
+    );
+    expect(await repo.status('chat'), ChatMessageMigrationStatus.rows);
+    expect(
+      await ChatMessageStorageRepo(db).loadRawMessagesBySessionId('chat'),
+      messages,
+    );
+  });
+
   test('automatic stop during admission leaves original history', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);

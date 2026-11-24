@@ -54,7 +54,6 @@ class ChatOpenMigration extends ConsumerStatefulWidget {
 class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   final _binding = WidgetsBinding.instance;
   late final AppLifecycleListener _lifecycle;
-  bool _visible = false;
   bool _started = false;
   bool _blocking = false;
   bool _preparing = false;
@@ -63,6 +62,10 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   int _copied = 0;
   int _total = 0;
   int _epoch = 0;
+
+  bool get _isForeground =>
+      _binding.lifecycleState == null ||
+      _binding.lifecycleState == AppLifecycleState.resumed;
 
   @override
   void initState() {
@@ -83,9 +86,9 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final current = ModalRoute.isCurrentOf(context) ?? true;
-    _visible = TickerMode.valuesOf(context).enabled && current;
-    if (!_visible) _epoch++;
+    // This wrapper exists only for the selected ChatScreen. Route-current and
+    // TickerMode checks are unreliable through the app's nested shell; relying
+    // on them could silently skip migration every time a chat is opened.
     _schedule();
   }
 
@@ -105,11 +108,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
 
   void _schedule() {
     final id = widget.sessionId;
-    if (id == null ||
-        _started ||
-        _finishedForSession ||
-        !_visible ||
-        _binding.lifecycleState != AppLifecycleState.resumed) {
+    if (id == null || _started || _finishedForSession || !_isForeground) {
       return;
     }
     final epoch = _epoch;
@@ -130,11 +129,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
       if (!mounted || epoch != _epoch) return;
       final result = await ref.read(chatOpenMigrationRunnerProvider)(
         id,
-        () =>
-            !mounted ||
-            epoch != _epoch ||
-            !_visible ||
-            _binding.lifecycleState != AppLifecycleState.resumed,
+        () => !mounted || epoch != _epoch || !_isForeground,
         (copied, total) {
           if (!mounted || epoch != _epoch) return;
           setState(() {

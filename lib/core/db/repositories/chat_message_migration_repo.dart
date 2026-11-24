@@ -60,13 +60,22 @@ final class ChatMessageMigrationRepo {
     final done = Completer<void>();
     _automaticRun[db] = done;
     try {
-      await _migrate(
-        sessionId,
-        freeBytes: freeBytes,
-        shouldPause: shouldPause,
-        onProgress: onProgress ?? (_, _) {},
-        automatic: true,
-      );
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          await _migrate(
+            sessionId,
+            freeBytes: freeBytes,
+            shouldPause: shouldPause,
+            onProgress: onProgress ?? (_, _) {},
+            automatic: true,
+          );
+          return status(sessionId);
+        } on StateError catch (error) {
+          final retryable =
+              error.message == 'Chat history changed; retry migration';
+          if (!retryable || attempt != 0 || shouldPause()) rethrow;
+        }
+      }
       return status(sessionId);
     } finally {
       _automaticRun[db] = null;
@@ -201,7 +210,11 @@ final class ChatMessageMigrationRepo {
             ],
           )
           .getSingleOrNull();
-      if (source == null || shouldPause()) return;
+      if (source == null) {
+        await requireSource();
+        return;
+      }
+      if (shouldPause()) return;
       final blob = source.read<String>('messages_json');
       final rows = await Isolate.run(_prepareSource(blob));
       if (shouldPause()) return;
