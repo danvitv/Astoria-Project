@@ -2220,7 +2220,10 @@ void runDbMigrationTests() {
       };
       expect(injectionPoints['final_main_prompt'], 'final');
       expect(injectionPoints['cleaner_system'], 'cleaner');
-      expect(injectionPoints['ledger_system'], 'ledger');
+      // Ledger routing is authored (consolidated into editable presets), so
+      // an editor-shaped Ledger block keeps its stage instead of being pulled
+      // back to `ledger`.
+      expect(injectionPoints['ledger_system'], 'pregen');
     });
 
     test(
