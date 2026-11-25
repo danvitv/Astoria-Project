@@ -216,24 +216,6 @@ void main() {
             (sum, row) => sum + row.message.content.length,
           ),
           'ms': watch.elapsedMilliseconds,
-          // Approximation of the opening list's own rejection rules.
-          'unshowable': page?.where((row) {
-            final m = row.message;
-            final text = m.content.trim();
-            return text.isEmpty ||
-                m.isHidden ||
-                m.isTyping ||
-                m.isError ||
-                RegExp(r'[[`]|\{\{|!\[', caseSensitive: false).hasMatch(text);
-          }).length,
-          'fully_plain': page?.where((row) {
-            final text = row.message.content;
-            return !RegExp(
-              r'[<>`{}*_\[\]#|~!\\&]|https?://|^\s*(?:[-+]\s|\d+[.)]\s| {4}|\t)',
-              caseSensitive: false,
-              multiLine: true,
-            ).hasMatch(text);
-          }).length,
         };
       }
       // ignore: avoid_print

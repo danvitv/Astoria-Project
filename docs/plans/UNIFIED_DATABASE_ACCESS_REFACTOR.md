@@ -338,7 +338,10 @@ ID при раскрытии (часть уже устроена так, ост�
    session дают одинаковый cloud payload/hash; проверить push, pull в пустую
    копию, merge в уже заполненную, delete/clear tombstones и delete/restore
    round-trip; проверить, что Raw Recall восстановит source IDs и текст после
-   pull. Замерять каждую границу отдельно.
+   pull. Замерять каждую границу отдельно. Показ чата до полной загрузки
+   решено не делать: он меняет только индикатор загрузки, а не чтение из базы
+   и память (2026-11-25, см. «Решили не делать» в описании среза D в
+   [`CHAT_MESSAGE_ROW_STORAGE.md`](CHAT_MESSAGE_ROW_STORAGE.md)).
 3. **Ledger reconciliation state compaction.** Сначала versioned delta/checkpoint
    codec и точные reconstruction/parity tests; затем resumable local migration
    и обновлённый sync/backup contract. **Sync gate:** push/pull/merge, hash parity,
