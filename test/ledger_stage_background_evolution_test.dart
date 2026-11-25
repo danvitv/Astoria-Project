@@ -272,6 +272,7 @@ class _SyntheticLedgerLlm extends AuxLlmClient {
     bool omitReasoning = false,
     bool omitReasoningEffort = true,
     bool requestReasoning = false,
+    String? reasoningEffort,
     LlmCaptureContext? captureContext,
   }) async {
     reconciliationCalls++;
@@ -299,6 +300,7 @@ class _SyntheticLedgerLlm extends AuxLlmClient {
     bool omitReasoning = false,
     bool omitReasoningEffort = true,
     bool requestReasoning = false,
+    String? reasoningEffort,
     bool omitTopP = true,
     LlmCaptureContext? captureContext,
     AuxRawResponseSink? onRawResponse,

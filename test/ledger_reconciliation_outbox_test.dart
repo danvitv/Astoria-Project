@@ -358,6 +358,7 @@ class _SyntheticLlm extends AuxLlmClient {
     bool omitReasoning = false,
     bool omitReasoningEffort = true,
     bool requestReasoning = false,
+    String? reasoningEffort,
     LlmCaptureContext? captureContext,
   }) async => AuxCallOutcome(
     status: AgentOperationStatus.ok,
