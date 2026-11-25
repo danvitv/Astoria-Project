@@ -123,6 +123,10 @@ class ChatScreen extends ConsumerStatefulWidget {
   /// scrolls to and briefly flashes this message once the WebView is ready.
   final String? targetMessageId;
 
+  /// Last target handed to the canonical chat by the paged opening route.
+  @visibleForTesting
+  static String? debugCanonicalOpeningTarget;
+
   const ChatScreen({
     super.key,
     required this.charId,
@@ -137,16 +141,21 @@ class ChatScreen extends ConsumerStatefulWidget {
 
 class _ChatScreenRouteState extends ConsumerState<ChatScreen> {
   bool _canonical = false;
+  String? _pagedTarget;
 
   @override
   void didUpdateWidget(ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.charId != widget.charId) _canonical = false;
+    if (oldWidget.charId != widget.charId) {
+      _canonical = false;
+      _pagedTarget = null;
+    }
     if (oldWidget.charId != widget.charId ||
         oldWidget.initialSessionIndex != widget.initialSessionIndex ||
         oldWidget.forceNewSession != widget.forceNewSession ||
         oldWidget.targetMessageId != widget.targetMessageId) {
       _canonical = false;
+      _pagedTarget = null;
     }
   }
 
@@ -185,7 +194,12 @@ class _ChatScreenRouteState extends ConsumerState<ChatScreen> {
           return ChatPagedTranscript(
             key: ObjectKey(page),
             initialPage: page,
-            onOpen: () => setState(() => _canonical = true),
+            // A tapped row only positions the rich renderer after the one
+            // canonical read. It replays no edit, send, or read receipt.
+            onOpen: (messageId) => setState(() {
+              _pagedTarget = messageId;
+              _canonical = true;
+            }),
             onRefresh: () => ref.invalidate(
               chatOpeningPageProvider((charId: charId, sessionIndex: null)),
             ),
@@ -194,12 +208,13 @@ class _ChatScreenRouteState extends ConsumerState<ChatScreen> {
       }
     }
     _canonical = true;
+    ChatScreen.debugCanonicalOpeningTarget = _pagedTarget;
     return _CanonicalChatScreen(
       key: ValueKey(charId),
       charId: charId,
       initialSessionIndex: widget.initialSessionIndex,
       forceNewSession: widget.forceNewSession,
-      targetMessageId: widget.targetMessageId,
+      targetMessageId: widget.targetMessageId ?? _pagedTarget,
     );
   }
 }

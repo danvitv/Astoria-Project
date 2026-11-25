@@ -110,7 +110,9 @@ void main() {
       ],
     );
     ChatSessionService.clearCache();
+    ChatScreen.debugCanonicalOpeningTarget = null;
     addTearDown(() async {
+      ChatScreen.debugCanonicalOpeningTarget = null;
       container.dispose();
       ChatSessionService.clearCache();
       await db.close();
@@ -337,6 +339,72 @@ void main() {
   });
 
   testWidgets(
+    'tapping a paged row starts one canonical read and targets that message',
+    (tester) async {
+      await tester.runAsync(() => repo.insertIfAbsent(_longSession()));
+      final router = GoRouter(
+        initialLocation: '/chat/card',
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const SizedBox.shrink()),
+          GoRoute(
+            path: '/chat/:charId',
+            builder: (_, state) => ChatScreen(
+              charId: state.pathParameters['charId']!,
+              initialSessionIndex: int.tryParse(
+                state.uri.queryParameters['session'] ?? '',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      Future<void> settleSqlite() async {
+        await tester.runAsync(() => service.readOpeningPage(request));
+        await tester.pump();
+      }
+
+      await settleSqlite();
+      await settleSqlite();
+      final hold = repo.holdHydration = Completer<void>();
+      addTearDown(() {
+        if (!hold.isCompleted) hold.complete();
+      });
+      // The tapped row is inside the newest page; no earlier page is read.
+      await tester.tap(find.text('original 40'));
+      await tester.pump();
+      await tester.runAsync(() async {
+        for (var i = 0; i < 20 && repo.hydratedIds.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      });
+      // No database round trip here: the held selection is the test's
+      // only reader until the canonical read is released below.
+      await tester.pump();
+      expect(container.exists(chatProvider('card')), isTrue);
+      expect(repo.hydratedIds, ['card_2']);
+      expect(ChatScreen.debugCanonicalOpeningTarget, 'm40');
+      await tester.pumpWidget(const SizedBox.shrink());
+      final canonical = await tester.runAsync(() async {
+        hold.complete();
+        return container.read(chatProvider('card').future);
+      });
+      expect(canonical?.session?.messages, _longSession().messages);
+      expect(repo.hydratedIds, ['card_2']);
+      expect(
+        (await container.read(characterRepoProvider).getById('card'))
+            ?.currentSessionIndex,
+        2,
+      );
+    },
+  );
+
+  testWidgets(
     'ChatScreen pages from SQLite before Continue starts one canonical read',
     (tester) async {
       await tester.runAsync(() => repo.insertIfAbsent(_longSession()));
@@ -432,6 +500,7 @@ void main() {
       addTearDown(() {
         if (!hold.isCompleted) hold.complete();
       });
+      expect(ChatScreen.debugCanonicalOpeningTarget, isNull);
       await tester.tap(find.text('chat_message_migration.ledger_continue'));
       await tester.pump();
       await tester.runAsync(() async {

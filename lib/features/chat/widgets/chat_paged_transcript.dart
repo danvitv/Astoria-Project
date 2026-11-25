@@ -22,7 +22,10 @@ class ChatPagedTranscript extends ConsumerStatefulWidget {
   });
 
   final ChatOpeningPage initialPage;
-  final VoidCallback onOpen;
+
+  /// Opens the canonical chat. A tapped row is passed so the rich renderer
+  /// starts at that message; a null target opens at the newest message.
+  final void Function(String? messageId) onOpen;
   final VoidCallback onRefresh;
 
   @override
@@ -156,17 +159,23 @@ class _ChatPagedTranscriptState extends ConsumerState<ChatPagedTranscript> {
                                 );
                               }
                               final message = _messages[index];
+                              // This list carries no chat action. Opening the
+                              // row in the canonical chat is the only intent,
+                              // and it is tied to nothing but the message ID.
                               return ListTile(
                                 key: ValueKey(message.id),
+                                onTap: () => widget.onOpen(message.id),
                                 title: Text(
                                   (message.role == 'user'
                                           ? 'role_user'
                                           : 'role_assistant')
                                       .tr(),
                                 ),
+                                // Plain text only: a selectable widget would win
+                                // the tap and swallow the only action here.
                                 subtitle: message.text == null
                                     ? Text('chat_opening_formatted'.tr())
-                                    : SelectableText(message.text!),
+                                    : Text(message.text!),
                               );
                             },
                           ),
@@ -176,7 +185,7 @@ class _ChatPagedTranscriptState extends ConsumerState<ChatPagedTranscript> {
                           child: Align(
                             alignment: Alignment.centerLeft,
                             child: OutlinedButton.icon(
-                              onPressed: widget.onOpen,
+                              onPressed: () => widget.onOpen(null),
                               icon: const Icon(Icons.edit_note),
                               label: Text(
                                 'chat_message_migration.ledger_continue'.tr(),
