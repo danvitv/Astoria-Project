@@ -1616,6 +1616,127 @@ void main() {
     );
   });
 
+  /// One chat whose published history is one job behind the local one and
+  /// whose published file is already the local copy: a push uploaded the
+  /// file and stopped before the manifest that describes it.
+  Future<({SyncWorld world, FakeRewriteJobHistoryStore history, String path})>
+  interruptedHistoryPublication() async {
+    const sessionId = 'rewrite-interrupted-session';
+    final history = FakeRewriteJobHistoryStore();
+    final world = SyncWorld(rewriteJobHistoryStore: history);
+    await world.chats.put(makeChat(sessionId));
+    history.data[sessionId] = fakeRewriteHistory(sessionId, ['first-job']);
+    await world.engine.pushEntities(onProgress: (_) {});
+
+    final manifestPath = cloudPath('manifest', 'manifest');
+    final path = cloudPath('rewrite_job_history', sessionId);
+    history.data[sessionId] = fakeRewriteHistory(sessionId, [
+      'first-job',
+      'next-job',
+    ]);
+    world.cloud.uploadFailures.add(manifestPath);
+    await expectLater(
+      world.engine.pushEntities(onProgress: (_) {}),
+      throwsA(anything),
+    );
+    world.cloud.uploadFailures.clear();
+    final published = SyncManifest.fromJson(
+      jsonDecode(world.cloud.files[manifestPath]!) as Map<String, dynamic>,
+    );
+    final stale =
+        published.entries[entryKey('rewrite_job_history', sessionId)]!;
+    expect(
+      (jsonDecode(world.cloud.files[path]!)['jobs'] as List),
+      hasLength(2),
+    );
+    expect(
+      stale.hash,
+      isNot(SyncSerialization.computeSyncHash(history.data[sessionId])),
+    );
+    return (world: world, history: history, path: path);
+  }
+
+  test(
+    'a push stopped before its manifest does not block the next push',
+    () async {
+      final setup = await interruptedHistoryPublication();
+      await setup.world.engine.pushEntities(onProgress: (_) {});
+
+      final published = SyncManifest.fromJson(
+        jsonDecode(setup.world.cloud.files[cloudPath('manifest', 'manifest')]!)
+            as Map<String, dynamic>,
+      );
+      expect(
+        published
+            .entries[entryKey(
+              'rewrite_job_history',
+              'rewrite-interrupted-session',
+            )]!
+            .hash,
+        SyncSerialization.computeSyncHash(
+          setup.history.data['rewrite-interrupted-session'],
+        ),
+      );
+      expect(
+        setup.history.data['rewrite-interrupted-session']!['jobs'],
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'a pull over a push stopped before its manifest keeps the local jobs',
+    () async {
+      final setup = await interruptedHistoryPublication();
+      await setup.world.engine.pullEntities(
+        onProgress: (_) {},
+        onConflict: (_) {},
+      );
+      expect(
+        setup.history.data['rewrite-interrupted-session']!['jobs'],
+        hasLength(2),
+      );
+      await setup.world.engine.pushEntities(onProgress: (_) {});
+      final published = SyncManifest.fromJson(
+        jsonDecode(setup.world.cloud.files[cloudPath('manifest', 'manifest')]!)
+            as Map<String, dynamic>,
+      );
+      expect(
+        published
+            .entries[entryKey(
+              'rewrite_job_history',
+              'rewrite-interrupted-session',
+            )]!
+            .hash,
+        SyncSerialization.computeSyncHash(
+          setup.history.data['rewrite-interrupted-session'],
+        ),
+      );
+    },
+  );
+
+  test('a published history equal to neither side is still refused', () async {
+    final setup = await interruptedHistoryPublication();
+    setup.world.cloud.files[setup.path] = jsonEncode(
+      fakeRewriteHistory('rewrite-interrupted-session', ['stranger-job']),
+    );
+    await expectLater(
+      setup.world.engine.pushEntities(onProgress: (_) {}),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          'Rewrite history cloud hash mismatch: '
+              'rewrite_job_history:rewrite-interrupted-session',
+        ),
+      ),
+    );
+    expect(
+      setup.history.data['rewrite-interrupted-session']!['jobs'],
+      hasLength(2),
+    );
+  });
+
   test('pull unions local history and next push publishes both jobs', () async {
     const sessionId = 'rewrite-pull-union-session';
     final sourceHistory = FakeRewriteJobHistoryStore();

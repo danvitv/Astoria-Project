@@ -1136,7 +1136,13 @@ class SyncEngine {
                 _adapter,
                 entry,
               );
-              _verifyRewriteHistoryHash(entry, cloudData);
+              await _verifyMergeOnlyHash(
+                kind: 'Rewrite history',
+                entry: entry,
+                cloudData: cloudData,
+                readLocal: () =>
+                    _rewriteJobHistoryStore!.getBySessionId(entry.id),
+              );
               late Map<String, dynamic> merged;
               await _commit(() async {
                 merged = await _rewriteJobHistoryStore!.mergeBySessionId(
@@ -1158,7 +1164,13 @@ class SyncEngine {
                 _adapter,
                 entry,
               );
-              _verifyMergePayloadHash(entry, cloudData);
+              await _verifyMergeOnlyHash(
+                kind: 'Merge-only',
+                entry: entry,
+                cloudData: cloudData,
+                readLocal: () =>
+                    _memoryEventRegistryStore!.getBySessionId(entry.id),
+              );
               late Map<String, dynamic> merged;
               await _commit(() async {
                 merged = await _memoryEventRegistryStore!.mergeBySessionId(
@@ -2942,22 +2954,26 @@ class SyncEngine {
     }
   }
 
-  void _verifyRewriteHistoryHash(
-    SyncManifestEntry entry,
-    Map<String, dynamic> data,
-  ) {
-    if (SyncSerialization.computeSyncHash(data) != entry.hash) {
-      throw StateError('Rewrite history cloud hash mismatch: ${entry.key}');
+  /// Entities are uploaded before the manifest that names them. A push that
+  /// stops in between (throttling, lost network) leaves this device's next
+  /// copy beside the previous manifest, whose hash no longer describes it.
+  /// Such a file holds nothing to merge, so only the manifest is stale, and
+  /// the push that follows publishes it. A file equal to neither the manifest
+  /// nor the local data stays an error: someone else wrote it, or it broke.
+  Future<void> _verifyMergeOnlyHash({
+    required String kind,
+    required SyncManifestEntry entry,
+    required Map<String, dynamic> cloudData,
+    required Future<Map<String, dynamic>?> Function() readLocal,
+  }) async {
+    final cloudHash = SyncSerialization.computeSyncHash(cloudData);
+    if (cloudHash == entry.hash) return;
+    final local = await _read(readLocal);
+    if (local != null &&
+        SyncSerialization.computeSyncHash(local) == cloudHash) {
+      return;
     }
-  }
-
-  void _verifyMergePayloadHash(
-    SyncManifestEntry entry,
-    Map<String, dynamic> data,
-  ) {
-    if (SyncSerialization.computeSyncHash(data) != entry.hash) {
-      throw StateError('Merge-only cloud hash mismatch: ${entry.key}');
-    }
+    throw StateError('$kind cloud hash mismatch: ${entry.key}');
   }
 
   Future<void> _mergeCloudRewriteJobHistory(SyncManifest? cloudManifest) async {
@@ -2987,7 +3003,12 @@ class SyncEngine {
         _adapter,
         entry,
       );
-      _verifyRewriteHistoryHash(entry, cloudData);
+      await _verifyMergeOnlyHash(
+        kind: 'Rewrite history',
+        entry: entry,
+        cloudData: cloudData,
+        readLocal: () => store.getBySessionId(entry.id),
+      );
       await _commit(() async {
         await store.mergeBySessionId(entry.id, cloudData);
       });
@@ -3047,7 +3068,12 @@ class SyncEngine {
         _adapter,
         entry,
       );
-      _verifyMergePayloadHash(entry, cloudData);
+      await _verifyMergeOnlyHash(
+        kind: 'Merge-only',
+        entry: entry,
+        cloudData: cloudData,
+        readLocal: () => store.getBySessionId(entry.id),
+      );
       await _commit(() async {
         await store.mergeBySessionId(entry.id, cloudData);
       });
