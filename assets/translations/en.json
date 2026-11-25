@@ -760,6 +760,8 @@
     "ledger_progress": "Compacting Ledger history: {copied} of {total}",
     "ledger_verifying": "Verifying Ledger history…",
     "ledger_continue": "Continue to chat",
+    "compacting_title": "Compacting the database",
+    "compacting": "Reclaiming space after the transfer. Usually a minute or longer; it cannot be interrupted and your data stays safe.",
     "blocking_failed": "The messages were not moved. The original chat is safe.",
     "continue_legacy": "Continue with original chat",
     "session_menu": "Session",

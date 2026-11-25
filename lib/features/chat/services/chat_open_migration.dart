@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/repositories/chat_message_migration_repo.dart';
+import '../../../core/db/repositories/database_compaction.dart';
 import '../../../core/state/db_provider.dart';
 import 'chat_open_ledger_migration.dart';
 
@@ -40,6 +41,28 @@ final chatOpenMigrationRunnerProvider = Provider<ChatOpenMigrationRunner>((
       );
 });
 
+/// Best-effort file compaction after a published storage migration. The
+/// default reads the application database; tests that pump `ChatOpenMigration`
+/// must override it together with both migration runners. The second argument
+/// is called only when a rebuild is about to start.
+typedef ChatOpenCompactionRunner =
+    Future<DatabaseCompactionStatus> Function(
+      bool Function() shouldPause,
+      void Function() onRebuildStart,
+    );
+
+final chatOpenCompactionRunnerProvider = Provider<ChatOpenCompactionRunner>((
+  ref,
+) {
+  final db = ref.watch(appDbProvider);
+  final compaction = DatabaseCompaction(db);
+  return (shouldPause, onRebuildStart) => compaction.afterMigration(
+    shouldPause: () =>
+        shouldPause() || !ref.mounted || ref.read(appDbProvider) != db,
+    onRebuildStart: onRebuildStart,
+  );
+});
+
 /// Starts only after the selected chat has rendered; the chat remains visible
 /// but is temporarily blocked until the best-effort copy is complete.
 class ChatOpenMigration extends ConsumerStatefulWidget {
@@ -71,6 +94,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   bool _blocking = false;
   bool _failed = false;
   bool _ledgerPhase = false;
+  bool _compacting = false;
   bool _finishedForSession = false;
   int _copied = 0;
   int _total = 0;
@@ -143,6 +167,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
       _started = true;
       _failed = false;
       _ledgerPhase = false;
+      _compacting = false;
       unawaited(_run(id, epoch));
     });
     _binding.ensureVisualUpdate();
@@ -174,11 +199,24 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
       if (_failed || !widget.migrateLedger) return;
       _ledgerPhase = true;
       _setBlocking(false);
-      await ref.read(chatOpenLedgerMigrationRunnerProvider)(
+      final status = await ref.read(chatOpenLedgerMigrationRunnerProvider)(
         id,
         shouldPause,
         progress,
       );
+      // Free pages exist only after a published migration. A paused or deferred
+      // attempt publishes nothing, so there is nothing to reclaim yet.
+      final settled =
+          status == ChatOpenLedgerMigrationStatus.published ||
+          status == ChatOpenLedgerMigrationStatus.skipped;
+      if (shouldPause() || !settled) return;
+      _ledgerPhase = false;
+      await ref.read(chatOpenCompactionRunnerProvider)(shouldPause, () {
+        // Only a rebuild that is about to run blocks the chat; the check
+        // itself must not flash a dialog on every open.
+        _compacting = true;
+        _setBlocking(true);
+      });
     } catch (_) {
       // Ledger keeps the old reader until verified publication; a failed
       // best-effort attempt must never prevent entering the chat.
@@ -235,7 +273,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     if (!_blocking) return widget.child;
     final scheme = Theme.of(context).colorScheme;
     final verifyingLedger = _ledgerPhase && _copied >= _total;
-    final progress = _total > 0 && !verifyingLedger
+    final progress = _total > 0 && !verifyingLedger && !_compacting
         ? (_copied / _total).clamp(0.0, 1.0)
         : null;
     return Focus(
@@ -260,15 +298,22 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        'chat_message_migration.blocking_title'.tr(),
+                        _compacting
+                            ? 'chat_message_migration.compacting_title'.tr()
+                            : 'chat_message_migration.blocking_title'.tr(),
                         style: Theme.of(context).textTheme.titleMedium,
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 18),
-                      LinearProgressIndicator(value: progress),
+                      LinearProgressIndicator(
+                        key: const ValueKey('migration-progress'),
+                        value: progress,
+                      ),
                       const SizedBox(height: 12),
                       Text(
-                        _ledgerPhase
+                        _compacting
+                            ? 'chat_message_migration.compacting'.tr()
+                            : _ledgerPhase
                             ? (verifyingLedger
                                   ? 'chat_message_migration.ledger_verifying'
                                         .tr()

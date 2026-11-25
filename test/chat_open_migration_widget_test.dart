@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_message_migration_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/database_compaction.dart';
 import 'package:glaze_flutter/features/chat/services/chat_open_ledger_migration.dart';
 import 'package:glaze_flutter/features/chat/services/chat_open_migration.dart';
 
@@ -16,11 +17,17 @@ void main() {
     final checked = Completer<ChatMessageMigrationStatus>();
     var checks = 0;
     var ledgerChecks = 0;
+    var compactions = 0;
     final changes = <bool>[];
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          chatOpenCompactionRunnerProvider.overrideWithValue((pause, _) async {
+            compactions++;
+            expect(pause(), isFalse);
+            return DatabaseCompactionStatus.belowThreshold;
+          }),
           chatOpenMigrationRunnerProvider.overrideWithValue((_, _, _) {
             checks++;
             return checked.future;
@@ -40,6 +47,8 @@ void main() {
             valueListenable: ready,
             builder: (_, value, _) => ChatOpenMigration(
               sessionId: 'already-migrated',
+              // This test depends on the Ledger phase, not on the build flag.
+              migrateLedger: true,
               ready: value,
               onBlockingChanged: changes.add,
               child: const Scaffold(body: Text('Open chat')),
@@ -63,7 +72,72 @@ void main() {
     }
     expect(checks, 1);
     expect(ledgerChecks, 1);
+    expect(compactions, 1);
     expect(changes, isEmpty);
+  });
+
+  testWidgets('compaction blocks without an escape until it finishes', (
+    tester,
+  ) async {
+    final ready = ValueNotifier(true);
+    addTearDown(ready.dispose);
+    final finished = Completer<DatabaseCompactionStatus>();
+    final changes = <bool>[];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    Future<void> mount() => tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          chatOpenCompactionRunnerProvider.overrideWithValue((_, start) async {
+            start();
+            return finished.future;
+          }),
+          chatOpenMigrationRunnerProvider.overrideWithValue(
+            (_, _, _) async => ChatMessageMigrationStatus.rows,
+          ),
+          chatOpenLedgerMigrationRunnerProvider.overrideWithValue(
+            (_, _, _) async => ChatOpenLedgerMigrationStatus.published,
+          ),
+        ],
+        child: MaterialApp(
+          home: ValueListenableBuilder(
+            valueListenable: ready,
+            builder: (_, value, _) => ChatOpenMigration(
+              sessionId: 'compacted-chat',
+              migrateLedger: true,
+              ready: value,
+              onBlockingChanged: changes.add,
+              child: const Scaffold(body: Text('Open chat')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await mount();
+    await tester.pump();
+    await tester.pump();
+    expect(changes, [true]);
+    expect(
+      find.text('chat_message_migration.compacting_title'),
+      findsOneWidget,
+    );
+    expect(find.text('chat_message_migration.compacting'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(
+            find.byKey(const ValueKey('migration-progress')),
+          )
+          .value,
+      isNull,
+    );
+    // VACUUM cannot be interrupted, so the dialog offers no way out.
+    expect(find.byKey(const ValueKey('continue-legacy')), findsNothing);
+
+    finished.complete(DatabaseCompactionStatus.compacted);
+    await tester.pumpAndSettle();
+    expect(find.text('Open chat'), findsOneWidget);
+    expect(find.text('chat_message_migration.compacting'), findsNothing);
+    expect(changes, [true, false]);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -77,6 +151,9 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            chatOpenCompactionRunnerProvider.overrideWithValue(
+              (_, _) async => DatabaseCompactionStatus.belowThreshold,
+            ),
             chatOpenMigrationRunnerProvider.overrideWithValue((_, _, _) async {
               checks++;
               return ChatMessageMigrationStatus.rows;
@@ -140,6 +217,10 @@ void main() {
               await pending.future;
               return ChatOpenLedgerMigrationStatus.paused;
             }),
+            chatOpenCompactionRunnerProvider.overrideWithValue((_, _) async {
+              // Nothing was published, so compaction must not be requested.
+              throw StateError('unexpected compaction');
+            }),
           ],
           child: MaterialApp(
             home: ValueListenableBuilder(
@@ -189,6 +270,9 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            chatOpenCompactionRunnerProvider.overrideWithValue(
+              (_, _) async => DatabaseCompactionStatus.belowThreshold,
+            ),
             chatOpenMigrationRunnerProvider.overrideWithValue((
               id,
               pause,
@@ -268,6 +352,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          chatOpenCompactionRunnerProvider.overrideWithValue(
+            (_, _) async => DatabaseCompactionStatus.belowThreshold,
+          ),
           chatOpenMigrationRunnerProvider.overrideWithValue((
             _,
             _,
