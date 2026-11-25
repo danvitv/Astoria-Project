@@ -7,7 +7,18 @@ import '../history_assembler.dart';
 import '../history_trim.dart';
 import '../prompt_builder.dart';
 import '../tokenizer.dart';
+import '../prompt_worker_codec.dart' show serializeOrdinaryHistoryRow;
 import 'bounded_prompt_history.dart';
+
+/// One exact history read for the ordinary Send prompt worker.
+final class OrdinaryPromptCursorRead {
+  const OrdinaryPromptCursorRead.plain(BoundedPromptHistory this.plain)
+    : raw = null;
+  const OrdinaryPromptCursorRead.raw(RawCursorHistory this.raw) : plain = null;
+
+  final BoundedPromptHistory? plain;
+  final RawCursorHistory? raw;
+}
 
 /// Opens only against the exact row-backed snapshot returned by a fresh append.
 /// This cursor is for the prompt window, not historical retrieval.
@@ -49,25 +60,15 @@ final class OrdinaryPromptHistoryCursor {
     PromptPayload payload, {
     required bool useO200k,
   }) async {
-    const pageSize = ChatMessageStorageRepo.maxReadPage;
-    if (!supportsCursorOrdinaryHistory(payload) ||
-        payload.sessionId != _session.id ||
-        payload.history.length != _state.messageCount ||
-        _state.messageCount < 2 * pageSize ||
-        !_ownsSource()) {
-      return null;
-    }
+    final admitted = _admit(payload);
+    if (admitted == null || admitted.needsTransform) return null;
 
-    final original = _session.messages;
-    if (original.length != payload.history.length) return null;
+    final original = admitted.original;
+    const pageSize = ChatMessageStorageRepo.maxReadPage;
     var count = 0;
     var units = 0;
-    for (var i = 0; i < original.length; i++) {
-      final row = payload.history[i];
-      if (!identical(row, original[i])) return null;
+    for (final row in original) {
       if (row.isHidden || row.isTyping) continue;
-      // Also excludes the deferred-memory placeholder, which has underscores.
-      if (!HistoryAssembler.canUseUnchangedContent(row.content)) return null;
       count++;
       units += row.content.length;
     }
@@ -96,6 +97,108 @@ final class OrdinaryPromptHistoryCursor {
           units -
           messages.fold(0, (sum, message) => sum + message.content.length),
     );
+  }
+
+  /// Picks the cheapest exact read for one ordinary Send. Plain text is
+  /// compiled on this isolate; any visible row needing a history transform
+  /// (macro, underscore emphasis, image block) makes the worker compile a raw
+  /// tail instead. Null means the caller must use the full history.
+  Future<OrdinaryPromptCursorRead?> preparePromptRead(
+    PromptPayload payload, {
+    required bool useO200k,
+  }) async {
+    final admitted = _admit(payload);
+    if (admitted == null) return null;
+    if (!admitted.needsTransform) {
+      final plain = await preparePlainTail(payload, useO200k: useO200k);
+      return plain == null ? null : OrdinaryPromptCursorRead.plain(plain);
+    }
+    final raw = await prepareRawTail(payload);
+    return raw == null ? null : OrdinaryPromptCursorRead.raw(raw);
+  }
+
+  /// Reads the newest raw rows and proves they are exactly the snapshot's
+  /// suffix. Their text is not transformed here.
+  Future<RawCursorHistory?> prepareRawTail(PromptPayload payload) async {
+    final admitted = _admit(payload);
+    if (admitted == null) return null;
+    final original = admitted.original;
+    const pageSize = ChatMessageStorageRepo.maxReadPage;
+    final chronological = <ChatMessage>[];
+    int? position;
+    var read = 0;
+    final pages = _state.messageCount >= 4 * pageSize ? 2 : 1;
+    for (var index = 0; index < pages; index++) {
+      final rows = await _storage.readPageBefore(
+        _state,
+        position: position,
+        limit: pageSize,
+      );
+      if (rows == null || rows.isEmpty || !_ownsSource()) return null;
+      read += rows.length;
+      if (read > _state.messageCount ||
+          (rows.length < pageSize && read != _state.messageCount)) {
+        return null;
+      }
+      // Each page is oldest→newest and older than every page read before.
+      chronological.insertAll(0, rows.map((entry) => entry.message));
+      position = rows.first.row.positionKey;
+      if (read == _state.messageCount) break;
+    }
+    if (!await isCurrent()) return null;
+    final offset = _state.messageCount - read;
+    for (var i = 0; i < read; i++) {
+      final row = chronological[i];
+      final snapshotRow = original[offset + i];
+      if (row.role != snapshotRow.role ||
+          row.isHidden != snapshotRow.isHidden ||
+          row.isTyping != snapshotRow.isTyping ||
+          row.imageHidden != snapshotRow.imageHidden ||
+          row.reasoning != snapshotRow.reasoning ||
+          row.content != snapshotRow.content) {
+        return null;
+      }
+    }
+    return RawCursorHistory(
+      // Only the fields the worker's history window reads cross the boundary.
+      tail: [
+        for (final row in chronological)
+          ChatMessage.fromJson(serializeOrdinaryHistoryRow(row)),
+      ],
+      omittedContents: [
+        for (var i = 0; i < offset; i++)
+          if (!original[i].isHidden && !original[i].isTyping)
+            original[i].content,
+      ],
+      tailIsWholeSource: offset == 0,
+    );
+  }
+
+  /// Shared admission: a supported policy, this exact fresh append, and an
+  /// injector-unchanged snapshot. Reports whether any visible row needs a
+  /// history transform.
+  ({List<ChatMessage> original, bool needsTransform})? _admit(
+    PromptPayload payload,
+  ) {
+    const pageSize = ChatMessageStorageRepo.maxReadPage;
+    if (!supportsCursorOrdinaryHistory(payload) ||
+        payload.sessionId != _session.id ||
+        payload.history.length != _state.messageCount ||
+        _state.messageCount < 2 * pageSize ||
+        !_ownsSource()) {
+      return null;
+    }
+    final original = _session.messages;
+    if (original.length != payload.history.length) return null;
+    var needsTransform = false;
+    for (var i = 0; i < original.length; i++) {
+      final row = payload.history[i];
+      if (!identical(row, original[i])) return null;
+      if (row.isHidden || row.isTyping) continue;
+      if (HistoryAssembler.canUseUnchangedContent(row.content)) continue;
+      needsTransform = true;
+    }
+    return (original: original, needsTransform: needsTransform);
   }
 
   /// Returns only the chronological, compiled history suffix, not a complete

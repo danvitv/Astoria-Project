@@ -21,6 +21,7 @@ Future<PromptResult> buildPromptInIsolate(
   String? debugLabel,
   bool boundedOrdinaryHistory = false,
   ({BoundedPromptHistory history, bool useO200k})? cursorPlan,
+  ({RawCursorHistory raw, bool useO200k})? rawCursorPlan,
 }) async {
   final worker = await PromptWorker.ensureInitialized();
   return worker.buildPrompt(
@@ -29,6 +30,7 @@ Future<PromptResult> buildPromptInIsolate(
     debugLabel: debugLabel,
     boundedOrdinaryHistory: boundedOrdinaryHistory,
     cursorPlan: cursorPlan,
+    rawCursorPlan: rawCursorPlan,
   );
 }
 

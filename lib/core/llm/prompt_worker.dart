@@ -316,6 +316,7 @@ class PromptWorker {
     String? debugLabel,
     bool boundedOrdinaryHistory = false,
     ({BoundedPromptHistory history, bool useO200k})? cursorPlan,
+    ({RawCursorHistory raw, bool useO200k})? rawCursorPlan,
   }) async {
     final useBoundedHistory =
         boundedOrdinaryHistory && supportsBoundedOrdinaryHistory(payload);
@@ -324,11 +325,13 @@ class PromptWorker {
         payload,
         projectOrdinaryHistory: useBoundedHistory,
         cursorHistory: cursorPlan?.history,
+        rawCursorHistory: rawCursorPlan?.raw,
       ),
       if (cursorPlan != null) 'cursorUseO200k': cursorPlan.useO200k,
+      if (rawCursorPlan != null) 'cursorUseO200k': rawCursorPlan.useO200k,
     });
     final Object? response = await _send(
-      cursorPlan != null
+      cursorPlan != null || rawCursorPlan != null
           ? 'buildCursorOrdinarySendPrompt'
           : useBoundedHistory
           ? 'buildOrdinarySendPrompt'
@@ -503,12 +506,29 @@ void _isolateEntryPoint(List<dynamic> args) {
             break;
           }
           final payload = deserializePayload(json);
-          final result = buildPrompt(
-            payload,
-            boundedOrdinaryHistory: command == 'buildOrdinarySendPrompt',
-            cursorHistory: cursor ? deserializeCursorHistory(json) : null,
-          );
-          responseSendPort.send([id, jsonEncode(serializeResult(result))]);
+          // A null cursor answer means the read could not prove the window
+          // (mode change, volatile macro, mutable marker, short tail). The
+          // caller then builds from the full history.
+          final PromptResult? result = cursor
+              ? (() {
+                  try {
+                    return buildPrompt(
+                      payload,
+                      cursorHistory: deserializeCursorHistoryOrNull(json),
+                      rawCursorHistory: deserializeRawCursorHistory(json),
+                    );
+                  } on PromptCursorUnavailable {
+                    return null;
+                  }
+                })()
+              : buildPrompt(
+                  payload,
+                  boundedOrdinaryHistory: command == 'buildOrdinarySendPrompt',
+                );
+          responseSendPort.send([
+            id,
+            result == null ? null : jsonEncode(serializeResult(result)),
+          ]);
 
         case 'buildFromInputs':
         case 'buildOrdinarySendFromInputs':

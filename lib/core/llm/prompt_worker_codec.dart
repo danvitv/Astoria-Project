@@ -28,6 +28,27 @@ BoundedPromptHistory deserializeCursorHistory(Map<String, dynamic> json) {
   );
 }
 
+BoundedPromptHistory? deserializeCursorHistoryOrNull(
+  Map<String, dynamic> json,
+) {
+  if (json['cursorHistory'] is! Map) return null;
+  return deserializeCursorHistory(json);
+}
+
+RawCursorHistory? deserializeRawCursorHistory(Map<String, dynamic> json) {
+  final data = json['cursorRaw'];
+  if (data is! Map) return null;
+  return RawCursorHistory(
+    tail: (data['tail'] as List)
+        .map((item) => ChatMessage.fromJson(item as Map<String, dynamic>))
+        .toList(growable: false),
+    omittedContents: (data['omittedContents'] as List).cast<String>().toList(
+      growable: false,
+    ),
+    tailIsWholeSource: data['tailIsWholeSource'] as bool,
+  );
+}
+
 /// Serialization codec for the prompt isolate boundary. Converts
 /// [PromptPayload] / [PromptResult] / [MemorySelection] to and from plain JSON
 /// maps so they can cross the isolate port.
@@ -35,11 +56,12 @@ Map<String, dynamic> serializePayload(
   PromptPayload p, {
   bool projectOrdinaryHistory = false,
   BoundedPromptHistory? cursorHistory,
+  RawCursorHistory? rawCursorHistory,
 }) => {
   'character': sanitizeCharacterForPrompt(p.character).toJson(),
   'persona': p.persona?.toJson(),
   'preset': p.preset?.toJson(),
-  'history': cursorHistory != null
+  'history': cursorHistory != null || rawCursorHistory != null
       ? const <Map<String, dynamic>>[]
       : projectOrdinaryHistory
       ? p.history.map(serializeOrdinaryHistoryRow).toList()
@@ -49,6 +71,14 @@ Map<String, dynamic> serializePayload(
       'messages': cursorHistory.messages.map((m) => m.toJson()).toList(),
       'omittedCount': cursorHistory.omitted.count,
       'omittedTextCodeUnits': cursorHistory.omitted.textCodeUnits,
+    },
+  if (rawCursorHistory != null)
+    'cursorRaw': {
+      'tail': rawCursorHistory.tail
+          .map(serializeOrdinaryHistoryRow)
+          .toList(growable: false),
+      'omittedContents': rawCursorHistory.omittedContents,
+      'tailIsWholeSource': rawCursorHistory.tailIsWholeSource,
     },
   'sessionId': p.sessionId,
   'apiConfig': p.apiConfig.toJson(),

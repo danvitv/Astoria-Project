@@ -99,8 +99,9 @@ PromptResult buildPrompt(
   PromptPayload payload, {
   bool boundedOrdinaryHistory = false,
   BoundedPromptHistory? cursorHistory,
+  RawCursorHistory? rawCursorHistory,
 }) {
-  if (cursorHistory != null &&
+  if ((cursorHistory != null || rawCursorHistory != null) &&
       (payload.history.isNotEmpty || !supportsCursorOrdinaryHistory(payload))) {
     throw ArgumentError('Cursor requires a supported, history-free payload');
   }
@@ -111,8 +112,10 @@ PromptResult buildPrompt(
       boundedHistory:
           boundedOrdinaryHistory && supportsBoundedOrdinaryHistory(payload),
       cursorHistory: cursorHistory,
+      rawCursorHistory: rawCursorHistory,
     );
   }
+  if (rawCursorHistory != null) throw const PromptCursorUnavailable();
 
   final policy = payload.ledgerPromptInjectionPolicy;
   final mode = policy.effectiveMode;
@@ -214,6 +217,7 @@ PromptResult _buildPromptOnce(
   PromptPayload payload, {
   bool boundedHistory = false,
   BoundedPromptHistory? cursorHistory,
+  RawCursorHistory? rawCursorHistory,
 }) {
   if (payload.preset == null) return buildFallbackPrompt(payload);
 
@@ -513,6 +517,7 @@ PromptResult _buildPromptOnce(
     vectorLoreTokens: loreContext.vectorLoreTokens,
     boundedHistory: boundedHistory,
     cursorHistory: cursorHistory,
+    rawCursorHistory: rawCursorHistory,
   );
 }
 
@@ -583,6 +588,7 @@ PromptResult _assembleMessages({
   int vectorLoreTokens = 0,
   bool boundedHistory = false,
   BoundedPromptHistory? cursorHistory,
+  RawCursorHistory? rawCursorHistory,
 }) {
   final messages = <PromptMessage>[];
   final assemblyReports = <ExactLorebookInjectionReport>[];
@@ -728,8 +734,26 @@ PromptResult _assembleMessages({
       final appendedForHistory = appendedEntries
           .map((b) => (name: b.name, content: b.content))
           .toList();
+      final cursorMutableMarker = payload.memorySelection == null
+          ? null
+          : deferredMemoryPlaceholder;
+      // A raw tail is compiled here, never on the main isolate: only this
+      // pass owns the exact history macro context and deferred marker.
+      final cursorRaw = rawCursorHistory;
+      final cursorWindow = cursorRaw == null
+          ? null
+          : BoundedPromptHistory.fromRawTail(
+              raw: cursorRaw,
+              macroContext: historyMacroCtx,
+              calculator: makeCalculator(),
+              mutableMarker: cursorMutableMarker,
+            );
+      if (cursorRaw != null && cursorWindow == null) {
+        throw const PromptCursorUnavailable();
+      }
       final bounded =
           cursorHistory ??
+          cursorWindow ??
           (boundedHistory
               ? BoundedPromptHistory.tryBuild(
                   history: history,
