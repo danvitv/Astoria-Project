@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/db/app_db.dart';
 import '../../../core/db/repositories/chat_message_migration_repo.dart';
+import '../../../core/db/repositories/database_compaction.dart';
 import '../../../core/navigation/router.dart' show rootNavigatorKey;
 import '../../../core/services/onboarding_service.dart';
 import '../../../core/state/db_provider.dart';
@@ -216,8 +217,8 @@ final class AllChatsMigration {
 /// Blocking pass over every chat. It offers no way out: every step is short
 /// and keeps its progress, and leaving in the middle of the list would only
 /// repeat the question. Going to the background pauses until the user
-/// returns; the compaction check at the end is the same one a single chat
-/// runs after its own migration.
+/// returns, on the same screen; the compaction check at the end is the same
+/// one a single chat runs after its own migration.
 class AllChatsMigrationScreen extends ConsumerStatefulWidget {
   const AllChatsMigrationScreen({super.key});
 
@@ -232,18 +233,25 @@ class _AllChatsMigrationScreenState
   AllChatsMigrationProgress? _progress;
   bool _compacting = false;
   bool _running = false;
+  bool _pausedReport = false;
 
-  bool get _isForeground =>
-      WidgetsBinding.instance.lifecycleState == null ||
-      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  /// Only a real departure pauses the pass. `inactive` is how a desktop
+  /// window reports lost focus and a phone its notification shade; treating
+  /// it as background stopped the pass whenever the user looked elsewhere.
+  bool get _isForeground => !const {
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.detached,
+  }.contains(WidgetsBinding.instance.lifecycleState);
 
   @override
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(
       onStateChange: (state) {
-        if (state != AppLifecycleState.resumed || !mounted) return;
-        unawaited(_run());
+        if (!mounted) return;
+        setState(() {});
+        if (state == AppLifecycleState.resumed) unawaited(_run());
       },
     );
     unawaited(_run());
@@ -262,39 +270,54 @@ class _AllChatsMigrationScreenState
     _running = true;
     bool shouldPause() => !mounted || !_isForeground;
     try {
-      final report = await ref.read(allChatsMigrationRunnerProvider)(
-        shouldPause: shouldPause,
-        migrateMessages: chatOpenMigrationEnabled,
-        migrateLedger: chatOpenLedgerMigrationEnabled,
-        onProgress: (progress) {
-          if (mounted) setState(() => _progress = progress);
-        },
-      );
-      // Free pages exist only after a published migration, and the check
-      // must not start while the user is away.
-      if (!report.touchedAnything || shouldPause()) {
-        _finish(report.paused);
+      while (mounted && _isForeground) {
+        final report = await ref.read(allChatsMigrationRunnerProvider)(
+          shouldPause: shouldPause,
+          migrateMessages: chatOpenMigrationEnabled,
+          migrateLedger: chatOpenLedgerMigrationEnabled,
+          onProgress: (progress) {
+            if (mounted) setState(() => _progress = progress);
+          },
+        );
+        if (report.paused) {
+          // A resume that came while the last step was finishing was refused
+          // by the guard above: continue here instead of waiting for it again.
+          if (mounted && _isForeground) continue;
+          break;
+        }
+        // Free pages exist only after a published migration, and the check
+        // must not start while the user is away.
+        final compacted = report.touchedAnything
+            ? await ref.read(chatOpenCompactionRunnerProvider)(shouldPause, () {
+                if (mounted) setState(() => _compacting = true);
+              })
+            : DatabaseCompactionStatus.belowThreshold;
+        if (compacted == DatabaseCompactionStatus.paused && !_isForeground) {
+          break;
+        }
+        _finish();
         return;
       }
-      await ref.read(chatOpenCompactionRunnerProvider)(shouldPause, () {
-        if (mounted) setState(() => _compacting = true);
-      });
-      _finish(false);
+      // The screen stays until the pass is done: it offers no way out, and
+      // closing it here would leave the user with no visible migration.
+      if (mounted) setState(() => _pausedReport = true);
     } catch (_) {
       // The chat-level report already says which chats kept their storage.
-      _finish(false);
+      _finish();
+    } finally {
+      _running = false;
     }
   }
 
-  void _finish(bool paused) {
+  void _finish() {
     if (!mounted) return;
-    Navigator.of(context, rootNavigator: true).pop(paused);
+    Navigator.of(context, rootNavigator: true).pop();
   }
 
   @override
   Widget build(BuildContext context) {
     final progress = _progress;
-    final paused = !_isForeground;
+    final paused = _pausedReport || !_isForeground;
     return PopScope(
       canPop: false,
       child: Scaffold(

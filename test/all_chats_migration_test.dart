@@ -244,7 +244,10 @@ void main() {
       required ({int chats, int ledgers}) work,
       bool onboardingComplete = true,
       bool answered = false,
-      Future<AllChatsMigrationReport> Function()? runner,
+      Future<AllChatsMigrationReport> Function({
+        required bool Function() shouldPause,
+      })?
+      runner,
     }) async {
       SharedPreferences.setMockInitialValues({
         'onboarding_complete': onboardingComplete,
@@ -269,7 +272,7 @@ void main() {
               expect(migrateMessages, isTrue);
               runs.add((messages: migrateMessages, ledger: migrateLedger));
               return runner != null
-                  ? runner()
+                  ? runner(shouldPause: shouldPause)
                   : const AllChatsMigrationReport(
                       chats: 2,
                       ledgers: 1,
@@ -281,8 +284,8 @@ void main() {
               shouldPause,
               onRebuildStart,
             ) async {
-              expect(shouldPause(), isFalse);
-              compactionCalls.add(true);
+              // Runs between frames: record instead of asserting here.
+              compactionCalls.add(!shouldPause());
               return DatabaseCompactionStatus.belowThreshold;
             }),
           ],
@@ -314,7 +317,7 @@ void main() {
       await mount(
         tester,
         work: (chats: 3, ledgers: 1),
-        runner: () => finished.future,
+        runner: ({required shouldPause}) => finished.future,
       );
       await tester.tap(find.byKey(const ValueKey('start')));
       await settle(tester);
@@ -487,31 +490,151 @@ void main() {
       );
     });
 
-    testWidgets('a pass cut short leaves the rest to opening a chat', (
-      tester,
-    ) async {
-      await mount(
-        tester,
-        work: (chats: 3, ledgers: 1),
-        runner: () async => const AllChatsMigrationReport(
-          chats: 1,
-          ledgers: 0,
-          failures: 0,
-          paused: true,
-        ),
+    const cutShort = AllChatsMigrationReport(
+      chats: 1,
+      ledgers: 0,
+      failures: 0,
+      paused: true,
+    );
+    const complete = AllChatsMigrationReport(
+      chats: 3,
+      ledgers: 1,
+      failures: 0,
+      paused: false,
+    );
+
+    /// The real chain of states: resumed -> inactive -> hidden -> paused.
+    void leave() {
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.inactive,
       );
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.hidden,
+      );
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.paused,
+      );
+    }
+
+    void returnToApp() {
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.hidden,
+      );
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.inactive,
+      );
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
+    }
+
+    Future<void> confirm(WidgetTester tester) async {
       await tester.tap(find.byKey(const ValueKey('start')));
       await settle(tester);
       await tester.tap(
         find.byKey(const ValueKey('all-chats-migration-confirm')),
       );
       await settle(tester);
-      final prefs = await SharedPreferences.getInstance();
-      expect(find.byKey(const ValueKey('all-chats-migration')), findsNothing);
-      // No free pages were published, so compaction is not requested. The
-      // question stays answered: what is left moves when its chat opens.
+    }
+
+    testWidgets('a pass cut short waits on screen for the user to return', (
+      tester,
+    ) async {
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
+      final first = Completer<AllChatsMigrationReport>();
+      var passes = 0;
+      await mount(
+        tester,
+        work: (chats: 3, ledgers: 1),
+        runner: ({required shouldPause}) =>
+            ++passes == 1 ? first.future : Future.value(complete),
+      );
+      await confirm(tester);
+      expect(runs, hasLength(1));
+
+      // The user switches to another window or the phone locks.
+      leave();
+      await tester.pump();
+      expect(find.text('chat_message_migration.all_chats_paused'), findsOne);
+      first.complete(cutShort);
+      await settle(tester);
+      // Nothing is published by a paused step, so no compaction is asked; the
+      // screen stays and the question is not answered behind the user's back.
+      expect(find.byKey(const ValueKey('all-chats-migration')), findsOne);
+      expect(find.text('chat_message_migration.all_chats_paused'), findsOne);
       expect(compactionCalls, isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(AllChatsMigration.promptKey), isFalse);
+
+      returnToApp();
+      await settle(tester);
+      expect(passes, 2);
+      expect(compactionCalls, [true]);
+      expect(find.byKey(const ValueKey('all-chats-migration')), findsNothing);
       expect(prefs.getBool(AllChatsMigration.promptKey), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a resume during the last paused step continues at once', (
+      tester,
+    ) async {
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
+      var passes = 0;
+      await mount(
+        tester,
+        work: (chats: 3, ledgers: 1),
+        runner: ({required shouldPause}) async {
+          if (++passes > 1) return complete;
+          // The user leaves and comes back while the current chat is still
+          // being written; the runner only notices the pause when it ends.
+          leave();
+          returnToApp();
+          expect(shouldPause(), isFalse);
+          return cutShort;
+        },
+      );
+      await confirm(tester);
+      await settle(tester);
+      expect(passes, 2);
+      expect(compactionCalls, [true]);
+      expect(find.byKey(const ValueKey('all-chats-migration')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('losing window focus does not pause the pass', (tester) async {
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
+      await mount(
+        tester,
+        work: (chats: 3, ledgers: 1),
+        runner: ({required shouldPause}) async {
+          // A desktop window reports lost focus this way; it is not the
+          // background.
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          expect(shouldPause(), isFalse);
+          return complete;
+        },
+      );
+      await confirm(tester);
+      await settle(tester);
+      expect(runs, hasLength(1));
+      expect(
+        find.text('chat_message_migration.all_chats_paused'),
+        findsNothing,
+      );
+      expect(compactionCalls, [true]);
+      expect(find.byKey(const ValueKey('all-chats-migration')), findsNothing);
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
+      expect(tester.takeException(), isNull);
     });
   });
 }
