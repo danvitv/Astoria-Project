@@ -16,6 +16,9 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
   static const _apiBase = 'https://api.dropboxapi.com/2';
   static const _contentBase = 'https://content.dropboxapi.com/2';
   static const _deleteBatchPolls = 30;
+  static const _maxThrottleRetries = 2;
+  static const _defaultThrottleSeconds = 5;
+  static const _maxThrottleSeconds = 60;
   static final _readOnlyPath = RegExp(
     '${RegExp.escape(cloudBase)}/'
     r'(characters|character_knowledge|memory_graphs)/[A-Za-z0-9_-]+\.json',
@@ -125,16 +128,38 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
       _auth.requests.run(() => _retryCurrentOn401(fn));
 
   Future<T> _retryCurrentOn401<T>(Future<T> Function() fn) async {
-    try {
-      return await fn();
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 401) {
-        await _auth.getValidToken();
-        _auth.requests.check();
+    for (var throttled = 0; ; throttled++) {
+      try {
         return await fn();
+      } on DioException catch (e) {
+        final status = e.response?.statusCode;
+        if (status == 401) {
+          await _auth.getValidToken();
+          _auth.requests.check();
+          return await fn();
+        }
+        // Dropbox answers 429 for a busy API and for too many write
+        // operations, and names the pause itself. Waiting that long once is
+        // cheaper than failing a sync that has already uploaded most pages.
+        if (status == 429 && throttled < _maxThrottleRetries) {
+          await Future<void>.delayed(_throttlePause(e));
+          _auth.requests.check();
+          continue;
+        }
+        rethrow;
       }
-      rethrow;
     }
+  }
+
+  Duration _throttlePause(DioException error) {
+    final seconds = int.tryParse(
+      error.response?.headers.value('retry-after') ?? '',
+    );
+    return Duration(
+      seconds: seconds == null
+          ? _defaultThrottleSeconds
+          : seconds.clamp(1, _maxThrottleSeconds),
+    );
   }
 
   /// Dio returns a list of bytes for download errors when requesting an image.
@@ -443,6 +468,11 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
   @override
   Future<List<CloudFileInfo>> listFolder(String path) => _listFolder(path);
 
+  static DateTime? _parseCloudTime(Object? value) {
+    if (value is! String || value.isEmpty) return null;
+    return DateTime.tryParse(value)?.toUtc();
+  }
+
   /// Metadata only, scoped to the current build's Ledger sync folder.
   Future<List<CloudFileInfo>> listLedgerInventory() =>
       _listFolder('$cloudBase/reconciliation_state', recursive: true);
@@ -500,6 +530,7 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
               final int size when size >= 0 => size,
               _ => null,
             },
+            modifiedAt: _parseCloudTime(e['server_modified']),
           ),
         )
         .toList();

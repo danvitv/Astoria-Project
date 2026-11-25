@@ -11,7 +11,7 @@ import 'gdrive_auth.dart';
 import 'gdrive_files.dart';
 import 'gdrive_folders.dart';
 
-class GDriveAdapter implements CloudAdapter {
+class GDriveAdapter implements CloudAdapter, CloudListingCreatesFolders {
   final GDriveAuth _auth;
   final Dio _dio;
   late final GDriveFolders _folders;
@@ -129,7 +129,7 @@ class GDriveAdapter implements CloudAdapter {
     do {
       final queryParams = <String, dynamic>{
         'q': "'$folderId' in parents and trashed=false",
-        'fields': 'nextPageToken,files(id,name,mimeType)',
+        'fields': 'nextPageToken,files(id,name,mimeType,modifiedTime)',
         'pageSize': 100,
       };
       if (pageToken != null) queryParams['pageToken'] = pageToken;
@@ -155,6 +155,12 @@ class GDriveAdapter implements CloudAdapter {
             path: '$path/${f['name']}',
             name: f['name'] as String? ?? '',
             isFolder: f['mimeType'] == 'application/vnd.google-apps.folder',
+            modifiedAt: switch (f['modifiedTime']) {
+              final String time when time.isNotEmpty => DateTime.tryParse(
+                time,
+              )?.toUtc(),
+              _ => null,
+            },
           ),
         );
       }

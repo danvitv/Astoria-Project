@@ -15,6 +15,7 @@ import 'core/navigation/rewrite_review_navigation.dart';
 import 'core/services/deep_link_service.dart';
 import 'core/services/generation_notification_service.dart';
 import 'features/chat/bridge/chat_webview_environment.dart';
+import 'features/chat/services/all_chats_migration.dart';
 import 'core/state/active_selection_provider.dart';
 import 'core/state/character_provider.dart';
 import 'core/state/db_provider.dart';
@@ -246,12 +247,29 @@ class _GlazeAppState extends ConsumerState<GlazeApp>
     if (_startupHooksAttached) return;
     _startupHooksAttached = true;
     checkAndShowOnboarding(context);
+    unawaited(_offerAllChatsMigration());
     _listenNotificationNavigation();
     _handleColdStartNotification();
     unawaited(
       ref.read(sessionLorebookEmbeddingWorkerProvider).recoverAndDrain(),
     );
     unawaited(_recoverMemoryConsolidation());
+  }
+
+  Future<void> _offerAllChatsMigration() async {
+    try {
+      await offerAllChatsMigration(ref, context);
+    } catch (error, stackTrace) {
+      // Storage migration is an optimisation: the app must start regardless.
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'startup',
+          context: ErrorDescription('all-chats storage migration failed'),
+        ),
+      );
+    }
   }
 
   Future<void> _recoverMemoryConsolidation() async {

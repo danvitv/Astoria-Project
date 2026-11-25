@@ -21,6 +21,7 @@ import 'package:glaze_flutter/core/utils/sync_deletion_tracker.dart';
 import 'package:glaze_flutter/core/application/session_deletion_store.dart';
 import 'package:glaze_flutter/core/application/character_deletion_store.dart';
 import 'package:glaze_flutter/features/cloud_sync/adapters/ext_blocks_sync_stores.dart';
+import 'package:glaze_flutter/features/chat/services/chat_open_ledger_migration.dart';
 import 'package:glaze_flutter/features/cloud_sync/sync_repo_interfaces.dart';
 import 'package:glaze_flutter/shared/theme/theme_preset.dart';
 import 'package:glaze_flutter/features/cloud_sync/cloud_adapter.dart';
@@ -611,7 +612,11 @@ class FakeSessionLorebookOverlayStore
 class FakeCloudAdapter implements CloudAdapter {
   final Map<String, String> files = {};
   final List<String> downloadCalls = [];
+  final List<String> uploadCalls = [];
   final List<String> listFolderCalls = [];
+
+  /// Cloud modification time per path; null when the provider reports none.
+  final Map<String, DateTime?> modifiedAt = {};
   final List<String> ensureFolderCalls = [];
   final Set<String> ensuredFolders = {};
   final Set<String> downloadFailures = {};
@@ -650,6 +655,7 @@ class FakeCloudAdapter implements CloudAdapter {
   @override
   Future<void> upload(String path, String data) async {
     _checkUploadParent(path);
+    uploadCalls.add(path);
     if (uploadFailures.contains(path)) {
       throw Exception('Upload failed: $path');
     }
@@ -719,6 +725,7 @@ class FakeCloudAdapter implements CloudAdapter {
               path: listedPath,
               name: k.split('/').last,
               isFolder: false,
+              modifiedAt: modifiedAt[k],
             );
           })
           .toList();
@@ -2600,6 +2607,114 @@ void main() {
         await sourceDb.close();
         await targetDb.close();
       }
+    },
+  );
+
+  test(
+    'a compacted chat is published once more at an unchanged hash',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      const sessionId = 'compacted-session';
+      const content = 'Welcome to the compact device.';
+      await ChatRepo(db).put(
+        const ChatSession(
+          id: sessionId,
+          characterId: 'character',
+          sessionIndex: 0,
+          updatedAt: 1000,
+          messages: [
+            ChatMessage(
+              id: 'opening-assistant',
+              role: 'assistant',
+              content: content,
+              swipes: [content],
+            ),
+          ],
+        ),
+      );
+      final repo = LedgerReconciliationRunRepo(db);
+      LedgerReconciliationRun? previous;
+      for (var ordinal = 1; ordinal <= 2; ordinal++) {
+        final run = LedgerReconciliationRun(
+          id: 'compact-run-$ordinal',
+          sessionId: sessionId,
+          ordinal: ordinal,
+          anchors: [
+            ReconciliationAnchor(
+              messageId: 'opening-assistant',
+              swipeId: 0,
+              agentSwipeId: 0,
+              role: 'assistant',
+              contentHash: computeHash(content),
+            ),
+          ],
+          acceptedManifestRefs: const [],
+          effectiveCanonStamp: 'stamp',
+          effectiveCanonRevision: ordinal,
+          effectiveCanonHash: 'canon-$ordinal',
+          canonicalResult: const {
+            'facts': ['fact'],
+          },
+          predecessorChainHash: previous?.chainHash ?? '',
+          contractVersion: 1,
+          opsApplied: const [],
+          createdAt: ordinal,
+        );
+        expect(await repo.append(run), isA<ReconciliationRunAppended>());
+        await repo.recordEffect(
+          runId: run.id,
+          sessionId: sessionId,
+          before: const ReconciliationStateSnapshot(
+            ledgerJson: '[]',
+            knowledgeJson: '[]',
+          ),
+          after: ReconciliationStateSnapshot(
+            ledgerJson: '[]',
+            knowledgeJson: '[{"id":"kept-$ordinal","text":"${'x' * 2048}"}]',
+          ),
+          createdAt: ordinal,
+        );
+        previous = run;
+      }
+
+      final store = ReconciliationStateSyncStore(db);
+      final cloud = FakeCloudAdapter();
+      final engine = _realStoreEngine(
+        chatStore: ChatRepo(db),
+        reconciliationStore: store,
+        cloud: cloud,
+      );
+      final path = cloudPath('reconciliation_state', sessionId);
+      await engine.pushEntities(onProgress: (_) {});
+      expect(cloud.files[path], contains('"afterKnowledgeJson":"[{'));
+      expect(await store.hasCompactStorage(sessionId), isFalse);
+      final before = (await store.fingerprintBySessionId(sessionId))!;
+
+      expect(
+        await ChatOpenLedgerMigration(
+          db,
+          freeBytes: () async => 1 << 30,
+        ).migrateOnOpen(sessionId, shouldPause: () => false),
+        ChatOpenLedgerMigrationStatus.published,
+      );
+      expect(
+        (await store.fingerprintBySessionId(sessionId))!.hash,
+        before.hash,
+      );
+      expect(await store.hasCompactStorage(sessionId), isTrue);
+
+      // The same evidence now travels in the smaller form, once.
+      cloud.uploadCalls.clear();
+      await engine.pushEntities(onProgress: (_) {});
+      expect(cloud.uploadCalls.where((call) => call == path), hasLength(1));
+      expect(cloud.files[path], contains('"kind":"transition"'));
+      expect(cloud.files[path], isNot(contains('"afterKnowledgeJson":"[{')));
+
+      cloud.uploadCalls.clear();
+      await engine.pushEntities(onProgress: (_) {});
+      expect(cloud.uploadCalls, isNot(contains(path)));
     },
   );
 

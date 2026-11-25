@@ -14,6 +14,9 @@ abstract class CloudAdapter {
   Future<void> invalidateFolderCache();
 }
 
+/// A provider whose `listFolder` creates a folder that does not exist yet.
+abstract interface class CloudListingCreatesFolders {}
+
 class CloudFileNotFoundException implements Exception {
   final String path;
 
@@ -29,10 +32,15 @@ class CloudFileInfo {
   final bool isFolder;
   final int? sizeBytes;
 
+  /// When the cloud last changed the file; null when the provider reports no
+  /// such time. Consumers that delete must treat null as "not old enough".
+  final DateTime? modifiedAt;
+
   const CloudFileInfo({
     required this.path,
     required this.name,
     required this.isFolder,
     this.sizeBytes,
+    this.modifiedAt,
   });
 }

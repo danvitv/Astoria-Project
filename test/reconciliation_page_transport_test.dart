@@ -112,6 +112,20 @@ class _Cloud extends fixtures.FakeCloudAdapter {
   int? failPage;
   final writes = <String>[];
   final deleted = <String>[];
+
+  @override
+  Future<void> uploadBinary(String path, Uint8List data) async {
+    if (path.contains('.pages/') && ++uploadedPages == failPage) {
+      throw StateError('Interrupted page upload');
+    }
+    writes.add(path);
+    modifiedAt[path] = clock;
+    await super.uploadBinary(path, data);
+    afterUpload?.call(path);
+  }
+
+  /// The cloud's own clock: uploads are stamped with it, deletion reads it.
+  DateTime clock = DateTime.utc(2026, 1, 1, 12);
   void Function(String)? afterUpload;
   Future<void> Function(String)? beforeDownload;
 
@@ -141,6 +155,7 @@ class _Cloud extends fixtures.FakeCloudAdapter {
       throw StateError('Interrupted page upload');
     }
     writes.add(path);
+    modifiedAt[path] = clock;
     await super.upload(path, data);
     afterUpload?.call(path);
   }
@@ -295,9 +310,11 @@ void main() {
   });
 
   test('superseded pages are deleted one publication later', () async {
+    final clock = DateTime.utc(2026, 1, 1, 12);
+    cloud.clock = clock;
     transport = ReconciliationPageTransport(
       temporaryRoot: temporaryRoot,
-      deleteSupersededPages: true,
+      now: () => cloud.clock,
     );
     String pagePath(SyncManifestEntry entry, dynamic page) =>
         '${entry.path}.pages/${page['hash']}.b64';
@@ -306,6 +323,8 @@ void main() {
     await transport.upload(cloud, entry, _Store(first));
     final firstPages = _pages(_root(cloud, entry)).toList();
     expect(firstPages.length, greaterThan(1));
+    // Young pages are never candidates, whatever the index says.
+    cloud.clock = clock.add(const Duration(minutes: 30));
 
     final second = _Source(60, 'second proof ' * 1024);
     final replacement = await _entry(second);
@@ -316,22 +335,23 @@ void main() {
     }
     expect(cloud.deleted, isEmpty);
     final secondPages = _pages(_root(cloud, entry)).toList();
+    cloud.clock = clock.add(const Duration(hours: 2));
 
     final third = _Source(60, 'third proof ' * 1024);
     final latest = await _entry(third);
     await transport.upload(cloud, latest, _Store(third));
-    expect(cloud.deleted, firstPages.map((page) => '${page['hash']}.b64'));
+    expect(
+      cloud.deleted,
+      unorderedEquals(firstPages.map((page) => '${page['hash']}.b64')),
+    );
     expect(cloud.listings, 3);
     for (final page in firstPages) {
       expect(cloud.files, isNot(contains(pagePath(entry, page))));
     }
-    // Unchanged pages stay: only the replaced prefix is gone.
-    expect(
-      secondPages.where(
-        (page) => cloud.files.containsKey(pagePath(entry, page)),
-      ),
-      isNotEmpty,
-    );
+    // Pages of the previous index stay: only the replaced prefix is gone.
+    for (final page in secondPages) {
+      expect(cloud.files, contains(pagePath(entry, page)));
+    }
     await transport.withDownloadedSource(cloud, latest, (incoming) async {
       expect(
         (await ReconciliationJsonCodec.fingerprint(incoming)).hash,
@@ -343,9 +363,11 @@ void main() {
   test(
     'a journal that shrinks retires its pages after one more publication',
     () async {
+      final clock = DateTime.utc(2026, 1, 1, 12);
+      cloud.clock = clock;
       transport = ReconciliationPageTransport(
         temporaryRoot: temporaryRoot,
-        deleteSupersededPages: true,
+        now: () => cloud.clock,
       );
       final large = _Source(60, 'old proof ' * 1024);
       final entry = await _entry(large);
@@ -359,9 +381,11 @@ void main() {
       final shrunk = await _entry(small);
       await transport.upload(cloud, shrunk, _Store(small));
       expect(cloud.files[entry.path], isNot(contains('"sections"')));
+      expect(cloud.deleted, isEmpty);
       for (final path in oldPages) {
         expect(cloud.files, contains(path));
       }
+      cloud.clock = clock.add(const Duration(hours: 2));
       await transport.upload(cloud, shrunk, _Store(small));
       expect(
         cloud.deleted,
@@ -378,6 +402,35 @@ void main() {
       });
     },
   );
+
+  test('a page without a cloud time is never deleted', () async {
+    final clock = DateTime.utc(2026, 1, 1, 12);
+    cloud.clock = clock;
+    transport = ReconciliationPageTransport(
+      temporaryRoot: temporaryRoot,
+      now: () => clock.add(const Duration(days: 1)),
+    );
+    final first = _Source(60, 'old proof ' * 1024);
+    final entry = await _entry(first);
+    await transport.upload(cloud, entry, _Store(first));
+    final second = _Source(60, 'second proof ' * 1024);
+    final replacement = await _entry(second);
+    await transport.upload(cloud, replacement, _Store(second));
+    final third = _Source(60, 'third proof ' * 1024);
+    final latest = await _entry(third);
+    await transport.upload(cloud, latest, _Store(third));
+    expect(cloud.deleted, isNotEmpty);
+
+    // The same history, but the provider reports no modification time.
+    final blind = _Cloud();
+    blind.clock = clock;
+    await transport.upload(blind, entry, _Store(first));
+    await transport.upload(blind, replacement, _Store(second));
+    blind.modifiedAt.clear();
+    await transport.upload(blind, latest, _Store(third));
+    expect(blind.deleted, isEmpty);
+    expect(blind.listings, 3);
+  });
 
   test(
     'a schema-3 journal with effect records replays through pages',

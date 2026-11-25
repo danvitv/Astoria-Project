@@ -59,8 +59,14 @@ abstract interface class SyncPagedReconciliationStateStore
   );
 }
 
+/// Optional capability: the session's effects are stored as deltas, so the
+/// same evidence can be uploaded in a smaller form.
+abstract interface class SyncCompactReconciliationStateStore {
+  Future<bool> hasCompactStorage(String sessionId);
+}
+
 class ReconciliationJsonCodec {
-  // These bounds limit the working record/metadata sets, not physical files.
+  // These bounds limit the working record/metadata sets, not physical files. the working record/metadata sets, not physical files.
   static const maxRecordBytes = 32 * 1024 * 1024;
   static const maxRunRows = 10000;
   static const maxMetadataBytes = 64 * 1024 * 1024;

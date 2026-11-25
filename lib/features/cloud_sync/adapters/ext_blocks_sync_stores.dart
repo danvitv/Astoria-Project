@@ -854,10 +854,22 @@ class SessionLorebookOverlaySyncStore
 /// Card Evolution collector lane. Stale devices may contribute a prefix, but
 /// can never truncate or replace a chain that reaches farther in the chat.
 class ReconciliationStateSyncStore
-    implements SyncPagedReconciliationStateStore {
+    implements
+        SyncPagedReconciliationStateStore,
+        SyncCompactReconciliationStateStore {
   ReconciliationStateSyncStore(this._db);
 
   final AppDatabase _db;
+
+  @override
+  Future<bool> hasCompactStorage(String sessionId) async {
+    final marker = await (_db.select(
+      _db.reconciliationStateStorageRows,
+    )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
+    return marker != null &&
+        marker.isPublished &&
+        marker.formatVersion == ReconciliationStateDeltaCodec.version;
+  }
 
   @override
   Future<bool> hasBySessionId(String sessionId) async =>

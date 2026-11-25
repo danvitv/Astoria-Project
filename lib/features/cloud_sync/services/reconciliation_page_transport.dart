@@ -20,8 +20,15 @@ class ReconciliationPageTransport {
     this.checkActive,
     this.onProgress,
     this.pageCache,
-    this.deleteSupersededPages = false,
+    this.stalePageGrace = defaultStalePageGrace,
+    this.deletePause = defaultDeletePause,
+    this.now,
   });
+
+  /// A page that no index needs any more is deleted only when the cloud says
+  /// it was last changed at least this long ago. Another device may still be
+  /// downloading the previous index's pages right after a publication.
+  static const defaultStalePageGrace = Duration(hours: 1);
 
   static const pageBytes = 512 * 1024;
   static const _maxCompressedBytes = pageBytes + 8192;
@@ -32,11 +39,18 @@ class ReconciliationPageTransport {
   final void Function()? checkActive;
   final void Function(String)? onProgress;
   final ReconciliationPageCache? pageCache;
-  // Only for controlled, single-writer rehearsals. Live cleanup needs a
-  // reviewed inventory and a protocol that fences concurrent publishers.
-  final bool deleteSupersededPages;
 
-  Future<void> upload(
+  /// Zero disables deletion; null keeps every page whose modification time
+  /// the provider does not report.
+  final Duration stalePageGrace;
+  final Duration deletePause;
+  final DateTime Function()? now;
+
+  /// Publishes the journal and reports whether the pages folder still holds
+  /// pages the new index does not reference. They were kept on purpose (young,
+  /// or named by the previous index), so a later publication should retire
+  /// them; false means nothing is left over.
+  Future<bool> upload(
     CloudAdapter adapter,
     SyncManifestEntry entry,
     SyncPagedReconciliationStateStore store,
@@ -50,7 +64,7 @@ class ReconciliationPageTransport {
         temporaryRoot: temporaryRoot,
       ),
     );
-    if (staging == null) return;
+    if (staging == null) return false;
     try {
       checkActive?.call();
       if (staging.fingerprint.hash != entry.hash) {
@@ -60,9 +74,9 @@ class ReconciliationPageTransport {
       if (staging.fingerprint.jsonBytes < 512 * 1024) {
         // Small journals retain the legacy wire format and bounded allocation.
         // Read the superseded index first: after the overwrite it is gone.
-        final previous = deleteSupersededPages
-            ? await _publishedPageNames(adapter, entry)
-            : null;
+        final previous = stalePageGrace == Duration.zero
+            ? null
+            : await _publishedPageNames(adapter, entry);
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in ReconciliationJsonCodec.encode(
           _GuardedSource(staging, checkActive),
@@ -73,17 +87,17 @@ class ReconciliationPageTransport {
         onProgress?.call('Pushing ${entry.key}');
         checkActive?.call();
         await adapter.upload(entry.path, utf8.decode(bytes.takeBytes()));
-        if (previous != null) {
+        if (previous != null && previous.isEmpty) {
           await _deleteStalePages(adapter, entry, const {}, previous);
         }
-        return;
+        return false;
       }
       await adapter.ensureFolder('${entry.path}.pages');
       checkActive?.call();
       final published = await _publishedPageNames(adapter, entry);
       // Uploads add their own pages to [existing] for the reuse check.
       final existing = published ?? <String>{};
-      final previous = !deleteSupersededPages || published == null
+      final previous = stalePageGrace == Duration.zero || published == null
           ? null
           : Set<String>.unmodifiable(published);
       checkActive?.call();
@@ -163,55 +177,92 @@ class ReconciliationPageTransport {
       onProgress?.call('Publishing ${entry.key} index');
       checkActive?.call();
       await adapter.upload(entry.path, root);
-      if (previous != null) {
-        await _deleteStalePages(adapter, entry, {
-          for (final page in sections)
-            for (final descriptor in page['pages'] as List)
-              '${descriptor['hash']}.b64',
-        }, previous);
-      }
+      if (previous == null) return false;
+      return await _deleteStalePages(adapter, entry, {
+            for (final page in sections)
+              for (final descriptor in page['pages'] as List)
+                '${descriptor['hash']}.b64',
+          }, previous) >
+          0;
     } finally {
       await staging.dispose();
     }
   }
 
   /// Pages are immutable and content-addressed, so a superseded index leaves
-  /// its unreferenced pages as dead weight in the cloud folder. The previous
-  /// index keeps its pages for one more publication: a device that already
-  /// downloaded it can finish its pull. Work is bounded per publication.
-  static const _maxStalePageDeletes = 500;
+  /// its unreferenced pages as dead weight in the cloud folder. A page is
+  /// deleted only when the previous index does not reference it either and
+  /// the cloud has not touched it for [stalePageGrace]: a device that
+  /// downloaded an older index a moment ago can still finish its pull. Work
+  /// is bounded per publication. The check uses the listing's own clock, so
+  /// device clock skew cannot make a fresh page look old.
+  static const _maxStalePageDeletes = 100;
 
-  Future<void> _deleteStalePages(
+  /// Writes are what exhaust a provider's budget; deleting a few hundred
+  /// pages at full speed would end the sync with a throttling answer.
+  static const defaultDeletePause = Duration(milliseconds: 250);
+
+  /// A future timestamp is a clock difference, not age: keep the page.
+  bool _isStale(DateTime? modifiedAt, DateTime time) =>
+      modifiedAt != null &&
+      !time.difference(modifiedAt).isNegative &&
+      time.difference(modifiedAt) >= stalePageGrace;
+
+  /// Returns how many unreferenced pages remain in the folder afterwards.
+  Future<int> _deleteStalePages(
     CloudAdapter adapter,
     SyncManifestEntry entry,
     Set<String> referenced,
     Set<String> previous,
   ) async {
+    if (stalePageGrace == Duration.zero) return 0;
+    // Some providers create a folder they are asked to list. An empty folder
+    // beside every small journal is noise, and there is nothing to delete
+    // where no previous index had pages.
+    if (previous.isEmpty && adapter is CloudListingCreatesFolders) return 0;
     final List<CloudFileInfo> entries;
     try {
       entries = await adapter.listFolder('${entry.path}.pages');
     } on CloudFileNotFoundException {
-      return;
+      return 0;
+    } catch (_) {
+      // Cleanup is never worth failing a publication that already succeeded:
+      // the next one lists the folder again. A cancelled sync still stops.
+      checkActive?.call();
+      return 1;
     }
+    final time = now?.call() ?? DateTime.now();
+    final unreferenced = entries.where(
+      (file) =>
+          !file.isFolder &&
+          file.name.endsWith('.b64') &&
+          !referenced.contains(file.name) &&
+          !previous.contains(file.name),
+    );
     final stale =
-        entries
-            .where(
-              (file) =>
-                  !file.isFolder &&
-                  file.name.endsWith('.b64') &&
-                  !referenced.contains(file.name) &&
-                  !previous.contains(file.name),
-            )
+        unreferenced
+            .where((file) => _isStale(file.modifiedAt, time))
             .map(
               // Not _pagePath: listed names already carry the extension.
               (file) => '${entry.path}.pages/${file.name}',
             )
             .toList()
           ..sort();
+    var remaining = stale.length;
     for (final path in stale.take(_maxStalePageDeletes)) {
       checkActive?.call();
-      await adapter.deleteFile(path);
+      try {
+        await adapter.deleteFile(path);
+      } catch (_) {
+        checkActive?.call();
+        return remaining;
+      }
+      remaining--;
+      if (deletePause > Duration.zero) {
+        await Future<void>.delayed(deletePause);
+      }
     }
+    return remaining;
   }
 
   Future<T> withDownloadedSource<T>(

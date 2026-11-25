@@ -72,7 +72,7 @@ Future<Map<String, Object?>> _storage(AppDatabase db) async {
 
 /// Identity, integrity and audit columns of every stored effect. The four
 /// retired snapshot columns and the compact tables are deliberately excluded.
-Future<String> _evidenceDigest(AppDatabase db) async {
+Future<String> evidenceDigest(AppDatabase db) async {
   final rows = await db.customSelect('''
         SELECT session_id, run_id, before_state_hash, after_state_hash,
           effects_hash, created_at, length(CAST(actual_effects_json AS BLOB)) AS diff
@@ -154,7 +154,7 @@ Future<Map<String, Object?>> runLedgerRehearsal({
   var db = open(file);
   report['open_ms'] = watch.elapsedMilliseconds;
   final before = await _storage(db);
-  final evidenceBefore = await _evidenceDigest(db);
+  final evidenceBefore = await evidenceDigest(db);
   final sessions = await db.customSelect('''
         SELECT r.session_id AS sid, count(*) AS runs,
           (SELECT count(*) FROM ledger_reconciliation_effects e
@@ -206,7 +206,7 @@ Future<Map<String, Object?>> runLedgerRehearsal({
   final totalMs = watch.elapsedMilliseconds;
   results.sort((a, b) => (b['ms'] as int).compareTo(a['ms'] as int));
   final after = await _storage(db);
-  final evidenceAfter = await _evidenceDigest(db);
+  final evidenceAfter = await evidenceDigest(db);
   await db.close();
   // Before any reopen, VACUUM or other maintenance of the copy.
   final fileAfter = await _fileState(file);
@@ -222,7 +222,7 @@ Future<Map<String, Object?>> runLedgerRehearsal({
     await db.customStatement('VACUUM');
     vacuumMs = watch.elapsedMilliseconds;
     afterVacuum = await _storage(db);
-    evidenceVacuum = await _evidenceDigest(db);
+    evidenceVacuum = await evidenceDigest(db);
   }
   await db.close();
 

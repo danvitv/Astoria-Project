@@ -17,6 +17,7 @@ import 'sync_serialization.dart';
 import 'sync_tracker_snapshot_decoder.dart';
 import 'sync_payload_transport.dart';
 import 'reconciliation_page_transport.dart';
+import 'compact_republish_tracker.dart';
 import 'reconciliation_page_cache.dart';
 import 'sync_character_hash.dart';
 import 'sync_character_world_equivalence.dart';
@@ -394,6 +395,8 @@ class SyncEngine {
     var processed = 0;
     final hashSkippedKeys = <String>[];
     var apiPayloadUploaded = false;
+    var compactRepublishes = 0;
+    await _pruneCompactPublications();
 
     for (final entry in entries) {
       final cloudEntry = cloudManifest?.entries[entry.key];
@@ -457,6 +460,12 @@ class SyncEngine {
         if (listingVerifiedMissing) {
           // Listing succeeded and the file is actually absent — repair it.
           // Falls through to the push task below.
+        } else if (compactRepublishes < _maxCompactRepublishPerSync &&
+            entry.type == 'reconciliation_state' &&
+            await _needsCompactRepublish(entry.id)) {
+          // Same evidence, smaller copy. Bounded per sync: one compaction of
+          // every chat must not turn into a burst of uploads.
+          compactRepublishes++;
         } else {
           hashSkippedKeys.add(entry.key);
           continue;
@@ -481,7 +490,7 @@ class SyncEngine {
           }
           await _adapter.upload(entry.path, payload);
         } else {
-          await _pushEntry(
+          final leftoverPages = await _pushEntry(
             entry,
             onProgress: (message) => onProgress(
               SyncProgress(
@@ -491,6 +500,12 @@ class SyncEngine {
               ),
             ),
           );
+          if (entry.type == 'reconciliation_state') {
+            await _settleCompactPublication(
+              entry.id,
+              leftoverPages: leftoverPages,
+            );
+          }
         }
         _checkCurrent();
         if (entry.type == 'api_presets') apiPayloadUploaded = true;
@@ -876,9 +891,8 @@ class SyncEngine {
         localManifest,
         cloudManifest,
         acceptedCloudEntries: acceptedCloudEntries,
-        onPhase: (message) => onProgress(
-          SyncProgress(current: 0, total: 0, message: message),
-        ),
+        onPhase: (message) =>
+            onProgress(SyncProgress(current: 0, total: 0, message: message)),
       );
     } else {
       await _saveCloudManifestForPendingPull(cloudManifest);
@@ -1029,9 +1043,8 @@ class SyncEngine {
         cloudManifest,
         acceptedCloudEntries: acceptedCloudEntries,
         baselineOverrides: baselineOverrides,
-        onPhase: (message) => onProgress(
-          SyncProgress(current: 0, total: 0, message: message),
-        ),
+        onPhase: (message) =>
+            onProgress(SyncProgress(current: 0, total: 0, message: message)),
       );
     }
 
@@ -1515,6 +1528,7 @@ class SyncEngine {
   }
 
   static const _pendingManifestKey = 'gz_sync_pending_pull_manifest';
+  static const _maxCompactRepublishPerSync = 20;
 
   Future<void> _saveCloudManifestForPendingPull(SyncManifest manifest) async {
     final prefs = await _read(SharedPreferences.getInstance);
@@ -1623,7 +1637,8 @@ class SyncEngine {
     } catch (_) {}
   }
 
-  Future<void> _pushEntry(
+  /// Returns whether superseded pages are still waiting in the cloud folder.
+  Future<bool> _pushEntry(
     SyncManifestEntry entry, {
     void Function(String)? onProgress,
   }) async {
@@ -1632,16 +1647,15 @@ class SyncEngine {
     final reconciliation = _reconciliationStateStore;
     if (entry.type == 'reconciliation_state' &&
         reconciliation is SyncPagedReconciliationStateStore) {
-      await ReconciliationPageTransport(
+      return await ReconciliationPageTransport(
         checkActive: checkActive,
         onProgress: onProgress,
         pageCache: _reconciliationPageCache,
       ).upload(_adapter, entry, reconciliation);
-      return;
     }
     final data = await _readLocalEntity(entry.type, entry.id);
     checkActive();
-    if (data == null) return;
+    if (data == null) return false;
     await SyncPayloadTransport.upload(
       _adapter,
       entry,
@@ -1662,6 +1676,53 @@ class SyncEngine {
     if (entry.type == 'theme_presets') {
       await _binarySyncer.pushPresetImages();
     }
+    return false;
+  }
+
+  /// An identical hash does not mean an identical copy: after a local
+  /// compaction the same evidence is uploaded once in the smaller form.
+  Future<bool> _needsCompactRepublish(String sessionId) async {
+    final store = _reconciliationStateStore;
+    if (store is! SyncCompactReconciliationStateStore) return false;
+    final compactStore = store as SyncCompactReconciliationStateStore;
+    final tracker = CompactRepublishTracker(
+      await _read(SharedPreferences.getInstance),
+    );
+    final hasCompact = compactStore.hasCompactStorage;
+    return !tracker.isPublished(sessionId) &&
+        await _read(() => hasCompact(sessionId));
+  }
+
+  /// Records that the cloud copy has the local storage's form. Superseded
+  /// pages that had to stay (young, or named by the previous index) are
+  /// removed by one more publication, so the session stays queued for it.
+  Future<void> _settleCompactPublication(
+    String sessionId, {
+    required bool leftoverPages,
+  }) async {
+    final store = _reconciliationStateStore;
+    if (store is! SyncCompactReconciliationStateStore) return;
+    final compactStore = store as SyncCompactReconciliationStateStore;
+    final tracker = CompactRepublishTracker(
+      await _read(SharedPreferences.getInstance),
+    );
+    final hasCompact = compactStore.hasCompactStorage;
+    final compact = !leftoverPages && await _read(() => hasCompact(sessionId));
+    await _commit(
+      () => compact
+          ? tracker.markPublished(sessionId)
+          : tracker.markUnpublished(sessionId),
+    );
+  }
+
+  Future<void> _pruneCompactPublications() async {
+    final prefs = await _read(SharedPreferences.getInstance);
+    if (!prefs.containsKey(CompactRepublishTracker.preferenceKey)) return;
+    final store = _reconciliationStateStore;
+    if (store is! SyncPagedReconciliationStateStore) return;
+    final tracker = CompactRepublishTracker(prefs);
+    final remaining = await _read(store.getAllSessionIds);
+    await _commit(() => tracker.retain(remaining));
   }
 
   Future<void> _pullEntry(
@@ -2854,6 +2915,7 @@ class SyncEngine {
     final store = _reconciliationStateStore;
     if (store == null) return;
     if (store is SyncPagedReconciliationStateStore) {
+      var sawFullRecords = false;
       await ReconciliationPageTransport(
         checkActive: _captureActiveGuard(),
         onProgress: onProgress,
@@ -2862,9 +2924,13 @@ class SyncEngine {
         _adapter,
         entry,
         (source) => _commit(() async {
-          await store.mergeFromSource(entry.id, source);
+          await store.mergeFromSource(
+            entry.id,
+            _FullRecordObserver(source, () => sawFullRecords = true),
+          );
         }),
       );
+      await _settleCompactPublication(entry.id, leftoverPages: sawFullRecords);
     } else {
       final data = await SyncSerialization.readRequiredCloudEntity(
         _adapter,
@@ -3101,6 +3167,33 @@ class SyncEngine {
 }
 
 /// Already acknowledged local callbacks are facts, not a rollback promise.
+/// Reports whether a downloaded journal still carries full effect records,
+/// which is the only way to tell a compact cloud copy from a same-hash
+/// legacy one without holding the stream in memory.
+final class _FullRecordObserver implements ReconciliationStateSource {
+  _FullRecordObserver(this._source, this.onFullRecord);
+
+  final ReconciliationStateSource _source;
+  final void Function() onFullRecord;
+
+  @override
+  String get sessionId => _source.sessionId;
+
+  @override
+  int get schemaVersion => _source.schemaVersion;
+
+  @override
+  Stream<Map<String, dynamic>> readSection(ReconciliationSection section) =>
+      section != ReconciliationSection.effects || schemaVersion < 3
+      ? _source.readSection(section)
+      : _source.readSection(section).map((row) {
+          if (row['kind'] == ReconciliationJsonCodec.fullEffectKind) {
+            onFullRecord();
+          }
+          return row;
+        });
+}
+
 final class SyncWorkflowRetired implements CloudOAuthRetiredCommit {
   const SyncWorkflowRetired(this.committedLocalWrites);
   final int committedLocalWrites;
