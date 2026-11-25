@@ -132,16 +132,25 @@ void main() {
       );
     });
 
-    test('onLoadMore is handled internally (chatProvider)', () {
-      // The `loadOlderMessages` call is now in `ChatWebViewCallbacks`
-      // (extracted from the widget during the Phase 3 refactor).
-      final callbacksAdapterSource = File(
-        'lib/features/chat/widgets/chat_webview_callbacks.dart',
+    test('onLoadMore is handled internally (chat display window)', () {
+      // The bridge's load-more request is forwarded by the widget and served
+      // by the chat screen's display window over the hydrated transcript.
+      final widgetSource = File(
+        'lib/features/chat/widgets/chat_webview_widget.dart',
       ).readAsStringSync();
       expect(
-        callbacksAdapterSource,
-        contains('loadOlderMessages'),
-        reason: 'onLoadMore must be handled internally via chatProvider',
+        widgetSource,
+        contains('widget.onLoadOlder?.call()'),
+        reason: 'the widget must forward the bridge load-more request',
+      );
+      final screenSource = File(
+        'lib/features/chat/chat_screen.dart',
+      ).readAsStringSync();
+      expect(
+        screenSource,
+        contains('_displayWindow.loadOlder('),
+        reason:
+            'onLoadMore must be handled internally by the chat display window',
       );
     });
 
