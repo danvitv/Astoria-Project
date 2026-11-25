@@ -33,7 +33,7 @@ class ChatPagedTranscript extends ConsumerStatefulWidget {
 class _ChatPagedTranscriptState extends ConsumerState<ChatPagedTranscript> {
   late ChatOpeningPage _oldest = widget.initialPage;
   // Newest first: adding older pages leaves the current scroll offset intact.
-  late final _messages = widget.initialPage.plainMessages!.reversed.toList();
+  late final _messages = widget.initialPage.plainMessages.reversed.toList();
   late final StreamSubscription<void> _changes;
   bool _verified = false;
   bool _validating = false;
@@ -93,20 +93,12 @@ class _ChatPagedTranscriptState extends ConsumerState<ChatPagedTranscript> {
           .read(chatOpeningServiceProvider)
           .readOlderOpeningPage(_oldest);
       if (!mounted || _retired) return;
-      final older = page?.plainMessages;
       if (page == null) {
         _retire();
         return;
       }
-      if (older == null) {
-        setState(() {
-          _requiresFullChat = true;
-          _loadingOlder = false;
-        });
-        return;
-      }
       setState(() {
-        _messages.addAll(older.reversed);
+        _messages.addAll(page.plainMessages.reversed);
         _oldest = page;
         _loadingOlder = false;
       });
@@ -114,8 +106,6 @@ class _ChatPagedTranscriptState extends ConsumerState<ChatPagedTranscript> {
       _retire();
     }
   }
-
-  bool _requiresFullChat = false;
 
   void _retire() {
     if (!mounted || _retired) return;
@@ -153,10 +143,7 @@ class _ChatPagedTranscriptState extends ConsumerState<ChatPagedTranscript> {
                             reverse: true,
                             padding: const EdgeInsets.all(12),
                             itemCount:
-                                _messages.length +
-                                (_oldest.hasOlder && !_requiresFullChat
-                                    ? 1
-                                    : 0),
+                                _messages.length + (_oldest.hasOlder ? 1 : 0),
                             itemBuilder: (context, index) {
                               if (index == _messages.length) {
                                 return Center(
@@ -177,7 +164,9 @@ class _ChatPagedTranscriptState extends ConsumerState<ChatPagedTranscript> {
                                           : 'role_assistant')
                                       .tr(),
                                 ),
-                                subtitle: SelectableText(message.text),
+                                subtitle: message.text == null
+                                    ? Text('chat_opening_formatted'.tr())
+                                    : SelectableText(message.text!),
                               );
                             },
                           ),

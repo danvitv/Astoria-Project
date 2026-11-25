@@ -257,18 +257,70 @@ void main() {
     expect(repo.hydratedIds, isEmpty);
   });
 
-  test(
-    'a rich older window is identified without hydrating its transcript',
-    () async {
+  test('a rich older row hides only its own text, without hydrating', () async {
+    final source = _longSession();
+    final messages = [...source.messages];
+    messages[22] = messages[22].copyWith(content: '![cover](/private.png)');
+    await repo.insertIfAbsent(source.copyWith(messages: messages));
+
+    final tail = (await service.readOpeningPage(request))!;
+    expect(tail.plainMessages.last.text, 'original 42');
+    final older = (await service.readOlderOpeningPage(tail))!;
+    final texts = older.plainMessages.map((message) => message.text).toList();
+    expect(texts.where((text) => text == null), hasLength(1));
+    expect(texts.where((text) => text != null), isNotEmpty);
+    expect(repo.hydratedIds, isEmpty);
+  });
+
+  testWidgets(
+    'a formatted row shows a placeholder instead of hiding the page',
+    (tester) async {
       final source = _longSession();
       final messages = [...source.messages];
-      messages[22] = messages[22].copyWith(content: '![cover](/private.png)');
-      await repo.insertIfAbsent(source.copyWith(messages: messages));
+      final last = messages.length - 1;
+      messages[last - 1] = messages[last - 1].copyWith(
+        content: '<details>private</details>',
+      );
+      messages[last] = messages[last].copyWith(
+        content: '*smiles softly* Well!',
+      );
+      await tester.runAsync(
+        () => repo.insertIfAbsent(source.copyWith(messages: messages)),
+      );
+      final router = GoRouter(
+        initialLocation: '/chat/card',
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const SizedBox.shrink()),
+          GoRoute(
+            path: '/chat/:charId',
+            builder: (_, state) => ChatScreen(
+              charId: state.pathParameters['charId']!,
+              initialSessionIndex: int.tryParse(
+                state.uri.queryParameters['session'] ?? '',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      Future<void> settleSqlite() async {
+        await tester.runAsync(() => service.readOpeningPage(request));
+        await tester.pump();
+      }
 
-      final tail = (await service.readOpeningPage(request))!;
-      expect(tail.plainMessages?.last.text, 'original 42');
-      final older = (await service.readOlderOpeningPage(tail))!;
-      expect(older.plainMessages, isNull);
+      await settleSqlite();
+      await settleSqlite();
+      // Source text without user display transforms is shown unstyled; a row
+      // the list must not render carries no text at all.
+      expect(find.text('*smiles softly* Well!'), findsOneWidget);
+      expect(find.text('chat_opening_formatted'), findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
       expect(repo.hydratedIds, isEmpty);
     },
   );

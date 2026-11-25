@@ -171,10 +171,9 @@ class _ChatScreenRouteState extends ConsumerState<ChatScreen> {
         );
       }
       final page = opening.value;
-      if (page != null &&
-          page.plainMessages != null &&
-          !ref.exists(chatProvider(charId))) {
-        // Never show raw text instead of the user's display transforms.
+      // This list shows source text, not the rich renderer. It stands in for
+      // the chat only while the user has no display transforms of their own.
+      if (page != null && !ref.exists(chatProvider(charId))) {
         final scripts = ref.watch(displayRegexesProvider);
         if (scripts.isLoading) {
           return GlazeScaffold(

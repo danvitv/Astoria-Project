@@ -3530,6 +3530,7 @@
   "catalog_window_week": "This week",
   "catalog_window_24h": "Last 24h",
   "catalog_load_more": "Load more",
+  "chat_opening_formatted": "A message with formatting or media — open the chat to see it",
   "catalog_datacat_no_client_id": "This build has no DataCat API key, so DataCat cannot be browsed. Import by URL still works.",
   "section_community": "Community",
   "datacat_creator": "Creator",

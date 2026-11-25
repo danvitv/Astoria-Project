@@ -3569,6 +3569,7 @@
   "catalog_window_week": "За неделю",
   "catalog_window_24h": "За 24 часа",
   "catalog_load_more": "Показать ещё",
+  "chat_opening_formatted": "Сообщение с форматированием или медиа — откройте чат, чтобы увидеть его",
   "catalog_datacat_no_client_id": "В этой сборке нет ключа API DataCat, поэтому каталог DataCat недоступен. Импорт по ссылке работает.",
   "section_community": "Сообщество",
   "datacat_creator": "Автор",

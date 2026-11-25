@@ -24,7 +24,7 @@ import '../../core/state/chat_source_mutation_provider.dart';
 import 'initial_message_builder.dart';
 
 typedef ChatOpeningRequest = ({String charId, int? sessionIndex});
-typedef ChatOpeningMessage = ({String id, String role, String text});
+typedef ChatOpeningMessage = ({String id, String role, String? text});
 
 /// Device rehearsal only. A normal launch still uses the canonical screen.
 final chatPagedOpeningEnabledProvider = Provider<bool>(
@@ -52,8 +52,10 @@ final class ChatOpeningPage {
   final int startIndex;
   final List<({String role, String? text})> messages;
 
-  /// Null when this window needs the full renderer (media, markup, etc.).
-  final List<ChatOpeningMessage>? plainMessages;
+  /// Display rows in source order. [ChatOpeningMessage.text] is the full
+  /// source text when the rich renderer would not transform the row, the safe
+  /// plain snippet otherwise, and null for a row this list must not show.
+  final List<ChatOpeningMessage> plainMessages;
   final String firstMessageId;
   final AppDatabase _database;
   final ChatMessageStorageStateRow _storage;
@@ -256,17 +258,20 @@ class ChatSessionService {
     firstRowId: rows.first.row.rowId,
     sourceVersion: version,
     firstMessageId: rows.first.message.id,
-    plainMessages: rows.every((row) => _isPlainOpeningMessage(row.message))
-        ? List.unmodifiable(
-            rows.map(
-              (row) => (
-                id: row.message.id,
-                role: row.message.role,
-                text: row.message.content,
-              ),
-            ),
-          )
-        : null,
+    // A formatted row never hides the rest of the window: it carries its safe
+    // snippet or no text. Full source text is shown only unchanged.
+    plainMessages: List.unmodifiable(
+      rows.map((row) {
+        final message = row.message;
+        return (
+          id: message.id,
+          role: message.role,
+          text: _isPlainOpeningMessage(message)
+              ? message.content
+              : _openingText(message),
+        );
+      }),
+    ),
     messages: List.unmodifiable(
       rows.map((row) {
         final message = row.message;
