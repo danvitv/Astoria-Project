@@ -441,13 +441,22 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
   }
 
   @override
-  Future<List<CloudFileInfo>> listFolder(String path) async {
+  Future<List<CloudFileInfo>> listFolder(String path) => _listFolder(path);
+
+  /// Metadata only, scoped to the current build's Ledger sync folder.
+  Future<List<CloudFileInfo>> listLedgerInventory() =>
+      _listFolder('$cloudBase/reconciliation_state', recursive: true);
+
+  Future<List<CloudFileInfo>> _listFolder(
+    String path, {
+    bool recursive = false,
+  }) async {
     try {
       return await _retryOn401(() async {
         final result = <CloudFileInfo>[];
         var response = await _apiCall<Map<String, dynamic>>(
           '/files/list_folder',
-          {'path': _stripPrefix(path), 'recursive': false},
+          {'path': _stripPrefix(path), 'recursive': recursive},
         );
         result.addAll(_parseEntries(response['entries'] as List? ?? []));
 
@@ -487,6 +496,10 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
             path: _unmapChannelPath(e['path_display'] as String? ?? ''),
             name: e['name'] as String? ?? '',
             isFolder: e['.tag'] == 'folder',
+            sizeBytes: switch (e['size']) {
+              final int size when size >= 0 => size,
+              _ => null,
+            },
           ),
         )
         .toList();

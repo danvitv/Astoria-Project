@@ -27,10 +27,12 @@ class CloudFileInfo {
   final String path;
   final String name;
   final bool isFolder;
+  final int? sizeBytes;
 
   const CloudFileInfo({
     required this.path,
     required this.name,
     required this.isFolder,
+    this.sizeBytes,
   });
 }
