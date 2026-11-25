@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/database_compaction.dart';
+import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/features/chat/services/chat_open_migration.dart';
 
 const _ampleSpace = 4 * 1024 * 1024 * 1024;
 
@@ -171,5 +174,26 @@ void main() {
     expect(await first, DatabaseCompactionStatus.compacted);
     expect(await second, DatabaseCompactionStatus.alreadyCompacted);
     expect(started, 1);
+  });
+  test('the default runner follows the platform switch', () async {
+    await fillDatabase();
+    final container = ProviderContainer(
+      overrides: [appDbProvider.overrideWithValue(db)],
+    );
+    addTearDown(container.dispose);
+    var announced = 0;
+    final status = await container.read(chatOpenCompactionRunnerProvider)(
+      () => false,
+      () => announced++,
+    );
+    // The default threshold of 256 MB is far above this file, so an enabled
+    // runner stops at the cheap check; a disabled one never reaches it.
+    expect(announced, 0);
+    expect(
+      status,
+      chatOpenCompactionEnabled
+          ? DatabaseCompactionStatus.belowThreshold
+          : DatabaseCompactionStatus.disabled,
+    );
   });
 }

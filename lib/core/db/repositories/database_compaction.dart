@@ -4,6 +4,9 @@ import '../app_db.dart';
 import 'chat_message_migration_repo.dart';
 
 enum DatabaseCompactionStatus {
+  /// Automatic compaction is not offered here; nothing was read or rebuilt.
+  disabled,
+
   /// Too few vacated pages to justify rebuilding the file.
   belowThreshold,
 
