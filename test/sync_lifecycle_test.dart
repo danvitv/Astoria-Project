@@ -708,18 +708,20 @@ class FakeCloudAdapter implements CloudAdapter {
         throw Exception('listFolder failed: $path');
       }
       if (omitFilesFromList) return [];
-      return files.keys.where((k) => k.startsWith(path) && !k.endsWith('/')).map((
-        k,
-      ) {
-        final listedPath = stripGlazePrefixInList && k.startsWith('$cloudBase/')
-            ? k.substring(cloudBase.length)
-            : k;
-        return CloudFileInfo(
-          path: listedPath,
-          name: k.split('/').last,
-          isFolder: false,
-        );
-      }).toList();
+      return files.keys
+          .where((k) => k.startsWith(path) && !k.endsWith('/'))
+          .map((k) {
+            final listedPath =
+                stripGlazePrefixInList && k.startsWith('$cloudBase/')
+                ? k.substring(cloudBase.length)
+                : k;
+            return CloudFileInfo(
+              path: listedPath,
+              name: k.split('/').last,
+              isFolder: false,
+            );
+          })
+          .toList();
     } finally {
       activeFolderListings--;
     }
@@ -2575,14 +2577,25 @@ void main() {
         ).getHead(sessionId);
         expect(importedHead?.id, run.id);
         expect(importedHead?.chainHash, run.chainHash);
-        expect(jsonDecode(cloud.files[stateEntry.path]!), equals(payload));
+        final upgraded = {...payload, 'schemaVersion': 3};
+        final upgradedFingerprint = (await sourceStore.fingerprintBySessionId(
+          sessionId,
+        ))!;
+        expect(jsonDecode(cloud.files[stateEntry.path]!), equals(upgraded));
 
         final uploadedManifest = SyncManifest.fromJson(
           jsonDecode(cloud.files[cloudPath('manifest', 'manifest')]!)
               as Map<String, dynamic>,
         );
         expect(uploadedManifest.entries[chatEntry.key]?.hash, chatEntry.hash);
-        expect(uploadedManifest.entries[stateEntry.key]?.hash, stateEntry.hash);
+        expect(upgradedFingerprint.hash, isNot(stateEntry.hash));
+        expect(
+          uploadedManifest.entries[stateEntry.key]?.hash,
+          upgradedFingerprint.hash,
+        );
+        cloud.uploadFailures.add(stateEntry.path);
+        await engine.pushEntities(onProgress: (_) {});
+        expect(jsonDecode(cloud.files[stateEntry.path]!), equals(upgraded));
       } finally {
         await sourceDb.close();
         await targetDb.close();
@@ -3760,20 +3773,23 @@ void main() {
     );
   });
 
-  test('Push checks independent cloud folders with bounded concurrency', () async {
-    final world = SyncWorld();
-    await world.characters.put(makeChar('c1', name: 'Alpha'));
-    await world.personas.put(makePersona('p1', name: 'Persona'));
-    await world.chats.put(makeChat('s1', charId: 'c1'));
-    await world.engine.pushEntities(onProgress: (_) {});
-    world.cloud.listFolderDelay = const Duration(milliseconds: 10);
-    world.cloud.maxActiveFolderListings = 0;
+  test(
+    'Push checks independent cloud folders with bounded concurrency',
+    () async {
+      final world = SyncWorld();
+      await world.characters.put(makeChar('c1', name: 'Alpha'));
+      await world.personas.put(makePersona('p1', name: 'Persona'));
+      await world.chats.put(makeChat('s1', charId: 'c1'));
+      await world.engine.pushEntities(onProgress: (_) {});
+      world.cloud.listFolderDelay = const Duration(milliseconds: 10);
+      world.cloud.maxActiveFolderListings = 0;
 
-    await world.engine.pushEntities(onProgress: (_) {});
+      await world.engine.pushEntities(onProgress: (_) {});
 
-    expect(world.cloud.maxActiveFolderListings, greaterThan(1));
-    expect(world.cloud.maxActiveFolderListings, lessThanOrEqualTo(4));
-  });
+      expect(world.cloud.maxActiveFolderListings, greaterThan(1));
+      expect(world.cloud.maxActiveFolderListings, lessThanOrEqualTo(4));
+    },
+  );
 
   test('Wipe progress reports indeterminate (no total)', () async {
     final world = SyncWorld();

@@ -11,6 +11,7 @@ import '../../../core/db/repositories/info_blocks_repository.dart';
 import '../../../core/db/repositories/card_evolution_collector_run_repo.dart';
 import '../../../core/db/repositories/chat_message_storage_repo.dart';
 import '../../../core/db/repositories/ledger_reconciliation_run_repo.dart';
+import '../../../core/db/repositories/reconciliation_state_delta_codec.dart';
 import '../../../core/db/repositories/session_lorebook_embedding_job_repo.dart';
 import '../../../core/db/repositories/summary_repo.dart';
 import '../../../core/db/repositories/tracker_snapshot_repo.dart';
@@ -985,7 +986,7 @@ class ReconciliationStateSyncStore
   ) async {
     final schemaVersion = data['schemaVersion'];
     if (data['__reconciliationState'] != true ||
-        (schemaVersion != 1 && schemaVersion != 2) ||
+        !ReconciliationJsonCodec.isSupportedSchemaVersion(schemaVersion) ||
         data['sessionId'] != sessionId) {
       throw const FormatException('Invalid reconciliation sync payload');
     }
@@ -999,7 +1000,9 @@ class ReconciliationStateSyncStore
     ReconciliationStateSource source,
   ) async {
     if (source.sessionId != sessionId ||
-        (source.schemaVersion != 1 && source.schemaVersion != 2)) {
+        !ReconciliationJsonCodec.isSupportedSchemaVersion(
+          source.schemaVersion,
+        )) {
       throw const FormatException('Invalid reconciliation sync source');
     }
     final bounded = _BoundedReconciliationSource(source);
@@ -1048,9 +1051,15 @@ class ReconciliationStateSyncStore
         if (importedComplete) {
           await _mergeEffects(
             sessionId,
-            source.schemaVersion == 2
-                ? bounded.readSection(ReconciliationSection.effects)
-                : const Stream<Map<String, dynamic>>.empty(),
+            source.schemaVersion == 1
+                ? const Stream<_LogicalEffect>.empty()
+                : source.schemaVersion == 2
+                ? _logicalEffects(
+                    bounded.readSection(ReconciliationSection.effects),
+                  )
+                : _decodeEffects(
+                    bounded.readSection(ReconciliationSection.effects),
+                  ),
             normalized.idMap,
           );
         }
@@ -1330,9 +1339,9 @@ class ReconciliationStateSyncStore
   }
 
   Future<void> _clearReconciliationLane(String sessionId) async {
-    await (_db.delete(_db.reconciliationStateStorageRows)
-          ..where((row) => row.sessionId.equals(sessionId)))
-        .go();
+    await (_db.delete(
+      _db.reconciliationStateStorageRows,
+    )..where((row) => row.sessionId.equals(sessionId))).go();
     await (_db.delete(
       _db.ledgerReconciliationCheckpoints,
     )..where((row) => row.sessionId.equals(sessionId))).go();
@@ -1581,13 +1590,18 @@ class ReconciliationStateSyncStore
     return true;
   }
 
+  /// A compact record set is stored compactly only while the local session can
+  /// still replay it. Any break (existing effect, remapped history, a full
+  /// record without a following checkpoint) stores the rest as full rows; the
+  /// ordinary chat migration compacts those later.
   Future<void> _mergeEffects(
     String sessionId,
-    Stream<Map<String, dynamic>> incoming,
+    Stream<_LogicalEffect> incoming,
     Map<String, String> runIdMap,
   ) async {
-    await for (final json in incoming) {
-      final original = LedgerReconciliationEffectRow.fromJson(json);
+    var compactBroken = false;
+    await for (final imported in incoming) {
+      final original = imported.row;
       _requireSession(sessionId, original.sessionId);
       final mappedRunId = runIdMap[original.runId];
       final run = mappedRunId == null
@@ -1605,8 +1619,26 @@ class ReconciliationStateSyncStore
       final repo = LedgerReconciliationRunRepo(_db);
       final existing = await repo.readEffect(mappedRunId);
       _requireExact(existing, row);
+      final compact = imported.compact;
       if (existing == null) {
+        var storedCompact = false;
+        if (compact != null && !compactBroken) {
+          storedCompact = await repo.importCompactEffect(
+            run: run,
+            effect: row,
+            bridgeDeltaJson: compact.bridge,
+            effectDeltaJson: compact.delta,
+            checkpoint: compact.checkpoint,
+          );
+        }
+        if (storedCompact) {
+          continue;
+        }
+        compactBroken = true;
         await _db.into(_db.ledgerReconciliationEffects).insert(row);
+      } else if (compact == null || compact.checkpoint == null) {
+        // No stored predecessor state can carry the next transition.
+        compactBroken = true;
       }
       final validation = repo.validateEffectRow(run, row);
       if (validation is! ReconciliationEffectValid) {

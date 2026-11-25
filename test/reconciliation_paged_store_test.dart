@@ -10,7 +10,6 @@ import 'package:glaze_flutter/core/db/repositories/card_evolution_collector_run_
 import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_repo.dart';
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:glaze_flutter/features/cloud_sync/adapters/ext_blocks_sync_stores.dart';
-import 'package:glaze_flutter/features/cloud_sync/services/sync_serialization.dart';
 
 void main() {
   late AppDatabase sourceDb;
@@ -48,8 +47,11 @@ void main() {
 
       expect(await scalable.hasBySessionId('session'), isTrue);
       final fingerprint = (await scalable.fingerprintBySessionId('session'))!;
-      expect(fingerprint.hash, SyncSerialization.computeSyncHash(legacy));
-      expect(fingerprint.jsonBytes, utf8.encode(jsonEncode(legacy)).length);
+      final logical = await ReconciliationJsonCodec.fingerprint(
+        MapReconciliationStateSource({...legacy, 'schemaVersion': 3}),
+      );
+      expect(fingerprint.hash, logical.hash);
+      expect(fingerprint.jsonBytes, greaterThan(logical.jsonBytes));
       expect(
         (legacy['manifestEntries'] as List).map(
           (row) => (row as Map)['entryOrder'],
@@ -112,7 +114,7 @@ void main() {
       expect(reconstructed, before);
       final after = (await sourceStore.fingerprintBySessionId('session'))!;
       expect(after.hash, fingerprint.hash);
-      expect(after.jsonBytes, fingerprint.jsonBytes);
+      expect(after.jsonBytes, isPositive);
 
       await legacyStore.mergeBySessionId('session', reconstructed);
       await legacyStore.mergeBySessionId('session', reconstructed);
@@ -141,10 +143,8 @@ void main() {
     );
     final expected = (await pagedStore.fingerprintBySessionId('session'))!;
     final actual = (await sourceStore.fingerprintBySessionId('session'))!;
-    expect(
-      (actual.hash, actual.jsonBytes),
-      (expected.hash, expected.jsonBytes),
-    );
+    expect(actual.hash, expected.hash);
+    expect(actual.jsonBytes, lessThan(expected.jsonBytes));
     expect(
       (await sourceDb.select(sourceDb.reconciliationStateTransitionRows).get()),
       hasLength(6),
@@ -158,6 +158,237 @@ void main() {
     }
     expect(await sourceStore.getBySessionId('session'), compact);
   });
+
+  test(
+    'compact and legacy storage of one history share one fingerprint',
+    () async {
+      final snapshot = ReconciliationStateSnapshot(
+        ledgerJson: '[]',
+        knowledgeJson: '[{"id":"fact","text":"${'x' * 4096}"}]',
+      );
+      await _completeFixture(
+        sourceDb,
+        compact: true,
+        effectState: snapshot,
+        effectsOnly: true,
+      );
+      await _completeFixture(
+        legacyDb,
+        effectState: snapshot,
+        effectsOnly: true,
+      );
+      final legacy = (await legacyStore.getBySessionId('session'))!;
+      final logical = await ReconciliationJsonCodec.fingerprint(
+        MapReconciliationStateSource({...legacy, 'schemaVersion': 3}),
+      );
+      final compact = (await sourceStore.fingerprintBySessionId('session'))!;
+      final storedFull = (await legacyStore.fingerprintBySessionId('session'))!;
+      expect((compact.hash, storedFull.hash), (logical.hash, logical.hash));
+      int effectBytes(Map<String, dynamic> journal) =>
+          (journal['effects'] as List).fold(
+            0,
+            (sum, row) =>
+                sum +
+                ReconciliationJsonCodec.encodeRow(
+                  row as Map<String, dynamic>,
+                ).length,
+          );
+      expect(
+        effectBytes(await _export(sourceStore)),
+        lessThan(effectBytes(legacy) ~/ 3),
+      );
+    },
+  );
+
+  test(
+    'a compact journal imports compactly and re-exports byte-identically',
+    () async {
+      final snapshot = ReconciliationStateSnapshot(
+        ledgerJson: '[{"name":"trust","value":1}]',
+        knowledgeJson: '[{"id":"fact","text":"${'x' * 4096}"}]',
+      );
+      await _completeFixture(
+        sourceDb,
+        compact: true,
+        effectState: snapshot,
+        effectsOnly: true,
+      );
+      final exported = await _export(sourceStore);
+      expect(
+        exported['effects']!.where(
+          (Map<String, dynamic> row) => row['kind'] == 'transition',
+        ),
+        hasLength(6),
+      );
+
+      await pagedStore.mergeFromSource(
+        'session',
+        MapReconciliationStateSource(exported),
+      );
+      expect(
+        await pagedDb.select(pagedDb.reconciliationStateTransitionRows).get(),
+        hasLength(6),
+      );
+      final marker = await pagedDb
+          .select(pagedDb.reconciliationStateStorageRows)
+          .getSingle();
+      expect((marker.isPublished, marker.migratedRunCount), (true, 6));
+      expect(
+        (await pagedDb.select(pagedDb.ledgerReconciliationEffects).get()).every(
+          (row) =>
+              row.beforeKnowledgeJson == '[]' && row.afterLedgerJson == '[]',
+        ),
+        isTrue,
+      );
+      expect(await _export(pagedStore), exported);
+      final fingerprint = (await pagedStore.fingerprintBySessionId('session'))!;
+      final origin = (await sourceStore.fingerprintBySessionId('session'))!;
+      expect(
+        (fingerprint.hash, fingerprint.jsonBytes),
+        (origin.hash, origin.jsonBytes),
+      );
+      await legacyStore.mergeBySessionId('session', {...exported});
+      expect(await _payload(pagedDb), await _payload(legacyDb));
+      // A repeated pull changes nothing and stays compact.
+      await pagedStore.mergeFromSource(
+        'session',
+        MapReconciliationStateSource(exported),
+      );
+      expect(await _export(pagedStore), exported);
+    },
+  );
+
+  test('a tampered delta is rejected before anything is imported', () async {
+    final tampered = ReconciliationStateSnapshot(
+      ledgerJson: '[{"name":"trust","value":1}]',
+      knowledgeJson: '[{"id":"fact","text":"${'x' * 4096}"}]',
+    );
+    await _completeFixture(
+      sourceDb,
+      compact: true,
+      effectState: tampered,
+      effectsOnly: true,
+    );
+    final exported = await _export(sourceStore);
+    final effects = (exported['effects'] as List)
+        .cast<Map<String, dynamic>>()
+        .toList();
+    final transition = effects.singleWhere(
+      (row) => row['kind'] == 'transition' && row['ordinal'] == 2,
+    );
+    transition['afterHash'] = '0' * 64;
+    exported['effects'] = effects;
+    await expectLater(
+      pagedStore.mergeFromSource(
+        'session',
+        MapReconciliationStateSource(exported),
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      await pagedDb.select(pagedDb.ledgerReconciliationSuccessfulRuns).get(),
+      isEmpty,
+    );
+    expect(
+      await pagedDb.select(pagedDb.ledgerReconciliationEffects).get(),
+      isEmpty,
+    );
+    expect(
+      await pagedDb.select(pagedDb.reconciliationStateTransitionRows).get(),
+      isEmpty,
+    );
+  });
+
+  test(
+    'a full row between compact runs stores the rest as full evidence',
+    () async {
+      final snapshot = ReconciliationStateSnapshot(
+        ledgerJson: '[{"name":"trust","value":1}]',
+        knowledgeJson: '[{"id":"fact","text":"${'x' * 4096}"}]',
+      );
+      await _completeFixture(
+        sourceDb,
+        compact: true,
+        effectState: snapshot,
+        effectsOnly: true,
+      );
+      await _completeFixture(
+        legacyDb,
+        effectState: snapshot,
+        effectsOnly: true,
+      );
+      final exported = await _export(sourceStore);
+      final full = (await legacyStore.getBySessionId(
+        'session',
+      ))!['effects']!.cast<Map<String, dynamic>>().toList();
+      final origin = (await sourceStore.fingerprintBySessionId('session'))!;
+      final effects = (exported['effects'] as List)
+          .cast<Map<String, dynamic>>()
+          .toList();
+      final checkpoint = effects.singleWhere(
+        (row) => row['kind'] == 'checkpoint',
+      );
+      // A producer that could not store run 2 compactly restarts its chain
+      // from a checkpoint before run 3. A reader without run 2's transition
+      // cannot carry that chain and keeps the full rows instead.
+      final restart = <String, dynamic>{
+        ...checkpoint,
+        'ordinal': 2,
+        'ledger': snapshot.ledgerJson,
+        'knowledge': snapshot.knowledgeJson,
+        'hash': snapshot.hash,
+      };
+      final mixed = <Map<String, dynamic>>[];
+      var skipMetadata = false;
+      for (final row in effects) {
+        if (row['kind'] == 'transition' && row['ordinal'] == 2) {
+          mixed.add({'kind': 'full', 'row': full[1]});
+          skipMetadata = true;
+          continue;
+        }
+        if (skipMetadata && row['kind'] == 'meta') {
+          skipMetadata = false;
+          continue;
+        }
+        if (row['kind'] == 'transition' && row['ordinal'] == 3) {
+          mixed.add(restart);
+        }
+        mixed.add(row);
+      }
+      exported['effects'] = mixed;
+      expect(
+        (await ReconciliationJsonCodec.fingerprint(
+          MapReconciliationStateSource(exported),
+        )).hash,
+        origin.hash,
+      );
+
+      await pagedStore.mergeFromSource(
+        'session',
+        MapReconciliationStateSource(exported),
+      );
+      expect(
+        await pagedDb.select(pagedDb.reconciliationStateTransitionRows).get(),
+        hasLength(1),
+      );
+      final marker = await pagedDb
+          .select(pagedDb.reconciliationStateStorageRows)
+          .getSingle();
+      expect((marker.isPublished, marker.migratedRunCount), (true, 1));
+      final physical = await pagedDb
+          .select(pagedDb.ledgerReconciliationEffects)
+          .get();
+      expect(physical, hasLength(6));
+      expect(
+        physical.where((row) => row.beforeKnowledgeJson == '[]'),
+        hasLength(1),
+      );
+      await legacyStore.mergeBySessionId('session', exported);
+      expect(await _payload(pagedDb), await _payload(legacyDb));
+      final fingerprint = (await pagedStore.fingerprintBySessionId('session'))!;
+      expect(fingerprint.hash, origin.hash);
+    },
+  );
 
   test('an export source cannot escape its transaction', () async {
     expect(await pagedStore.hasBySessionId('session'), isFalse);
@@ -570,6 +801,21 @@ class _OverflowSource implements ReconciliationStateSource {
 
 Future<Map<String, dynamic>?> _payload(AppDatabase db) =>
     ReconciliationStateSyncStore(db).getBySessionId('session');
+
+/// The exact schema-3 journal a device uploads, read through one snapshot.
+Future<Map<String, dynamic>> _export(
+  ReconciliationStateSyncStore store,
+) async => (await store.withExportSnapshot('session', (source) async {
+  final data = <String, dynamic>{
+    '__reconciliationState': true,
+    'sessionId': 'session',
+    'schemaVersion': source.schemaVersion,
+  };
+  for (final section in ReconciliationSection.values) {
+    data[section.name] = await source.readSection(section).toList();
+  }
+  return data;
+}))!;
 
 // The same small real-DB fixture pattern as reconciliation_state_sync_store_test:
 // append through the production repo, then complete collectors at exact batches.

@@ -442,25 +442,32 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
 
   @override
   Future<List<CloudFileInfo>> listFolder(String path) async {
-    return _retryOn401(() async {
-      final result = <CloudFileInfo>[];
-      var response = await _apiCall<Map<String, dynamic>>(
-        '/files/list_folder',
-        {'path': _stripPrefix(path), 'recursive': false},
-      );
-      result.addAll(_parseEntries(response['entries'] as List? ?? []));
-
-      var hasMore = response['has_more'] as bool? ?? false;
-      while (hasMore) {
-        response = await _apiCall<Map<String, dynamic>>(
-          '/files/list_folder/continue',
-          {'cursor': response['cursor']},
+    try {
+      return await _retryOn401(() async {
+        final result = <CloudFileInfo>[];
+        var response = await _apiCall<Map<String, dynamic>>(
+          '/files/list_folder',
+          {'path': _stripPrefix(path), 'recursive': false},
         );
         result.addAll(_parseEntries(response['entries'] as List? ?? []));
-        hasMore = response['has_more'] as bool? ?? false;
+
+        var hasMore = response['has_more'] as bool? ?? false;
+        while (hasMore) {
+          response = await _apiCall<Map<String, dynamic>>(
+            '/files/list_folder/continue',
+            {'cursor': response['cursor']},
+          );
+          result.addAll(_parseEntries(response['entries'] as List? ?? []));
+          hasMore = response['has_more'] as bool? ?? false;
+        }
+        return result;
+      });
+    } on DioException catch (e) {
+      if (_isMissingFile(e)) {
+        throw CloudFileNotFoundException(path);
       }
-      return result;
-    });
+      rethrow;
+    }
   }
 
   List<CloudFileInfo> _parseEntries(List<Object?> entries) {

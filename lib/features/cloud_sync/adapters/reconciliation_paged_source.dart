@@ -12,7 +12,7 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
   final String sessionId;
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => ReconciliationJsonCodec.compactSchemaVersion;
 
   void close() => _open = false;
 
@@ -105,13 +105,78 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
     }
   }
 
+  /// Compact sessions publish their checkpoints, transitions and effect
+  /// metadata directly from immutable rows: no snapshot is rebuilt on push.
+  /// Everything else is exported as the exact logical v1 row.
   Stream<Map<String, dynamic>> _effects() async* {
     final repo = LedgerReconciliationRunRepo(_db);
+    final marker = await (_db.select(
+      _db.reconciliationStateStorageRows,
+    )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
+    final compact =
+        marker != null &&
+        marker.isPublished &&
+        marker.formatVersion == ReconciliationStateDeltaCodec.version;
+    final transitions = _db.reconciliationStateTransitionRows;
+    final checkpoints = _db.reconciliationStateCheckpointRows;
     await for (final json in _pages(_db.ledgerReconciliationSuccessfulRuns, [
       'ordinal',
     ], integerOrder: true)) {
       ReconciliationJsonCodec.encodeRow(json);
       final run = LedgerReconciliationSuccessfulRunRow.fromJson(json);
+      if (compact && run.ordinal <= marker.migratedRunCount) {
+        final transition =
+            await (_db.select(transitions)..where(
+                  (t) =>
+                      t.sessionId.equals(sessionId) &
+                      t.runOrdinal.equals(run.ordinal) &
+                      t.runId.equals(run.id),
+                ))
+                .getSingleOrNull();
+        final physical =
+            await (_db.select(_db.ledgerReconciliationEffects)..where(
+                  (t) => t.runId.equals(run.id) & t.sessionId.equals(sessionId),
+                ))
+                .getSingleOrNull();
+        if (transition != null &&
+            physical != null &&
+            _isRetired(physical) &&
+            transition.beforeStateHash == physical.beforeStateHash &&
+            transition.afterStateHash == physical.afterStateHash &&
+            transition.effectsHash == physical.effectsHash) {
+          final checkpoint =
+              await (_db.select(checkpoints)..where(
+                    (t) =>
+                        t.sessionId.equals(sessionId) &
+                        t.runOrdinal.equals(run.ordinal - 1),
+                  ))
+                  .getSingleOrNull();
+          if (checkpoint != null) {
+            yield {
+              'kind': ReconciliationJsonCodec.checkpointKind,
+              'ordinal': checkpoint.runOrdinal,
+              'ledger': checkpoint.ledgerJson,
+              'knowledge': checkpoint.knowledgeJson,
+              'hash': checkpoint.stateHash,
+            };
+          }
+          yield {
+            'kind': ReconciliationJsonCodec.transitionKind,
+            'ordinal': transition.runOrdinal,
+            'runId': transition.runId,
+            'bridge': transition.bridgeDeltaJson,
+            'effect': transition.effectDeltaJson,
+            'beforeHash': transition.beforeStateHash,
+            'afterHash': transition.afterStateHash,
+            'effectsHash': transition.effectsHash,
+          };
+          yield {
+            'kind': ReconciliationJsonCodec.metadataKind,
+            'row': ReconciliationJsonCodec.effectMetadata(physical.toJson()),
+          };
+          continue;
+        }
+      }
       final effect = await repo.readEffectInSnapshot(
         run.id,
         replayByteLimit: ReconciliationJsonCodec.maxRecordBytes,
@@ -121,10 +186,16 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
       // Check the record budget before decoding its potentially huge states.
       ReconciliationJsonCodec.encodeRow(encoded);
       if (repo.validateEffectRow(run, effect) is ReconciliationEffectValid) {
-        yield encoded;
+        yield {'kind': ReconciliationJsonCodec.fullEffectKind, 'row': encoded};
       }
     }
   }
+
+  static bool _isRetired(LedgerReconciliationEffectRow row) =>
+      row.beforeLedgerJson == '[]' &&
+      row.afterLedgerJson == '[]' &&
+      row.beforeKnowledgeJson == '[]' &&
+      row.afterKnowledgeJson == '[]';
 
   Stream<Map<String, dynamic>> _pages<D extends DataClass>(
     TableInfo<Table, D> table,
@@ -287,6 +358,223 @@ bool _isReconciliationMetadata(ReconciliationSection section) =>
     section == ReconciliationSection.runs ||
     section == ReconciliationSection.invalidations ||
     section == ReconciliationSection.collectors;
+
+/// One logical v1 effect plus the compact evidence it was rebuilt from.
+final class _LogicalEffect {
+  const _LogicalEffect(this.row, this.compact);
+
+  final LedgerReconciliationEffectRow row;
+  final _CompactEvidence? compact;
+}
+
+final class _CompactEvidence {
+  const _CompactEvidence({
+    required this.bridge,
+    required this.delta,
+    this.checkpoint,
+  });
+
+  final String bridge;
+  final String delta;
+
+  /// The state before the run, present only where a chain restarts.
+  final ({int ordinal, String ledgerJson, String knowledgeJson, String hash})?
+  checkpoint;
+}
+
+/// A schema-2 journal already carries the exact logical rows.
+Stream<_LogicalEffect> _logicalEffects(
+  Stream<Map<String, dynamic>> records,
+) async* {
+  await for (final row in records) {
+    yield _LogicalEffect(LedgerReconciliationEffectRow.fromJson(row), null);
+  }
+}
+
+/// Rebuilds exact logical rows from schema-3 records. A transition must follow
+/// either a checkpoint of its own or the previous transition; snapshots are
+/// accepted only when their hashes equal the immutable transition evidence.
+Stream<_LogicalEffect> _decodeEffects(
+  Stream<Map<String, dynamic>> records,
+) async* {
+  ReconciliationStateSnapshot? base;
+  var baseOrdinal = -1;
+  ({int ordinal, String ledgerJson, String knowledgeJson, String hash})?
+  checkpoint;
+  ({
+    int ordinal,
+    String runId,
+    ReconciliationStateSnapshot before,
+    ReconciliationStateSnapshot after,
+    String bridge,
+    String delta,
+    String beforeHash,
+    String afterHash,
+    String effectsHash,
+  })?
+  pending;
+  String text(Map<String, dynamic> record, String key) {
+    final value = record[key];
+    if (value is! String || value.isEmpty) {
+      throw const FormatException('Invalid reconciliation compact record');
+    }
+    return value;
+  }
+
+  int ordinal(Map<String, dynamic> record) {
+    final value = record['ordinal'];
+    if (value is! int || value < 0) {
+      throw const FormatException('Invalid reconciliation compact record');
+    }
+    return value;
+  }
+
+  await for (final record in records) {
+    switch (record['kind']) {
+      case ReconciliationJsonCodec.checkpointKind:
+        if (pending != null) {
+          throw const FormatException('Truncated reconciliation transition');
+        }
+        final at = ordinal(record);
+        final snapshot = ReconciliationStateSnapshot.canonicalSnapshot(
+          ledgerJson: text(record, 'ledger'),
+          knowledgeJson: text(record, 'knowledge'),
+        );
+        if (snapshot.hash != record['hash']) {
+          throw const FormatException(
+            'Reconciliation checkpoint hash mismatch',
+          );
+        }
+        base = snapshot;
+        baseOrdinal = at;
+        checkpoint = (
+          ordinal: at,
+          ledgerJson: snapshot.ledgerJson,
+          knowledgeJson: snapshot.knowledgeJson,
+          hash: snapshot.hash,
+        );
+      case ReconciliationJsonCodec.transitionKind:
+        if (pending != null) {
+          throw const FormatException('Truncated reconciliation transition');
+        }
+        final at = ordinal(record);
+        if (at == 0 || base == null || baseOrdinal != at - 1) {
+          throw const FormatException('Invalid reconciliation compact chain');
+        }
+        final bridge = text(record, 'bridge');
+        final delta = text(record, 'effect');
+        final applied = ReconciliationStateDeltaCodec.apply(
+          ledgerJson: base.ledgerJson,
+          knowledgeJson: base.knowledgeJson,
+          deltaJson: bridge,
+        );
+        final before = ReconciliationStateSnapshot.canonicalSnapshot(
+          ledgerJson: applied.ledgerJson,
+          knowledgeJson: applied.knowledgeJson,
+        );
+        final appliedAfter = ReconciliationStateDeltaCodec.apply(
+          ledgerJson: before.ledgerJson,
+          knowledgeJson: before.knowledgeJson,
+          deltaJson: delta,
+        );
+        final snapshot = ReconciliationStateSnapshot.canonicalSnapshot(
+          ledgerJson: appliedAfter.ledgerJson,
+          knowledgeJson: appliedAfter.knowledgeJson,
+        );
+        if (before.hash != record['beforeHash'] ||
+            snapshot.hash != record['afterHash']) {
+          throw const FormatException(
+            'Reconciliation transition hash mismatch',
+          );
+        }
+        pending = (
+          ordinal: at,
+          runId: text(record, 'runId'),
+          before: before,
+          after: snapshot,
+          bridge: bridge,
+          delta: delta,
+          beforeHash: record['beforeHash'] as String,
+          afterHash: record['afterHash'] as String,
+          effectsHash: text(record, 'effectsHash'),
+        );
+        base = snapshot;
+        baseOrdinal = at;
+      case ReconciliationJsonCodec.metadataKind:
+        final open = pending;
+        final raw = record['row'];
+        if (open == null || raw is! Map) {
+          throw const FormatException('Invalid reconciliation effect record');
+        }
+        final json = <String, dynamic>{
+          for (final entry in raw.entries)
+            if (entry.key is String) entry.key as String: entry.value,
+        };
+        // The metadata names exactly one run; snapshots are never accepted on
+        // their own, and it must be the run the transition belongs to.
+        if (json['runId'] != open.runId ||
+            json.containsKey('beforeLedgerJson') ||
+            json.containsKey('afterLedgerJson') ||
+            json.containsKey('beforeKnowledgeJson') ||
+            json.containsKey('afterKnowledgeJson')) {
+          throw const FormatException(
+            'Reconciliation effect evidence mismatch',
+          );
+        }
+        final LedgerReconciliationEffectRow row;
+        try {
+          row = LedgerReconciliationEffectRow.fromJson({
+            ...json,
+            'beforeLedgerJson': open.before.ledgerJson,
+            'afterLedgerJson': open.after.ledgerJson,
+            'beforeKnowledgeJson': open.before.knowledgeJson,
+            'afterKnowledgeJson': open.after.knowledgeJson,
+          });
+        } on TypeError {
+          throw const FormatException('Invalid reconciliation effect record');
+        }
+        if (row.beforeStateHash != open.beforeHash ||
+            row.afterStateHash != open.afterHash ||
+            row.effectsHash != open.effectsHash) {
+          throw const FormatException(
+            'Reconciliation effect evidence mismatch',
+          );
+        }
+        yield _LogicalEffect(
+          row,
+          _CompactEvidence(
+            bridge: open.bridge,
+            delta: open.delta,
+            checkpoint: checkpoint?.ordinal == open.ordinal - 1
+                ? checkpoint
+                : null,
+          ),
+        );
+        pending = null;
+        checkpoint = null;
+      case ReconciliationJsonCodec.fullEffectKind:
+        final raw = record['row'];
+        if (pending != null || raw is! Map) {
+          throw const FormatException('Invalid reconciliation effect record');
+        }
+        // A full row supplies no stored predecessor for the next transition.
+        base = null;
+        baseOrdinal = -1;
+        checkpoint = null;
+        yield _LogicalEffect(
+          LedgerReconciliationEffectRow.fromJson(
+            Map<String, dynamic>.from(raw),
+          ),
+          null,
+        );
+      default:
+        throw const FormatException('Invalid reconciliation effect record');
+    }
+  }
+  if (pending != null) {
+    throw const FormatException('Truncated reconciliation transition');
+  }
+}
 
 Future<List<Map<String, dynamic>>> _readReconciliationMetadata(
   ReconciliationStateSource source,

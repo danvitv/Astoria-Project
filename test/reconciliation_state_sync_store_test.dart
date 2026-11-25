@@ -13,7 +13,6 @@ import 'package:glaze_flutter/core/models/card_evolution_observation.dart';
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:glaze_flutter/features/cloud_sync/adapters/ext_blocks_sync_stores.dart';
 import 'package:glaze_flutter/features/cloud_sync/adapters/reconciliation_manifest_index.dart';
-import 'package:glaze_flutter/features/cloud_sync/services/sync_serialization.dart';
 
 void main() {
   late AppDatabase sourceDb;
@@ -252,8 +251,11 @@ void main() {
 
       expect(probe.effectReads, runs.length);
       expect(probe.transactions, 1);
-      expect(fingerprint.hash, SyncSerialization.computeSyncHash(legacy));
-      expect(fingerprint.jsonBytes, utf8.encode(jsonEncode(legacy)).length);
+      final logical = await ReconciliationJsonCodec.fingerprint(
+        MapReconciliationStateSource({...legacy, 'schemaVersion': 3}),
+      );
+      expect(fingerprint.hash, logical.hash);
+      expect(fingerprint.jsonBytes, greaterThan(logical.jsonBytes));
     },
   );
 

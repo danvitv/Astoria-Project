@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/application/sync_reconciliation_source.dart';
+import 'package:glaze_flutter/features/cloud_sync/cloud_adapter.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/reconciliation_page_transport.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_engine.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_serialization.dart';
@@ -37,6 +38,38 @@ class _Source implements ReconciliationStateSource {
       maxActiveRows = 1;
       yield {'messageId': 'message-$index', 'manifestJson': text};
     }
+  }
+}
+
+class _CompactSource extends _Source {
+  _CompactSource(super.rows, super.text);
+
+  static const records = [
+    {
+      'kind': 'checkpoint',
+      'ordinal': 0,
+      'ledger': '[]',
+      'knowledge': '[]',
+      'hash': 'state',
+    },
+    {
+      'kind': 'full',
+      'row': {'runId': 'run-1', 'sessionId': _session},
+    },
+  ];
+
+  @override
+  int get schemaVersion => 3;
+
+  @override
+  Stream<Map<String, dynamic>> readSection(
+    ReconciliationSection section,
+  ) async* {
+    if (section == ReconciliationSection.effects) {
+      yield* Stream.fromIterable(records);
+      return;
+    }
+    yield* super.readSection(section);
   }
 }
 
@@ -78,8 +111,23 @@ class _Cloud extends fixtures.FakeCloudAdapter {
   int uploadedPages = 0;
   int? failPage;
   final writes = <String>[];
+  final deleted = <String>[];
   void Function(String)? afterUpload;
   Future<void> Function(String)? beforeDownload;
+
+  @override
+  Future<void> deleteFile(String path) async {
+    deleted.add(path.split('/').last);
+    await super.deleteFile(path);
+  }
+
+  int listings = 0;
+
+  @override
+  Future<List<CloudFileInfo>> listFolder(String path) async {
+    listings++;
+    return super.listFolder(path);
+  }
 
   @override
   Future<String> download(String path) async {
@@ -245,6 +293,112 @@ void main() {
       isTrue,
     );
   });
+
+  test('superseded pages are deleted one publication later', () async {
+    transport = ReconciliationPageTransport(
+      temporaryRoot: temporaryRoot,
+      deleteSupersededPages: true,
+    );
+    String pagePath(SyncManifestEntry entry, dynamic page) =>
+        '${entry.path}.pages/${page['hash']}.b64';
+    final first = _Source(60, 'old proof ' * 1024);
+    final entry = await _entry(first);
+    await transport.upload(cloud, entry, _Store(first));
+    final firstPages = _pages(_root(cloud, entry)).toList();
+    expect(firstPages.length, greaterThan(1));
+
+    final second = _Source(60, 'second proof ' * 1024);
+    final replacement = await _entry(second);
+    await transport.upload(cloud, replacement, _Store(second));
+    // A device that already downloaded the previous index can still finish.
+    for (final page in firstPages) {
+      expect(cloud.files, contains(pagePath(entry, page)));
+    }
+    expect(cloud.deleted, isEmpty);
+    final secondPages = _pages(_root(cloud, entry)).toList();
+
+    final third = _Source(60, 'third proof ' * 1024);
+    final latest = await _entry(third);
+    await transport.upload(cloud, latest, _Store(third));
+    expect(cloud.deleted, firstPages.map((page) => '${page['hash']}.b64'));
+    expect(cloud.listings, 3);
+    for (final page in firstPages) {
+      expect(cloud.files, isNot(contains(pagePath(entry, page))));
+    }
+    // Unchanged pages stay: only the replaced prefix is gone.
+    expect(
+      secondPages.where(
+        (page) => cloud.files.containsKey(pagePath(entry, page)),
+      ),
+      isNotEmpty,
+    );
+    await transport.withDownloadedSource(cloud, latest, (incoming) async {
+      expect(
+        (await ReconciliationJsonCodec.fingerprint(incoming)).hash,
+        latest.hash,
+      );
+    });
+  });
+
+  test(
+    'a journal that shrinks retires its pages after one more publication',
+    () async {
+      transport = ReconciliationPageTransport(
+        temporaryRoot: temporaryRoot,
+        deleteSupersededPages: true,
+      );
+      final large = _Source(60, 'old proof ' * 1024);
+      final entry = await _entry(large);
+      await transport.upload(cloud, entry, _Store(large));
+      final oldPages = _pages(
+        _root(cloud, entry),
+      ).map((page) => '${entry.path}.pages/${page['hash']}.b64').toList();
+      expect(oldPages, isNotEmpty);
+
+      final small = _Source(2, 'small');
+      final shrunk = await _entry(small);
+      await transport.upload(cloud, shrunk, _Store(small));
+      expect(cloud.files[entry.path], isNot(contains('"sections"')));
+      for (final path in oldPages) {
+        expect(cloud.files, contains(path));
+      }
+      await transport.upload(cloud, shrunk, _Store(small));
+      expect(
+        cloud.deleted,
+        unorderedEquals(oldPages.map((path) => path.split('/').last)),
+      );
+      for (final path in oldPages) {
+        expect(cloud.files, isNot(contains(path)));
+      }
+      await transport.withDownloadedSource(cloud, shrunk, (incoming) async {
+        expect(
+          (await ReconciliationJsonCodec.fingerprint(incoming)).hash,
+          shrunk.hash,
+        );
+      });
+    },
+  );
+
+  test(
+    'a schema-3 journal with effect records replays through pages',
+    () async {
+      final source = _CompactSource(60, 'third proof ' * 1024);
+      final entry = await _entry(source);
+      await transport.upload(cloud, entry, _Store(source));
+      expect(_root(cloud, entry)['schemaVersion'], 3);
+      await transport.withDownloadedSource(cloud, entry, (incoming) async {
+        expect(incoming.schemaVersion, 3);
+        expect(
+          (await ReconciliationJsonCodec.fingerprint(incoming)).hash,
+          entry.hash,
+        );
+        expect(
+          await incoming.readSection(ReconciliationSection.effects).toList(),
+          _CompactSource.records,
+        );
+      });
+    },
+  );
 
   test('interrupted replacement keeps the previous index readable', () async {
     final previous = _Source(1, 'old proof');

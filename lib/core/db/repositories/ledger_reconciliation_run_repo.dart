@@ -171,6 +171,16 @@ final class ReconciliationStateSnapshot {
          '{"knowledge":$knowledgeJson,"ledger":$ledgerJson}',
        );
 
+  /// Same trust as [captureState]: both row lists are already canonical text.
+  /// Callers must have verified, or later verify, their hashes.
+  static ReconciliationStateSnapshot canonicalSnapshot({
+    required String ledgerJson,
+    required String knowledgeJson,
+  }) => ReconciliationStateSnapshot._canonical(
+    ledgerJson: ledgerJson,
+    knowledgeJson: knowledgeJson,
+  );
+
   final String ledgerJson;
   final String knowledgeJson;
   final String? _canonicalHash;
@@ -2126,6 +2136,113 @@ class LedgerReconciliationRunRepo {
   Future<List<LedgerReconciliationSuccessfulRunRow>> readSession(
     String sessionId,
   ) async => (await readSessionAudit(sessionId)).logical;
+
+  /// Stores cloud-verified compact evidence in a session that has no compact
+  /// storage yet, mirroring exactly what a new local effect writes. Returns
+  /// false before writing anything when the local session cannot carry it; the
+  /// caller then keeps the full logical row. Caller owns the transaction.
+  Future<bool> importCompactEffect({
+    required LedgerReconciliationSuccessfulRunRow run,
+    required LedgerReconciliationEffectRow effect,
+    required String bridgeDeltaJson,
+    required String effectDeltaJson,
+    ({int ordinal, String ledgerJson, String knowledgeJson, String hash})?
+    checkpoint,
+  }) async {
+    final sessionId = run.sessionId;
+    if (run.id != effect.runId || sessionId != effect.sessionId) return false;
+    if (validateEffectRow(run, effect) is! ReconciliationEffectValid) {
+      throw StateError('Invalid reconciliation effect payload');
+    }
+    final markers = _db.reconciliationStateStorageRows;
+    final transitions = _db.reconciliationStateTransitionRows;
+    final checkpoints = _db.reconciliationStateCheckpointRows;
+    final cursor = run.ordinal - 1;
+    final marker = await (_db.select(
+      markers,
+    )..where((t) => t.sessionId.equals(sessionId))).getSingleOrNull();
+    // Only a fresh session or the exact continuation of its published chain.
+    if (marker != null &&
+        (!marker.isPublished ||
+            marker.formatVersion != ReconciliationStateDeltaCodec.version ||
+            marker.migratedRunCount != cursor)) {
+      return false;
+    }
+    if (await (_db.select(transitions)..where(
+                  (t) =>
+                      t.runId.equals(run.id) |
+                      (t.sessionId.equals(sessionId) &
+                          t.runOrdinal.equals(run.ordinal)),
+                ))
+                .getSingleOrNull() !=
+            null ||
+        checkpoint != null &&
+            (checkpoint.ordinal != cursor ||
+                await (_db.select(checkpoints)..where(
+                          (t) =>
+                              t.sessionId.equals(sessionId) &
+                              t.runOrdinal.equals(cursor),
+                        ))
+                        .getSingleOrNull() !=
+                    null)) {
+      return false;
+    }
+    if (checkpoint != null) {
+      await _db
+          .into(checkpoints)
+          .insert(
+            ReconciliationStateCheckpointRowsCompanion.insert(
+              id: '$sessionId:$cursor',
+              sessionId: sessionId,
+              runOrdinal: cursor,
+              ledgerJson: checkpoint.ledgerJson,
+              knowledgeJson: checkpoint.knowledgeJson,
+              stateHash: checkpoint.hash,
+              createdAt: effect.createdAt,
+            ),
+          );
+    }
+    await _db
+        .into(transitions)
+        .insert(
+          ReconciliationStateTransitionRowsCompanion.insert(
+            runId: run.id,
+            sessionId: sessionId,
+            runOrdinal: run.ordinal,
+            bridgeDeltaJson: bridgeDeltaJson,
+            effectDeltaJson: effectDeltaJson,
+            beforeStateHash: effect.beforeStateHash,
+            afterStateHash: effect.afterStateHash,
+            effectsHash: effect.effectsHash,
+            createdAt: effect.createdAt,
+          ),
+        );
+    await _db
+        .into(_db.ledgerReconciliationEffects)
+        .insert(
+          effect.copyWith(
+            beforeLedgerJson: '[]',
+            afterLedgerJson: '[]',
+            beforeKnowledgeJson: '[]',
+            afterKnowledgeJson: '[]',
+          ),
+        );
+    await _db
+        .into(markers)
+        .insertOnConflictUpdate(
+          ReconciliationStateStorageRowsCompanion.insert(
+            sessionId: sessionId,
+            formatVersion: ReconciliationStateDeltaCodec.version,
+            isPublished: const Value(true),
+            migratedRunCount: Value(run.ordinal),
+            updatedAt: Value(effect.createdAt),
+          ),
+        );
+    if (await readEffectInSnapshot(run.id) != effect) {
+      throw StateError('Imported compact reconciliation effect differs');
+    }
+    return true;
+  }
 
   Future<LedgerReconciliationSessionAudit> readSessionAudit(
     String sessionId,

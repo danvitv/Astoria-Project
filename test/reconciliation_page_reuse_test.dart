@@ -317,7 +317,10 @@ void main() {
     expect(cloud.writes, [..._pagePaths(entry, expectedPages), entry.path]);
     expect(cloud.attempts, cloud.writes);
     _expectCanonicalWrites(cloud, entry);
-    expect(cloud.listFolderCalls, isEmpty);
+    expect(
+      cloud.listFolderCalls.where((path) => !path.endsWith('.pages')),
+      isEmpty,
+    );
     await _expectReplay(transport, cloud, entry, source);
   });
 
@@ -361,7 +364,10 @@ void main() {
       expect(newHashes, canonical.skip(2).map((page) => page['hash']).toSet());
       _expectCanonicalWrites(cloud, entry);
       _expectImmutableFilesPreserved(cloud, entry, oldFiles, newPaths);
-      expect(cloud.listFolderCalls, isEmpty);
+      expect(
+        cloud.listFolderCalls.where((path) => !path.endsWith('.pages')),
+        isEmpty,
+      );
       await _expectReplay(transport, cloud, entry, replacement);
     });
   }
@@ -382,7 +388,10 @@ void main() {
       expect(cloud.attempts, [entry.path]);
       expect(cloud.writes, [entry.path]);
       expect(cloud.files, previous);
-      expect(cloud.listFolderCalls, isEmpty);
+      expect(
+        cloud.listFolderCalls.where((path) => !path.endsWith('.pages')),
+        isEmpty,
+      );
       await _expectReplay(transport, cloud, entry, source);
     });
   }
@@ -477,7 +486,10 @@ void main() {
     expect(cloud.attempts, cloud.writes);
     _expectCanonicalWrites(cloud, entry);
     _expectImmutableFilesPreserved(cloud, entry, previous, newPaths);
-    expect(cloud.listFolderCalls, isEmpty);
+    expect(
+      cloud.listFolderCalls.where((path) => !path.endsWith('.pages')),
+      isEmpty,
+    );
     await _expectReplay(transport, cloud, entry, source);
   });
 }

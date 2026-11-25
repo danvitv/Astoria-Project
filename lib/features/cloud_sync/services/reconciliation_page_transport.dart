@@ -20,6 +20,7 @@ class ReconciliationPageTransport {
     this.checkActive,
     this.onProgress,
     this.pageCache,
+    this.deleteSupersededPages = false,
   });
 
   static const pageBytes = 512 * 1024;
@@ -31,6 +32,9 @@ class ReconciliationPageTransport {
   final void Function()? checkActive;
   final void Function(String)? onProgress;
   final ReconciliationPageCache? pageCache;
+  // Only for controlled, single-writer rehearsals. Live cleanup needs a
+  // reviewed inventory and a protocol that fences concurrent publishers.
+  final bool deleteSupersededPages;
 
   Future<void> upload(
     CloudAdapter adapter,
@@ -52,8 +56,13 @@ class ReconciliationPageTransport {
       if (staging.fingerprint.hash != entry.hash) {
         throw StateError('Reconciliation changed during sync; retry the push');
       }
+      checkActive?.call();
       if (staging.fingerprint.jsonBytes < 512 * 1024) {
         // Small journals retain the legacy wire format and bounded allocation.
+        // Read the superseded index first: after the overwrite it is gone.
+        final previous = deleteSupersededPages
+            ? await _publishedPageNames(adapter, entry)
+            : null;
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in ReconciliationJsonCodec.encode(
           _GuardedSource(staging, checkActive),
@@ -64,11 +73,19 @@ class ReconciliationPageTransport {
         onProgress?.call('Pushing ${entry.key}');
         checkActive?.call();
         await adapter.upload(entry.path, utf8.decode(bytes.takeBytes()));
+        if (previous != null) {
+          await _deleteStalePages(adapter, entry, const {}, previous);
+        }
         return;
       }
       await adapter.ensureFolder('${entry.path}.pages');
       checkActive?.call();
-      final existing = await _publishedPageNames(adapter, entry);
+      final published = await _publishedPageNames(adapter, entry);
+      // Uploads add their own pages to [existing] for the reuse check.
+      final existing = published ?? <String>{};
+      final previous = !deleteSupersededPages || published == null
+          ? null
+          : Set<String>.unmodifiable(published);
       checkActive?.call();
       var totalPages = 0;
       for (final section in ReconciliationSection.values) {
@@ -141,13 +158,59 @@ class ReconciliationPageTransport {
       if (utf8.encode(root).length > _maxIndexBytes) {
         throw const FormatException('Reconciliation page index exceeds budget');
       }
-      // All immutable pages exist first; never remove pages an old reader needs.
+      // All immutable pages exist before the index switches to them.
       checkActive?.call();
       onProgress?.call('Publishing ${entry.key} index');
       checkActive?.call();
       await adapter.upload(entry.path, root);
+      if (previous != null) {
+        await _deleteStalePages(adapter, entry, {
+          for (final page in sections)
+            for (final descriptor in page['pages'] as List)
+              '${descriptor['hash']}.b64',
+        }, previous);
+      }
     } finally {
       await staging.dispose();
+    }
+  }
+
+  /// Pages are immutable and content-addressed, so a superseded index leaves
+  /// its unreferenced pages as dead weight in the cloud folder. The previous
+  /// index keeps its pages for one more publication: a device that already
+  /// downloaded it can finish its pull. Work is bounded per publication.
+  static const _maxStalePageDeletes = 500;
+
+  Future<void> _deleteStalePages(
+    CloudAdapter adapter,
+    SyncManifestEntry entry,
+    Set<String> referenced,
+    Set<String> previous,
+  ) async {
+    final List<CloudFileInfo> entries;
+    try {
+      entries = await adapter.listFolder('${entry.path}.pages');
+    } on CloudFileNotFoundException {
+      return;
+    }
+    final stale =
+        entries
+            .where(
+              (file) =>
+                  !file.isFolder &&
+                  file.name.endsWith('.b64') &&
+                  !referenced.contains(file.name) &&
+                  !previous.contains(file.name),
+            )
+            .map(
+              // Not _pagePath: listed names already carry the extension.
+              (file) => '${entry.path}.pages/${file.name}',
+            )
+            .toList()
+          ..sort();
+    for (final path in stale.take(_maxStalePageDeletes)) {
+      checkActive?.call();
+      await adapter.deleteFile(path);
     }
   }
 
@@ -175,7 +238,9 @@ class ReconciliationPageTransport {
           : decoded;
       if (data['__reconciliationState'] != true ||
           data['sessionId'] != entry.id ||
-          (data['schemaVersion'] != 1 && data['schemaVersion'] != 2)) {
+          !ReconciliationJsonCodec.isSupportedSchemaVersion(
+            data['schemaVersion'],
+          )) {
         throw const FormatException('Invalid legacy reconciliation payload');
       }
       checkActive?.call();
@@ -317,7 +382,9 @@ class ReconciliationPageTransport {
         root['encoding'] != 'gzip+base64-pages' ||
         root['type'] != entry.type ||
         root['id'] != entry.id ||
-        root['schemaVersion'] != 2 ||
+        !ReconciliationJsonCodec.isSupportedSchemaVersion(
+          root['schemaVersion'],
+        ) ||
         hash is! String ||
         !_hashPattern.hasMatch(hash) ||
         size is! int ||
@@ -376,7 +443,9 @@ class ReconciliationPageTransport {
   static String _pagePath(SyncManifestEntry entry, String hash) =>
       '${entry.path}.pages/$hash.b64';
 
-  Future<Set<String>> _publishedPageNames(
+  /// Page names of the published index, or null when it cannot be read as
+  /// evidence. Null makes this publication neither reuse nor delete pages.
+  Future<Set<String>?> _publishedPageNames(
     CloudAdapter adapter,
     SyncManifestEntry entry,
   ) async {
@@ -391,22 +460,30 @@ class ReconciliationPageTransport {
     checkActive?.call();
     if (raw.length > _maxIndexBytes ||
         utf8.encode(raw).length > _maxIndexBytes) {
-      return {};
+      return null;
     }
     try {
       final root = jsonDecode(raw);
-      if (root is! Map<String, dynamic> ||
-          root['__syncPayload'] != true ||
-          root['version'] != 2) {
-        return {};
+      if (root is! Map<String, dynamic>) return null;
+      if (root['__reconciliationState'] == true) {
+        // A journal small enough to travel as one file references no page.
+        return ReconciliationJsonCodec.isSupportedSchemaVersion(
+              root['schemaVersion'],
+            )
+            ? {}
+            : null;
+      }
+      if (root['__syncPayload'] != true || root['version'] != 2) {
+        return null;
       }
       return {
         for (final section in _validateIndex(entry, root))
           for (final page in section['pages'] as List) '${page['hash']}.b64',
       };
     } on FormatException {
-      // A broken index supplies no reuse evidence. Republish all local pages.
-      return {};
+      // A broken index supplies no reuse and no deletion evidence. Republish
+      // all local pages and leave the folder as it is.
+      return null;
     }
   }
 

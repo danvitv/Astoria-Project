@@ -16,7 +16,7 @@ class ReconciliationManifestIndex {
   final AppDatabase db;
   final ReconciliationStateSyncStore store;
   // Bump when the fingerprint format or its tracked inputs change.
-  static const _format = 1;
+  static const _format = 2;
   static const _prefix = SyncIndexSchema.prefix;
   static const _dirty = '${_prefix}dirty';
   static const _hashes = '${_prefix}hashes';
