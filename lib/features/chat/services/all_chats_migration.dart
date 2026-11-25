@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/db/app_db.dart';
 import '../../../core/db/repositories/chat_message_migration_repo.dart';
+import '../../../core/navigation/router.dart' show rootNavigatorKey;
 import '../../../core/services/onboarding_service.dart';
 import '../../../core/state/db_provider.dart';
 import 'chat_open_ledger_migration.dart';
@@ -368,9 +369,14 @@ Future<void> offerAllChatsMigration(WidgetRef ref, BuildContext context) async {
     return;
   }
   if (!context.mounted) return;
+  // The caller is the widget above MaterialApp, so the only usable navigator
+  // is the root one. Looking it up from [context] would find none.
+  final navigator =
+      rootNavigatorKey.currentState ??
+      Navigator.of(context, rootNavigator: true);
   final migrate =
       await showDialog<bool>(
-        context: context,
+        context: navigator.context,
         useRootNavigator: true,
         builder: (dialogContext) => AlertDialog(
           key: const ValueKey('all-chats-migration-prompt'),
@@ -392,7 +398,7 @@ Future<void> offerAllChatsMigration(WidgetRef ref, BuildContext context) async {
       ) ??
       false;
   if (migrate && context.mounted) {
-    await Navigator.of(context, rootNavigator: true).push<void>(
+    await navigator.push<void>(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
         builder: (_) => const AllChatsMigrationScreen(),

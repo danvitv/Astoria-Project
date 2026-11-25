@@ -11,9 +11,35 @@ import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_rep
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:glaze_flutter/features/chat/services/all_chats_migration.dart';
 import 'package:glaze_flutter/features/chat/services/chat_open_migration.dart';
+import 'package:glaze_flutter/core/navigation/router.dart'
+    show rootNavigatorKey;
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _ampleSpace = 1024 * 1024 * 1024;
+
+/// The startup shape: the widget that asks is above `MaterialApp`.
+class _RootHost extends ConsumerStatefulWidget {
+  const _RootHost();
+
+  @override
+  ConsumerState<_RootHost> createState() => _RootHostState();
+}
+
+class _RootHostState extends ConsumerState<_RootHost> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(offerAllChatsMigration(ref, context));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: rootNavigatorKey,
+    home: const Scaffold(body: Text('home')),
+  );
+}
 
 void main() {
   late AppDatabase db;
@@ -370,6 +396,56 @@ void main() {
       expect(prefs.getBool(AllChatsMigration.promptKey), isTrue);
       expect(runs, isEmpty);
     });
+
+    testWidgets(
+      'the question is asked from the root widget above MaterialApp',
+      (tester) async {
+        // Same shape as the app: GlazeApp builds MaterialApp and asks from its
+        // own context, where no Navigator can be found by looking upwards.
+        SharedPreferences.setMockInitialValues({'onboarding_complete': true});
+        runs = [];
+        compactionCalls = [];
+        pendingReads = 0;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              allChatsMigrationPendingProvider.overrideWithValue(() async {
+                pendingReads++;
+                return (chats: 1, ledgers: 0);
+              }),
+              allChatsMigrationRunnerProvider.overrideWithValue(
+                ({
+                  required shouldPause,
+                  required migrateMessages,
+                  required migrateLedger,
+                  onProgress,
+                }) async => fail('the question was not answered'),
+              ),
+              chatOpenCompactionRunnerProvider.overrideWithValue((_, _) async {
+                fail('nothing was migrated');
+              }),
+            ],
+            child: const _RootHost(),
+          ),
+        );
+        await settle(tester);
+        expect(pendingReads, 1);
+        expect(
+          find.byKey(const ValueKey('all-chats-migration-prompt')),
+          findsOne,
+        );
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.byKey(const ValueKey('all-chats-migration-cancel')),
+        );
+        await settle(tester);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool(AllChatsMigration.promptKey), isTrue);
+        expect(find.text('home'), findsOne);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets('nothing to move records the answer without a question', (
       tester,
