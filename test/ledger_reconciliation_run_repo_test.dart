@@ -157,6 +157,67 @@ void main() {
     await expectLater(repo.readEffect(second.id), throwsStateError);
   });
 
+  test('a remembered replay state is verified again before every use', () async {
+    await _seedSession(db);
+    const empty = ReconciliationStateSnapshot(
+      ledgerJson: '[]',
+      knowledgeJson: '[]',
+    );
+    const external = ReconciliationStateSnapshot(
+      ledgerJson: '[]',
+      knowledgeJson: '[{"id":"external"}]',
+    );
+    var chain = '';
+    for (var ordinal = 1; ordinal <= 4; ordinal++) {
+      final run = _run(
+        id: 'run-$ordinal',
+        ordinal: ordinal,
+        predecessor: chain,
+        result: {
+          'facts': ['fact-$ordinal'],
+        },
+        createdAt: ordinal,
+      );
+      expect(await repo.append(run), isA<ReconciliationRunAppended>());
+      chain = run.chainHash;
+      await repo.recordEffect(
+        runId: run.id,
+        sessionId: 'session',
+        before: ordinal.isEven ? external : empty,
+        after: empty,
+        createdAt: ordinal,
+      );
+    }
+    while (await repo.stageNextReconciliationEffect('session')) {}
+    expect(await repo.publishStagedReconciliation('session'), isTrue);
+    final expected = [
+      for (var o = 1; o <= 4; o++) await repo.readEffect('run-$o'),
+    ];
+
+    // Bulk readers (backup, sync export) walk a session forwards.
+    for (var o = 1; o <= 4; o++) {
+      expect(
+        await LedgerReconciliationRunRepo(db).readEffect('run-$o'),
+        expected[o - 1],
+      );
+    }
+
+    // A state that does not hash to its transition is a miss, never an answer.
+    LedgerReconciliationRunRepo.debugRememberReplayState(
+      db,
+      sessionId: 'session',
+      ordinal: 2,
+      ledgerJson: '[]',
+      knowledgeJson: '[{"id":"poisoned"}]',
+    );
+    expect(await repo.readEffect('run-3'), expected[2]);
+    expect(await repo.readEffect('run-4'), expected[3]);
+
+    for (final o in [4, 3, 2, 1]) {
+      expect(await repo.readEffect('run-$o'), expected[o - 1]);
+    }
+  });
+
   test(
     'publication preserves historical gaps and accepts later full effects',
     () async {

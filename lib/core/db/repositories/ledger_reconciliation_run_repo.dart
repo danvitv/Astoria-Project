@@ -301,6 +301,26 @@ class LedgerReconciliationRunRepo {
   final String? _syncSessionId;
   Map<String, (int, Map<Object?, Object?>)>? _syncMessages;
 
+  /// States reached while replaying published transitions, shared by the
+  /// repositories of one connection. It is content-addressed: before use the
+  /// remembered text is hashed again and compared with the immutable
+  /// transition it claims to complete, so a replaced or cleared chain can only
+  /// miss, never supply a state. It carries no transcript evidence.
+  static final _replayMemo = Expando<_ReplayMemo>();
+
+  /// Poisoning hook for the test that proves a wrong remembered state is
+  /// discarded rather than returned.
+  static void debugRememberReplayState(
+    AppDatabase db, {
+    required String sessionId,
+    required int ordinal,
+    required String ledgerJson,
+    required String knowledgeJson,
+  }) => (_replayMemo[db] ??= _ReplayMemo()).put(sessionId, ordinal, (
+    ledgerJson: ledgerJson,
+    knowledgeJson: knowledgeJson,
+  ));
+
   /// A caller-owned import transaction may reuse only transcript evidence.
   /// Provenance is queried per run so newly merged acceptances are visible and
   /// large manifest payloads are never retained across runs. The scoped repo
@@ -1622,6 +1642,31 @@ class LedgerReconciliationRunRepo {
     if (_stateHash(ledgerJson, knowledgeJson) != checkpoint.stateHash) {
       throw StateError('Reconciliation checkpoint hash mismatch');
     }
+    var baseOrdinal = checkpoint.runOrdinal;
+    // Budgeted repair reads keep their exact checkpoint-to-effect byte bound.
+    final memo = replayByteLimit == null
+        ? (_replayMemo[_db] ??= _ReplayMemo())
+        : null;
+    final remembered = memo?.latestBefore(run.sessionId, run.ordinal);
+    if (memo != null && remembered != null && remembered > baseOrdinal) {
+      final anchor =
+          await (_db.select(_db.reconciliationStateTransitionRows)..where(
+                (t) =>
+                    t.sessionId.equals(run.sessionId) &
+                    t.runOrdinal.equals(remembered),
+              ))
+              .getSingleOrNull();
+      final state = memo.state(run.sessionId, remembered)!;
+      if (anchor != null &&
+          _stateHash(state.ledgerJson, state.knowledgeJson) ==
+              anchor.afterStateHash) {
+        baseOrdinal = remembered;
+        ledgerJson = state.ledgerJson;
+        knowledgeJson = state.knowledgeJson;
+      } else {
+        memo.dropFrom(run.sessionId, remembered);
+      }
+    }
     final transitionTable = _db.reconciliationStateTransitionRows;
     Stream<ReconciliationStateTransitionRow> readTransitions() async* {
       if (replayByteLimit != null) {
@@ -1649,7 +1694,7 @@ class LedgerReconciliationRunRepo {
               ..where(
                 (row) =>
                     row.sessionId.equals(run.sessionId) &
-                    row.runOrdinal.isBiggerThanValue(checkpoint.runOrdinal) &
+                    row.runOrdinal.isBiggerThanValue(baseOrdinal) &
                     row.runOrdinal.isSmallerOrEqualValue(run.ordinal),
               )
               ..orderBy([(row) => OrderingTerm.asc(row.runOrdinal)]))
@@ -1657,7 +1702,7 @@ class LedgerReconciliationRunRepo {
       );
     }
 
-    var expectedOrdinal = checkpoint.runOrdinal + 1;
+    var expectedOrdinal = baseOrdinal + 1;
     await for (final transition in readTransitions()) {
       if (transition.runOrdinal != expectedOrdinal++) {
         throw StateError('Reconciliation transition chain has a gap');
@@ -1684,6 +1729,7 @@ class LedgerReconciliationRunRepo {
       }
       ledgerJson = after.ledgerJson;
       knowledgeJson = after.knowledgeJson;
+      memo?.put(run.sessionId, transition.runOrdinal, after);
       if (transition.runOrdinal == run.ordinal) {
         if (transition.runId != run.id) {
           throw StateError('Reconciliation transition belongs to another run');
@@ -2805,4 +2851,62 @@ Object? _canonical(Object? value) {
   if (value is List) return value.map(_canonical).toList();
   if (!_isJsonValue(value)) throw const FormatException('non-JSON value');
   return value;
+}
+
+/// Least recently used replay states of one connection, oldest first. The
+/// budget counts UTF-16 code units, so two-byte text stays near 32 MB.
+final class _ReplayMemo {
+  static const _budget = 16 * 1024 * 1024;
+
+  final _states =
+      <(String, int), ({String ledgerJson, String knowledgeJson})>{};
+
+  var _units = 0;
+
+  static int _size(({String ledgerJson, String knowledgeJson}) state) =>
+      state.ledgerJson.length + state.knowledgeJson.length;
+
+  void put(
+    String sessionId,
+    int ordinal,
+    ({String ledgerJson, String knowledgeJson}) state,
+  ) {
+    final key = (sessionId, ordinal);
+    final size = _size(state);
+    final previous = _states.remove(key);
+    if (previous != null) _units -= _size(previous);
+    if (size > _budget) return;
+    while (_units + size > _budget) {
+      _units -= _size(_states.remove(_states.keys.first)!);
+    }
+    _states[key] = state;
+    _units += size;
+  }
+
+  /// The newest remembered ordinal of [sessionId] strictly below [ordinal].
+  int? latestBefore(String sessionId, int ordinal) {
+    int? newest;
+    for (final key in _states.keys) {
+      if (key.$1 == sessionId &&
+          key.$2 < ordinal &&
+          (newest == null || key.$2 > newest)) {
+        newest = key.$2;
+      }
+    }
+    return newest;
+  }
+
+  ({String ledgerJson, String knowledgeJson})? state(
+    String sessionId,
+    int ordinal,
+  ) => _states[(sessionId, ordinal)];
+
+  /// Forgets [ordinal] and everything newer remembered for the session.
+  void dropFrom(String sessionId, int ordinal) {
+    for (final key in _states.keys.toList()) {
+      if (key.$1 == sessionId && key.$2 >= ordinal) {
+        _units -= _size(_states.remove(key)!);
+      }
+    }
+  }
 }

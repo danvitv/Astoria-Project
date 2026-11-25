@@ -15,6 +15,7 @@ void main() {
     addTearDown(ready.dispose);
     final checked = Completer<ChatMessageMigrationStatus>();
     var checks = 0;
+    var ledgerChecks = 0;
     final changes = <bool>[];
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpWidget(
@@ -23,6 +24,15 @@ void main() {
           chatOpenMigrationRunnerProvider.overrideWithValue((_, _, _) {
             checks++;
             return checked.future;
+          }),
+          chatOpenLedgerMigrationRunnerProvider.overrideWithValue((
+            id,
+            _,
+            _,
+          ) async {
+            ledgerChecks++;
+            // The default: one attempt for the selected chat, then done.
+            return ChatOpenLedgerMigrationStatus.skipped;
           }),
         ],
         child: MaterialApp(
@@ -40,9 +50,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(checks, 1);
+    expect(ledgerChecks, 0);
     expect(changes, isEmpty);
     checked.complete(ChatMessageMigrationStatus.rows);
     await tester.pumpAndSettle();
+    expect(ledgerChecks, 1);
     for (var i = 0; i < 2; i++) {
       ready.value = false;
       await tester.pumpAndSettle();
@@ -50,8 +62,60 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(checks, 1);
+    expect(ledgerChecks, 1);
     expect(changes, isEmpty);
   });
+
+  testWidgets(
+    'a failing Ledger attempt neither blocks the chat nor restarts messages',
+    (tester) async {
+      final ready = ValueNotifier(true);
+      addTearDown(ready.dispose);
+      var checks = 0;
+      final changes = <bool>[];
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            chatOpenMigrationRunnerProvider.overrideWithValue((_, _, _) async {
+              checks++;
+              return ChatMessageMigrationStatus.rows;
+            }),
+            chatOpenLedgerMigrationRunnerProvider.overrideWithValue((
+              _,
+              _,
+              _,
+            ) async {
+              throw StateError('storage is unavailable');
+            }),
+          ],
+          child: MaterialApp(
+            home: ValueListenableBuilder(
+              valueListenable: ready,
+              builder: (_, value, _) => ChatOpenMigration(
+                sessionId: 'chat',
+                ready: value,
+                onBlockingChanged: changes.add,
+                child: const Scaffold(body: Text('Open chat')),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        ready.value = false;
+        await tester.pumpAndSettle();
+        ready.value = true;
+        await tester.pumpAndSettle();
+      }
+      expect(checks, 1);
+      expect(changes, isEmpty);
+      expect(find.text('Open chat'), findsOneWidget);
+      expect(find.byKey(const ValueKey('continue-legacy')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'Ledger tracks only the open chat and can be paused from progress',

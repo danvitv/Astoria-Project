@@ -12,9 +12,11 @@ const chatOpenMigrationEnabled = bool.fromEnvironment(
   'ASTORIA_CHAT_AUTOMIGRATION',
   defaultValue: true,
 );
-// Opt in for device rehearsal before enabling automatic snapshot retirement.
+// Enabled by default after the emulator rehearsal over every reconciliation
+// session of a database copy; `false` restores the legacy reader untouched.
 const chatOpenLedgerMigrationEnabled = bool.fromEnvironment(
   'ASTORIA_LEDGER_AUTOMIGRATION',
+  defaultValue: true,
 );
 
 typedef ChatOpenMigrationRunner =
