@@ -84,16 +84,33 @@ bool supportsOrdinaryHistoryPreset(Preset? preset, String historyTrimMode) =>
             .length ==
         1;
 
+/// The row cursor cannot discard raw history needed by the lore scanner or
+/// by transformations which change the history budget before the first cut.
+bool supportsCursorOrdinaryHistory(PromptPayload payload) =>
+    supportsBoundedOrdinaryHistory(payload) &&
+    (payload.lorebooks.isEmpty ||
+        payload.preScannedEntries != null ||
+        payload.lorebookSettings.searchType == 'vector') &&
+    !payload.preset!.blocks.any(
+      (block) => block.enabled && !block.isStashed && block.appendToLastMessage,
+    );
+
 PromptResult buildPrompt(
   PromptPayload payload, {
   bool boundedOrdinaryHistory = false,
+  BoundedPromptHistory? cursorHistory,
 }) {
+  if (cursorHistory != null &&
+      (payload.history.isNotEmpty || !supportsCursorOrdinaryHistory(payload))) {
+    throw ArgumentError('Cursor requires a supported, history-free payload');
+  }
   final projection = payload.effectiveCanonProjection;
   if (projection == null) {
     return _buildPromptOnce(
       payload,
       boundedHistory:
           boundedOrdinaryHistory && supportsBoundedOrdinaryHistory(payload),
+      cursorHistory: cursorHistory,
     );
   }
 
@@ -196,6 +213,7 @@ String _latestLedgerText(List<ChatMessage> history, String role) => history
 PromptResult _buildPromptOnce(
   PromptPayload payload, {
   bool boundedHistory = false,
+  BoundedPromptHistory? cursorHistory,
 }) {
   if (payload.preset == null) return buildFallbackPrompt(payload);
 
@@ -494,6 +512,7 @@ PromptResult _buildPromptOnce(
     macroTokens: macroTokens,
     vectorLoreTokens: loreContext.vectorLoreTokens,
     boundedHistory: boundedHistory,
+    cursorHistory: cursorHistory,
   );
 }
 
@@ -563,6 +582,7 @@ PromptResult _assembleMessages({
   Map<String, int> macroTokens = const {},
   int vectorLoreTokens = 0,
   bool boundedHistory = false,
+  BoundedPromptHistory? cursorHistory,
 }) {
   final messages = <PromptMessage>[];
   final assemblyReports = <ExactLorebookInjectionReport>[];
@@ -708,23 +728,25 @@ PromptResult _assembleMessages({
       final appendedForHistory = appendedEntries
           .map((b) => (name: b.name, content: b.content))
           .toList();
-      final bounded = boundedHistory
-          ? BoundedPromptHistory.tryBuild(
-              history: history,
-              macroContext: historyMacroCtx,
-              calculator: makeCalculator(),
-              mutableMarker: payload.memorySelection == null
-                  ? null
-                  : deferredMemoryPlaceholder,
-              appendToLastUser: appendedEntries.isEmpty
-                  ? null
-                  : (message) {
-                      final single = [message];
-                      applyAppendToLastMessage(single, appendedForHistory);
-                      return single.single;
-                    },
-            )
-          : null;
+      final bounded =
+          cursorHistory ??
+          (boundedHistory
+              ? BoundedPromptHistory.tryBuild(
+                  history: history,
+                  macroContext: historyMacroCtx,
+                  calculator: makeCalculator(),
+                  mutableMarker: payload.memorySelection == null
+                      ? null
+                      : deferredMemoryPlaceholder,
+                  appendToLastUser: appendedEntries.isEmpty
+                      ? null
+                      : (message) {
+                          final single = [message];
+                          applyAppendToLastMessage(single, appendedForHistory);
+                          return single.single;
+                        },
+                )
+              : null);
       final historyMsgs =
           bounded?.messages ??
           HistoryAssembler(historyMacroCtx).assemble(history);

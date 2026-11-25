@@ -72,6 +72,31 @@ void main() {
   );
 
   test(
+    'identical replacement under the same ID cannot reuse the cursor',
+    () async {
+      final original = await appendTo(const []);
+      final cursor = OrdinaryPromptHistoryCursor.forAppend(
+        database: db,
+        session: original,
+        ownsSource: () => true,
+      )!;
+      await chats.delete(original.id);
+      final replacement = await appendTo(const []);
+      expect(replacement.messages, original.messages);
+      expect(await cursor.isCurrent(), isFalse);
+      expect(
+        await cursor.readSlidingTail(
+          calculator: ContextCalculator(contextSize: 100, maxTokens: 10),
+          historyBudget: 90,
+          assemble: (_) => throw StateError('retired cursor decoded a row'),
+          useO200k: false,
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
     'slides across pages exactly like the full compiler, then stops',
     () async {
       const pageSize = ChatMessageStorageRepo.maxReadPage;

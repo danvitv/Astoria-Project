@@ -14,7 +14,19 @@ import 'lorebook_scanner.dart';
 import 'memory_excerpt_selector.dart';
 import 'memory_selector.dart';
 import 'prompt_builder.dart';
+import 'prompt/bounded_prompt_history.dart';
 import 'prompt/effective_canon_prompt_formatter.dart';
+
+BoundedPromptHistory deserializeCursorHistory(Map<String, dynamic> json) {
+  final data = json['cursorHistory'] as Map<String, dynamic>;
+  return BoundedPromptHistory.fromPlainTail(
+    messages: (data['messages'] as List)
+        .map((item) => PromptMessage.fromJson(item as Map<String, dynamic>))
+        .toList(growable: false),
+    omittedCount: data['omittedCount'] as int,
+    omittedTextCodeUnits: data['omittedTextCodeUnits'] as int,
+  );
+}
 
 /// Serialization codec for the prompt isolate boundary. Converts
 /// [PromptPayload] / [PromptResult] / [MemorySelection] to and from plain JSON
@@ -22,13 +34,22 @@ import 'prompt/effective_canon_prompt_formatter.dart';
 Map<String, dynamic> serializePayload(
   PromptPayload p, {
   bool projectOrdinaryHistory = false,
+  BoundedPromptHistory? cursorHistory,
 }) => {
   'character': sanitizeCharacterForPrompt(p.character).toJson(),
   'persona': p.persona?.toJson(),
   'preset': p.preset?.toJson(),
-  'history': projectOrdinaryHistory
+  'history': cursorHistory != null
+      ? const <Map<String, dynamic>>[]
+      : projectOrdinaryHistory
       ? p.history.map(serializeOrdinaryHistoryRow).toList()
       : p.history.map((m) => m.toJson()).toList(),
+  if (cursorHistory != null)
+    'cursorHistory': {
+      'messages': cursorHistory.messages.map((m) => m.toJson()).toList(),
+      'omittedCount': cursorHistory.omitted.count,
+      'omittedTextCodeUnits': cursorHistory.omitted.textCodeUnits,
+    },
   'sessionId': p.sessionId,
   'apiConfig': p.apiConfig.toJson(),
   'sessionVars': p.sessionVars,

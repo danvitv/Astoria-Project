@@ -14,6 +14,7 @@ import 'memory_budget.dart';
 import 'memory_retrieval_mode.dart';
 import 'memory_selector.dart';
 import 'prompt_builder.dart';
+import 'prompt/bounded_prompt_history.dart';
 import 'prompt_inputs.dart';
 import 'prompt_worker_codec.dart';
 import 'tokenizer.dart';
@@ -314,23 +315,43 @@ class PromptWorker {
     PromptWorkerPriority priority = PromptWorkerPriority.foreground,
     String? debugLabel,
     bool boundedOrdinaryHistory = false,
+    ({BoundedPromptHistory history, bool useO200k})? cursorPlan,
   }) async {
     final useBoundedHistory =
         boundedOrdinaryHistory && supportsBoundedOrdinaryHistory(payload);
-    final json = jsonEncode(
-      serializePayload(payload, projectOrdinaryHistory: useBoundedHistory),
+    final json = jsonEncode({
+      ...serializePayload(
+        payload,
+        projectOrdinaryHistory: useBoundedHistory,
+        cursorHistory: cursorPlan?.history,
+      ),
+      if (cursorPlan != null) 'cursorUseO200k': cursorPlan.useO200k,
+    });
+    final Object? response = await _send(
+      cursorPlan != null
+          ? 'buildCursorOrdinarySendPrompt'
+          : useBoundedHistory
+          ? 'buildOrdinarySendPrompt'
+          : 'buildPrompt',
+      json,
+      priority: priority,
+      timeout: timeoutForPayload(json.length),
+      debugLabel: debugLabel,
+      payloadBytes: json.length,
     );
-    final response =
-        await _send(
-              useBoundedHistory ? 'buildOrdinarySendPrompt' : 'buildPrompt',
-              json,
-              priority: priority,
-              timeout: timeoutForPayload(json.length),
-              debugLabel: debugLabel,
-              payloadBytes: json.length,
-            )
-            as String;
-    return deserializeResult(jsonDecode(response) as Map<String, dynamic>);
+    if (response == null) {
+      // A vocabulary load can change the worker's default estimator. The
+      // exact cutoff is only portable if the mode which proved it agrees.
+      return buildPrompt(
+        payload,
+        priority: priority,
+        debugLabel: debugLabel,
+        boundedOrdinaryHistory: boundedOrdinaryHistory,
+      );
+    }
+    return deserializeResult(
+      jsonDecode(response as String) as Map<String, dynamic>,
+    );
   }
 
   /// Builds a complete prompt from raw inputs. This runs memory injection,
@@ -474,12 +495,18 @@ void _isolateEntryPoint(List<dynamic> args) {
 
         case 'buildPrompt':
         case 'buildOrdinarySendPrompt':
-          final payload = deserializePayload(
-            jsonDecode(data as String) as Map<String, dynamic>,
-          );
+        case 'buildCursorOrdinarySendPrompt':
+          final json = jsonDecode(data as String) as Map<String, dynamic>;
+          final cursor = command == 'buildCursorOrdinarySendPrompt';
+          if (cursor && json['cursorUseO200k'] != o200kBaseLoaded) {
+            responseSendPort.send([id, null]);
+            break;
+          }
+          final payload = deserializePayload(json);
           final result = buildPrompt(
             payload,
             boundedOrdinaryHistory: command == 'buildOrdinarySendPrompt',
+            cursorHistory: cursor ? deserializeCursorHistory(json) : null,
           );
           responseSendPort.send([id, jsonEncode(serializeResult(result))]);
 

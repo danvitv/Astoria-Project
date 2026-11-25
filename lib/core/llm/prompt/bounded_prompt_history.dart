@@ -21,6 +21,22 @@ final class BoundedPromptHistory {
   final OmittedHistoryPrefix omitted;
   final String? lastUserId;
 
+  /// The row cursor accepts only text whose history assembly is an identity
+  /// transform. Its exact prefix accounting travels separately from the tail.
+  factory BoundedPromptHistory.fromPlainTail({
+    required List<PromptMessage> messages,
+    required int omittedCount,
+    required int omittedTextCodeUnits,
+  }) => BoundedPromptHistory._(
+    messages,
+    OmittedHistoryPrefix(
+      count: omittedCount,
+      textCodeUnits: omittedTextCodeUnits,
+      anchor: omittedMarker,
+    ),
+    null,
+  );
+
   static BoundedPromptHistory? tryBuild({
     required List<ChatMessage> history,
     required MacroContext macroContext,

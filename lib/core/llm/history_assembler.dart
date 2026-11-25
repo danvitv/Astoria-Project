@@ -13,11 +13,28 @@ class HistoryAssembler {
     for (final message in history) ?assembleMessage(message),
   ];
 
-  PromptMessage? assembleMessage(ChatMessage msg) {
+  /// Conservative proof that [assembleContent] cannot change this text.
+  static bool canUseUnchangedContent(String text) =>
+      !_transformMarker.hasMatch(text) &&
+      !text.contains(ImageTagMarkup.instructionAttribute);
+
+  static final _transformMarker = RegExp(r'[{_]|\\\}|\[IMG:');
+
+  PromptMessage? assembleMessage(ChatMessage msg) =>
+      _assembleMessage(msg, assembleContent);
+
+  /// Only for an already-verified plain history snapshot.
+  static PromptMessage? assembleUnchangedMessage(ChatMessage msg) =>
+      _assembleMessage(msg, (text) => text);
+
+  static PromptMessage? _assembleMessage(
+    ChatMessage msg,
+    String Function(String) render,
+  ) {
     if (msg.isHidden || msg.isTyping) return null;
     return PromptMessage(
       role: msg.role,
-      content: assembleContent(msg.content),
+      content: render(msg.content),
       reasoningContent: msg.reasoning,
       isHistory: true,
       sourceMessageId: msg.id,

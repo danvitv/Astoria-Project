@@ -1,9 +1,14 @@
 import 'prompt_builder.dart';
 import 'prompt_inputs.dart';
 import 'prompt_worker.dart';
+import 'prompt/bounded_prompt_history.dart';
 
 const boundedOrdinarySendPromptEnabled = bool.fromEnvironment(
   'ASTORIA_BOUNDED_ORDINARY_SEND_PROMPT',
+);
+
+const cursorOrdinarySendPromptEnabled = bool.fromEnvironment(
+  'ASTORIA_CURSOR_ORDINARY_SEND_PROMPT',
 );
 
 /// Runs buildPrompt in a persistent background isolate.
@@ -15,6 +20,7 @@ Future<PromptResult> buildPromptInIsolate(
   PromptWorkerPriority priority = PromptWorkerPriority.foreground,
   String? debugLabel,
   bool boundedOrdinaryHistory = false,
+  ({BoundedPromptHistory history, bool useO200k})? cursorPlan,
 }) async {
   final worker = await PromptWorker.ensureInitialized();
   return worker.buildPrompt(
@@ -22,6 +28,7 @@ Future<PromptResult> buildPromptInIsolate(
     priority: priority,
     debugLabel: debugLabel,
     boundedOrdinaryHistory: boundedOrdinaryHistory,
+    cursorPlan: cursorPlan,
   );
 }
 
