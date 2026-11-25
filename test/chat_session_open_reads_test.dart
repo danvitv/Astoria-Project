@@ -1,13 +1,20 @@
+import 'dart:async';
+
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
+import 'package:glaze_flutter/core/llm/studio/studio_writer_checkpoint.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/core/state/active_regex_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/features/chat/chat_screen.dart';
 import 'package:glaze_flutter/features/chat/chat_session_service.dart';
 import 'package:glaze_flutter/features/chat/chat_provider.dart';
 import 'package:glaze_flutter/features/chat/widgets/chat_opening_preview.dart';
@@ -18,6 +25,7 @@ class _RecordingChatRepo extends ChatRepo {
   _RecordingChatRepo(super.db);
 
   final hydratedIds = <String>[];
+  Completer<void>? holdHydration;
 
   @override
   Future<ChatSession?> getById(String sessionId) {
@@ -29,8 +37,9 @@ class _RecordingChatRepo extends ChatRepo {
   Future<T> readSessionSelection<T>(
     Future<T> Function(Future<ChatSession?> Function(String) hydrate) select,
   ) => super.readSessionSelection(
-    (hydrate) => select((id) {
+    (hydrate) => select((id) async {
       hydratedIds.add(id);
+      if (holdHydration case final hold?) await hold.future;
       return hydrate(id);
     }),
   );
@@ -89,12 +98,15 @@ void main() {
   late ChatSessionService service;
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     repo = _RecordingChatRepo(db);
     container = ProviderContainer(
       overrides: [
         appDbProvider.overrideWithValue(db),
         chatRepoProvider.overrideWithValue(repo),
+        displayRegexesProvider.overrideWith((_) => const []),
+        chatPagedOpeningEnabledProvider.overrideWithValue(true),
       ],
     );
     ChatSessionService.clearCache();
@@ -244,6 +256,150 @@ void main() {
     expect(await service.readOlderOpeningPage(tail), isNull);
     expect(repo.hydratedIds, isEmpty);
   });
+
+  test(
+    'a rich older window is identified without hydrating its transcript',
+    () async {
+      final source = _longSession();
+      final messages = [...source.messages];
+      messages[22] = messages[22].copyWith(content: '![cover](/private.png)');
+      await repo.insertIfAbsent(source.copyWith(messages: messages));
+
+      final tail = (await service.readOpeningPage(request))!;
+      expect(tail.plainMessages?.last.text, 'original 42');
+      final older = (await service.readOlderOpeningPage(tail))!;
+      expect(older.plainMessages, isNull);
+      expect(repo.hydratedIds, isEmpty);
+    },
+  );
+
+  test('interrupted Writer goes directly to canonical recovery', () async {
+    final source = _longSession();
+    await repo.insertIfAbsent(
+      source.copyWith(
+        sessionVars: {StudioWriterCheckpoint.pendingSessionKey: '{}'},
+      ),
+    );
+    expect(await service.readOpeningPage(request), isNull);
+    expect(repo.hydratedIds, isEmpty);
+  });
+
+  testWidgets(
+    'ChatScreen pages from SQLite before Continue starts one canonical read',
+    (tester) async {
+      await tester.runAsync(() => repo.insertIfAbsent(_longSession()));
+      final router = GoRouter(
+        initialLocation: '/chat/card',
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const SizedBox.shrink()),
+          GoRoute(
+            path: '/chat/:charId',
+            builder: (_, state) => ChatScreen(
+              charId: state.pathParameters['charId']!,
+              initialSessionIndex: int.tryParse(
+                state.uri.queryParameters['session'] ?? '',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+
+      Future<void> settleSqlite() async {
+        await tester.runAsync(() async {
+          // Queue a round trip after the widget's active SQLite read.
+          await service.readOpeningPage(request);
+        });
+        await tester.pump();
+      }
+
+      await settleSqlite();
+      await settleSqlite();
+      expect(find.text('original 42'), findsOneWidget);
+      expect(container.exists(chatProvider('card')), isFalse);
+      expect(repo.hydratedIds, isEmpty);
+
+      final list = find.byType(ListView);
+      final olderButton = find.text('catalog_load_more');
+      await tester.scrollUntilVisible(
+        olderButton,
+        300,
+        scrollable: find
+            .descendant(of: list, matching: find.byType(Scrollable))
+            .first,
+      );
+      await tester.tap(olderButton);
+      await settleSqlite();
+      await tester.scrollUntilVisible(
+        find.text('original 20'),
+        150,
+        scrollable: find
+            .descendant(of: list, matching: find.byType(Scrollable))
+            .first,
+      );
+      expect(container.exists(chatProvider('card')), isFalse);
+      expect(repo.hydratedIds, isEmpty);
+
+      // An unrelated index change retires the preview without opening the
+      // canonical owner or restoring the old session preference.
+      final chars = container.read(characterRepoProvider);
+      await tester.runAsync(() async {
+        await chars.put(
+          const Character(id: 'card', name: 'Card', currentSessionIndex: 1),
+        );
+      });
+      await settleSqlite();
+      expect(find.text('btn_reload'), findsOneWidget);
+      expect(find.text('original 20'), findsNothing);
+      expect(container.exists(chatProvider('card')), isFalse);
+      expect(repo.hydratedIds, isEmpty);
+      await tester.runAsync(() async {
+        expect((await chars.getById('card'))?.currentSessionIndex, 1);
+        await chars.put(
+          const Character(id: 'card', name: 'Card', currentSessionIndex: 2),
+        );
+      });
+      await tester.tap(find.text('btn_reload'));
+      for (
+        var i = 0;
+        i < 8 && find.text('original 42').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.pump();
+        await settleSqlite();
+      }
+      expect(find.text('original 42'), findsOneWidget);
+
+      final hold = repo.holdHydration = Completer<void>();
+      addTearDown(() {
+        if (!hold.isCompleted) hold.complete();
+      });
+      await tester.tap(find.text('chat_message_migration.ledger_continue'));
+      await tester.pump();
+      await tester.runAsync(() async {
+        // Wait for the real owner's selection, without mounting the platform view.
+        for (var i = 0; i < 20 && repo.hydratedIds.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      });
+      expect(container.exists(chatProvider('card')), isTrue);
+      expect(repo.hydratedIds, ['card_2']);
+      expect(container.read(chatProvider('card')).value?.session, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      final canonical = await tester.runAsync(() async {
+        hold.complete();
+        return container.read(chatProvider('card').future);
+      });
+      expect(canonical?.session?.messages, _longSession().messages);
+      expect(repo.hydratedIds, ['card_2']);
+    },
+  );
 
   test(
     'a deleted and recreated session cannot reuse an old preview cursor',

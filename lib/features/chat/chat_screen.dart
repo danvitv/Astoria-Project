@@ -53,6 +53,7 @@ import '../settings/app_settings_provider.dart';
 import 'chat_drawer_controller.dart'
     show ChatDrawerController, kKeyboardHeightPref;
 import 'chat_provider.dart';
+import 'chat_session_service.dart';
 import 'services/chat_open_migration.dart';
 import 'state/context_budget_notice.dart';
 import 'controllers/chat_message_selection_controller.dart';
@@ -69,6 +70,7 @@ import 'widgets/chat_blur_region_tracker.dart';
 import 'widgets/chat_background.dart';
 import 'widgets/chat_header.dart';
 import 'widgets/chat_input_bar.dart';
+import 'widgets/chat_paged_transcript.dart';
 import 'widgets/chat_display_window.dart';
 import 'widgets/chat_drawer_panel.dart';
 import 'widgets/context_coverage_card.dart';
@@ -130,10 +132,98 @@ class ChatScreen extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<ChatScreen> createState() => _ChatScreenState();
+  ConsumerState<ChatScreen> createState() => _ChatScreenRouteState();
 }
 
-class _ChatScreenState extends ConsumerState<ChatScreen>
+class _ChatScreenRouteState extends ConsumerState<ChatScreen> {
+  bool _canonical = false;
+
+  @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.charId != widget.charId) _canonical = false;
+    if (oldWidget.charId != widget.charId ||
+        oldWidget.initialSessionIndex != widget.initialSessionIndex ||
+        oldWidget.forceNewSession != widget.forceNewSession ||
+        oldWidget.targetMessageId != widget.targetMessageId) {
+      _canonical = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final charId = widget.charId;
+    // Never replay an explicit session preference from a display snapshot.
+    if (!_canonical &&
+        ref.watch(chatPagedOpeningEnabledProvider) &&
+        !widget.forceNewSession &&
+        widget.initialSessionIndex == null &&
+        widget.targetMessageId == null &&
+        !chatOpenLedgerMigrationEnabled &&
+        !ref.exists(chatProvider(charId))) {
+      final opening = ref.watch(
+        chatOpeningPageProvider((charId: charId, sessionIndex: null)),
+      );
+      if (opening.isLoading) {
+        return GlazeScaffold(
+          onBack: () => context.go('/'),
+          body: const Center(child: GlazeSpinner()),
+        );
+      }
+      final page = opening.value;
+      if (page != null &&
+          page.plainMessages != null &&
+          !ref.exists(chatProvider(charId))) {
+        // Never show raw text instead of the user's display transforms.
+        final scripts = ref.watch(displayRegexesProvider);
+        if (scripts.isLoading) {
+          return GlazeScaffold(
+            onBack: () => context.go('/'),
+            body: const Center(child: GlazeSpinner()),
+          );
+        }
+        if (!scripts.hasError && scripts.value?.isEmpty == true) {
+          return ChatPagedTranscript(
+            key: ObjectKey(page),
+            initialPage: page,
+            onOpen: () => setState(() => _canonical = true),
+            onRefresh: () => ref.invalidate(
+              chatOpeningPageProvider((charId: charId, sessionIndex: null)),
+            ),
+          );
+        }
+      }
+    }
+    _canonical = true;
+    return _CanonicalChatScreen(
+      key: ValueKey(charId),
+      charId: charId,
+      initialSessionIndex: widget.initialSessionIndex,
+      forceNewSession: widget.forceNewSession,
+      targetMessageId: widget.targetMessageId,
+    );
+  }
+}
+
+class _CanonicalChatScreen extends ConsumerStatefulWidget {
+  const _CanonicalChatScreen({
+    super.key,
+    required this.charId,
+    required this.initialSessionIndex,
+    required this.forceNewSession,
+    required this.targetMessageId,
+  });
+
+  final String charId;
+  final int? initialSessionIndex;
+  final bool forceNewSession;
+  final String? targetMessageId;
+
+  @override
+  ConsumerState<_CanonicalChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends ConsumerState<_CanonicalChatScreen>
     with SingleTickerProviderStateMixin {
   bool _sessionApplied = false;
   bool _sessionSwitchPending = false;
@@ -281,7 +371,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   @override
-  void didUpdateWidget(ChatScreen old) {
+  void didUpdateWidget(_CanonicalChatScreen old) {
     super.didUpdateWidget(old);
     if (widget.initialSessionIndex != old.initialSessionIndex ||
         widget.forceNewSession != old.forceNewSession ||
@@ -428,7 +518,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             (!_sessionApplied &&
                 widget.initialSessionIndex != null &&
                 chatState.session?.sessionIndex != widget.initialSessionIndex));
-    if (chatState != null && !awaitingInitialSession) _everBuiltBody = true;
+    if (chatState != null && !awaitingInitialSession) {
+      _everBuiltBody = true;
+    }
     final screen = SessionLifecycleTracker(
       charId: charId,
       // Chat is always reached via `context.go('/chat/...')`, which replaces the
@@ -568,6 +660,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           loading: () => const Center(child: GlazeSpinner()),
           error: (e, _) => Center(child: Text('${'title_error'.tr()}: $e')),
           data: (state) {
+            // The bridge restores the editor at initialization. Mount with
+            // the older target already in its display slice, not afterward.
             // The index comparison only gates the INITIAL navigation to a
             // requested session (deep link / history open). Once that initial
             // session has been applied (`_sessionApplied`), in-chat switches

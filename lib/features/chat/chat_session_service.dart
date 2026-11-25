@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:drift/drift.dart' show TableUpdateQuery;
+import 'package:drift/drift.dart' show TableUpdateQuery, Variable;
 import 'package:flutter/material.dart' show StringCharacters, debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/db/app_db.dart' show AppDatabase, ChatMessageStorageStateRow;
 import '../../core/db/repositories/chat_message_storage_repo.dart';
+import '../../core/llm/studio/studio_writer_checkpoint.dart';
 import '../../core/models/character.dart';
 import '../../core/models/chat_message.dart';
 import '../../core/models/persona.dart';
@@ -23,6 +24,12 @@ import '../../core/state/chat_source_mutation_provider.dart';
 import 'initial_message_builder.dart';
 
 typedef ChatOpeningRequest = ({String charId, int? sessionIndex});
+typedef ChatOpeningMessage = ({String id, String role, String text});
+
+/// Device rehearsal only. A normal launch still uses the canonical screen.
+final chatPagedOpeningEnabledProvider = Provider<bool>(
+  (_) => const bool.fromEnvironment('ASTORIA_CHAT_PAGED_OPENING'),
+);
 
 /// A display snapshot, not a ChatSession or source for any chat action.
 final class ChatOpeningPage {
@@ -31,21 +38,30 @@ final class ChatOpeningPage {
     required this.sessionIndex,
     required this.startIndex,
     required this.messages,
+    required this.plainMessages,
+    required this.firstMessageId,
     required this._database,
     required this._storage,
     required this._firstPosition,
     required this._firstRowId,
+    required this._sourceVersion,
   });
 
   final ChatOpeningRequest request;
   final int sessionIndex;
   final int startIndex;
   final List<({String role, String? text})> messages;
+
+  /// Null when this window needs the full renderer (media, markup, etc.).
+  final List<ChatOpeningMessage>? plainMessages;
+  final String firstMessageId;
   final AppDatabase _database;
   final ChatMessageStorageStateRow _storage;
   final int _firstPosition;
   final int _firstRowId;
+  final ({int incarnation, int revision}) _sourceVersion;
 
+  String get sessionId => _storage.sessionId;
   int get totalCount => _storage.messageCount;
   bool get hasOlder => startIndex > 0;
 }
@@ -59,7 +75,7 @@ final chatOpeningPageProvider = FutureProvider.autoDispose
       try {
         return await service.readOpeningPage(request);
       } on Exception {
-        // Preview is optional. Leave normal loading/recovery and any error
+        // Paged opening is optional. Leave loading/recovery and any error
         // display to the canonical chat owner.
         return null;
       }
@@ -102,6 +118,11 @@ class ChatSessionService {
       }
       final state = await storage.stateFor(id);
       if (state == null || state.messageCount <= openingPageSize) return null;
+      final version = await storage.sourceVersionFor(id);
+      if (version == null) return null;
+      // Do not defer interrupted Writer recovery. Project only the one small
+      // field; selecting the full session row could read the legacy JSON blob.
+      if (await _needsOpeningRecovery(db, id)) return null;
       final rows = await storage.readPageBefore(state, limit: openingPageSize);
       if (rows == null || rows.length != openingPageSize) return null;
       return _openingPage(
@@ -109,10 +130,26 @@ class ChatSessionService {
         index,
         db,
         state,
+        version,
         state.messageCount - rows.length,
         rows,
       );
     });
+  }
+
+  Future<bool> _needsOpeningRecovery(AppDatabase db, String id) async {
+    final row = await db
+        .customSelect(
+          '''SELECT instr(coalesce(session_vars_json, ''), ?) AS pending
+         FROM chat_sessions WHERE session_id = ?''',
+          variables: [
+            Variable.withString(StudioWriterCheckpoint.pendingSessionKey),
+            Variable.withString(id),
+          ],
+          readsFrom: {db.chatSessions},
+        )
+        .getSingleOrNull();
+    return row == null || row.read<int>('pending') != 0;
   }
 
   /// A null result means this snapshot is no longer safe to extend. Never
@@ -140,6 +177,7 @@ class ChatSessionService {
         before.sessionIndex,
         db,
         state,
+        before._sourceVersion,
         before.startIndex - limit,
         rows,
       );
@@ -154,6 +192,7 @@ class ChatSessionService {
             db.chatSessions,
             db.chatMessageStorageRows,
             db.chatMessageRows,
+            db.historySourceGenerations,
             if (page.request.sessionIndex == null) db.characters,
           ]),
         )
@@ -184,7 +223,10 @@ class ChatSessionService {
                 page.sessionIndex) ||
         await repo.getCharacterIdBySessionId(state.sessionId) !=
             request.charId ||
-        await repo.getSessionIndex(state.sessionId) != page.sessionIndex) {
+        await repo.getSessionIndex(state.sessionId) != page.sessionIndex ||
+        await storage.sourceVersionFor(state.sessionId) !=
+            page._sourceVersion ||
+        await _needsOpeningRecovery(page._database, state.sessionId)) {
       return false;
     }
     // The physical cursor row also fences delete/recreate with a reused revision.
@@ -201,6 +243,7 @@ class ChatSessionService {
     int index,
     AppDatabase db,
     ChatMessageStorageStateRow state,
+    ({int incarnation, int revision}) version,
     int start,
     List<StoredChatMessage> rows,
   ) => ChatOpeningPage._(
@@ -211,6 +254,19 @@ class ChatSessionService {
     storage: state,
     firstPosition: rows.first.row.positionKey,
     firstRowId: rows.first.row.rowId,
+    sourceVersion: version,
+    firstMessageId: rows.first.message.id,
+    plainMessages: rows.every((row) => _isPlainOpeningMessage(row.message))
+        ? List.unmodifiable(
+            rows.map(
+              (row) => (
+                id: row.message.id,
+                role: row.message.role,
+                text: row.message.content,
+              ),
+            ),
+          )
+        : null,
     messages: List.unmodifiable(
       rows.map((row) {
         final message = row.message;
@@ -218,6 +274,24 @@ class ChatSessionService {
       }),
     ),
   );
+
+  static final _richOpeningSyntax = RegExp(
+    r'[<>`{}*_\[\]#|~!\\&]|https?://|^\s*(?:[-+]\s|\d+[.)]\s| {4}|\t)',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static bool _isPlainOpeningMessage(ChatMessage message) =>
+      message.content.trim().isNotEmpty &&
+      _openingText(message) == message.content &&
+      !_richOpeningSyntax.hasMatch(message.content) &&
+      message.imagePath == null &&
+      message.extraImagePaths.isEmpty &&
+      !message.isAllReasoning &&
+      (message.reasoning?.isEmpty ?? true) &&
+      message.studioOutputs.isEmpty &&
+      message.swipes.length <= 1 &&
+      message.agentSwipes.isEmpty;
 
   static String? _openingText(ChatMessage message) {
     if (message.isHidden ||

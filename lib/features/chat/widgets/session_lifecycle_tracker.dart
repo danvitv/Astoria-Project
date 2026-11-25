@@ -12,13 +12,22 @@ import '../unread_sessions_provider.dart';
 class SessionLifecycleTracker extends ConsumerStatefulWidget {
   final String charId;
   final Widget child;
-  const SessionLifecycleTracker({super.key, required this.charId, required this.child});
+  final bool observesCanonical;
+  const SessionLifecycleTracker({
+    super.key,
+    required this.charId,
+    required this.child,
+    this.observesCanonical = true,
+  });
 
   @override
-  ConsumerState<SessionLifecycleTracker> createState() => _SessionLifecycleTrackerState();
+  ConsumerState<SessionLifecycleTracker> createState() =>
+      _SessionLifecycleTrackerState();
 }
 
-class _SessionLifecycleTrackerState extends ConsumerState<SessionLifecycleTracker> with WidgetsBindingObserver {
+class _SessionLifecycleTrackerState
+    extends ConsumerState<SessionLifecycleTracker>
+    with WidgetsBindingObserver {
   DateTime? _enteredAt;
 
   @override
@@ -32,21 +41,22 @@ class _SessionLifecycleTrackerState extends ConsumerState<SessionLifecycleTracke
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    GenerationNotificationService.instance.setActiveContext(null, null);
+    if (widget.observesCanonical) {
+      GenerationNotificationService.instance.setActiveContext(null, null);
+    }
     _flushTime();
     super.dispose();
   }
 
   void _syncActiveContext() {
-    if (!mounted) return;
-    final session = ref.read(chatProvider(widget.charId)).value?.session;
+    if (!mounted || !widget.observesCanonical) return;
+    final sessionId = ref.read(chatProvider(widget.charId)).value?.session?.id;
     GenerationNotificationService.instance.setActiveContext(
       widget.charId,
-      session?.id,
+      sessionId,
     );
     ref.read(periodicTriggerSchedulerProvider);
     // Opening / focusing a session clears its unread dot in the chat list.
-    final sessionId = session?.id;
     if (sessionId != null) {
       ref.read(unreadSessionsProvider.notifier).markRead(sessionId);
     }
@@ -66,12 +76,15 @@ class _SessionLifecycleTrackerState extends ConsumerState<SessionLifecycleTracke
       // change it — clear it here so a reply the user has now read does not sit
       // in the shade. Not folded into `_syncActiveContext`: that runs on every
       // chatProvider emission, which during streaming is every chunk.
-      unawaited(
-        GenerationNotificationService.instance.clearMessageNotifications(
-          widget.charId,
-        ),
-      );
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      if (widget.observesCanonical) {
+        unawaited(
+          GenerationNotificationService.instance.clearMessageNotifications(
+            widget.charId,
+          ),
+        );
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
       _flushTime();
     }
   }
@@ -91,7 +104,9 @@ class _SessionLifecycleTrackerState extends ConsumerState<SessionLifecycleTracke
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(chatProvider(widget.charId), (_, _) => _syncActiveContext());
+    if (widget.observesCanonical) {
+      ref.listen(chatProvider(widget.charId), (_, _) => _syncActiveContext());
+    }
     return widget.child;
   }
 }
