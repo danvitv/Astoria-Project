@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/lorebook.dart';
@@ -6,13 +8,36 @@ import 'package:glaze_flutter/core/llm/lorebook_scanner.dart';
 ChatMessage _message(String id, String content) =>
     ChatMessage(id: id, role: 'user', content: content);
 
-LorebookEntry _entry(String id, {required List<String> keys, String? content}) =>
-    LorebookEntry(
-      id: id,
-      keys: keys,
-      content: content ?? 'content of $id',
-      order: 0,
-    );
+final class _ObservedHistory extends ListBase<ChatMessage> {
+  _ObservedHistory(this.rows);
+  final List<ChatMessage> rows;
+  final reads = <int>[];
+
+  @override
+  int get length => rows.length;
+  @override
+  set length(int value) => throw UnsupportedError('read only');
+  @override
+  ChatMessage operator [](int index) {
+    reads.add(index);
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, ChatMessage value) =>
+      throw UnsupportedError('read only');
+}
+
+LorebookEntry _entry(
+  String id, {
+  required List<String> keys,
+  String? content,
+}) => LorebookEntry(
+  id: id,
+  keys: keys,
+  content: content ?? 'content of $id',
+  order: 0,
+);
 
 Lorebook _book(List<LorebookEntry> entries, {LorebookSettings? settings}) =>
     Lorebook(
@@ -50,6 +75,28 @@ void main() {
   // and what a SillyTavern import, arriving with a chat far larger than
   // anything Glaze creates itself, multiplies.
   group('the text to scan is built once per depth', () {
+    test(
+      'visible suffix skips hidden rows without accessing older history',
+      () {
+        final history = _ObservedHistory([
+          for (var i = 0; i < 1000; i++) _message('m$i', 'outside'),
+          _message('anchor', 'silver dragon'),
+          _message('hidden', 'outside').copyWith(isHidden: true),
+          _message('latest', 'at the gate'),
+        ]);
+        final entries = _scan(
+          history: history,
+          lorebooks: [
+            _book([
+              _entry('recent', keys: ['silver dragon']).copyWith(scanDepth: 2),
+              _entry('outside', keys: ['outside']).copyWith(scanDepth: 1),
+            ]),
+          ],
+        );
+        expect(entries.map((entry) => entry.id), ['recent']);
+        expect(history.reads, [1002, 1001, 1000]);
+      },
+    );
     test('two hundred entries build it once, not two hundred times', () {
       final history = [
         for (var i = 0; i < 200; i++) _message('m$i', 'message number $i'),
@@ -102,6 +149,27 @@ void main() {
   });
 
   group('what matches is unchanged', () {
+    test('sticky lookback may reach past the keyword depth', () {
+      final history = _ObservedHistory([
+        for (var i = 0; i < 1000; i++) _message('m$i', 'outside'),
+        _message('anchor', 'silver dragon'),
+        _message('hidden', 'outside').copyWith(isTyping: true),
+        _message('latest', 'at the gate'),
+      ]);
+      final entries = _scan(
+        history: history,
+        lorebooks: [
+          _book([
+            _entry(
+              'sticky',
+              keys: ['silver dragon'],
+            ).copyWith(scanDepth: 1, sticky: 12),
+          ]),
+        ],
+      );
+      expect(entries.map((entry) => entry.id), ['sticky']);
+      expect(history.reads, [1002, 1001, 1000]);
+    });
     test('a key in the recent history still triggers its entry', () {
       final scanned = _scan(
         history: [_message('m1', 'Alicia rules the kingdom')],
@@ -121,7 +189,9 @@ void main() {
         history: [_message('m1', 'nothing relevant')],
         textToScan: 'tell me about the kingdom',
         lorebooks: [
-          _book([_entry('realm', keys: ['kingdom'])]),
+          _book([
+            _entry('realm', keys: ['kingdom']),
+          ]),
         ],
       );
 
@@ -154,13 +224,17 @@ void main() {
       final shallow = _scan(
         history: history,
         lorebooks: [
-          _book([_entry('queen', keys: ['Alicia']).copyWith(scanDepth: 2)]),
+          _book([
+            _entry('queen', keys: ['Alicia']).copyWith(scanDepth: 2),
+          ]),
         ],
       );
       final deep = _scan(
         history: history,
         lorebooks: [
-          _book([_entry('queen', keys: ['Alicia']).copyWith(scanDepth: 40)]),
+          _book([
+            _entry('queen', keys: ['Alicia']).copyWith(scanDepth: 40),
+          ]),
         ],
       );
 

@@ -50,27 +50,30 @@ final class LorebookContextResolver {
     required MacroContext macroContext,
     List<ScannedEntry>? preScannedEntries,
   }) {
-    final visibleHistory = history
-        .where((message) => !message.isHidden && !message.isTyping)
-        .toList();
-    final textToScan =
-        visibleHistory
-            .where((message) => message.role == 'user')
-            .lastOrNull
-            ?.content ??
-        '';
     final keywordEntries =
         preScannedEntries ??
-        scanLorebooks(
-          history: visibleHistory,
-          char: character,
-          textToScan: textToScan,
-          chatId: sessionId,
-          lorebooks: lorebooks,
-          globalSettings: settings,
-          activations: activations,
-          applyPerBookLimits: false,
-        );
+        (settings.searchType == 'vector'
+            ? const <ScannedEntry>[]
+            : scanLorebooks(
+                history: history,
+                char: character,
+                textToScan:
+                    history.reversed
+                        .where(
+                          (message) =>
+                              !message.isHidden &&
+                              !message.isTyping &&
+                              message.role == 'user',
+                        )
+                        .firstOrNull
+                        ?.content ??
+                    '',
+                chatId: sessionId,
+                lorebooks: lorebooks,
+                globalSettings: settings,
+                activations: activations,
+                applyPerBookLimits: false,
+              ));
 
     final normalizedVectorEntries = vectorEntries
         .map((entry) {

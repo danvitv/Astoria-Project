@@ -434,8 +434,15 @@ class PromptPayloadBuilder {
             keys.sublist(i, end).toSet(),
           );
           if (batch == null) return null;
+          final ambiguous = <String>{};
           for (final item in batch) {
-            result[item.message.id] = (
+            final id = item.message.id;
+            if (ambiguous.contains(id)) continue;
+            if (result.remove(id) != null) {
+              ambiguous.add(id);
+              continue;
+            }
+            result[id] = (
               message: item.message,
               position: item.row.positionKey,
             );
@@ -605,12 +612,30 @@ class PromptPayloadBuilder {
       }
       throwIfAborted();
       if (recallResult.matches.isNotEmpty) {
-        final sourceClocks = RecallSourceClockIndex(
-          session.messages,
-          sourceIds: {
-            for (final match in recallResult.matches) ...match.messageIds,
-          },
-        );
+        final sourceIds = {
+          for (final match in recallResult.matches) ...match.messageIds,
+        };
+        Map<String, IndexedRecallSource>? positioned;
+        if (recallState != null) {
+          try {
+            positioned = await readIndexedSources(sourceIds);
+          } on StateError {
+            // As with indexed evidence validation, do not use ambiguous or
+            // unreadable rows to annotate the request.
+          }
+        }
+        if (recallState != null &&
+            (positioned == null ||
+                positioned.length != sourceIds.length ||
+                !await recallCurrent())) {
+          recallResult = MessageRecallResult(
+            reason: MessageRecallReason.cancelled,
+            query: recallResult.query,
+          );
+        }
+        final sourceClocks = recallState == null
+            ? RecallSourceClockIndex(session.messages, sourceIds: sourceIds)
+            : RecallSourceClockIndex.positioned(positioned?.values ?? const []);
 
         recalledMessageChunks = recallResult.matches
             .map(

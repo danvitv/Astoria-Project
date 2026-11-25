@@ -39,124 +39,149 @@ class _RecallEmbedder extends EmbeddingService {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test(
-    'fresh indexed send reads verified continuity outside the query tail',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
-      final embeddings = EmbeddingRepo(db);
-      var usedIndexedPreparation = false;
-      final container = ProviderContainer(
-        overrides: [
-          appDbProvider.overrideWithValue(db),
-          embeddingConfigProvider.overrideWithValue(
-            const EmbeddingConfig(endpoint: 'test'),
-          ),
-          messageRecallServiceProvider.overrideWithValue(
-            MessageRecallService(
-              embeddings,
-              _RecallEmbedder(),
-              prepare: (input) {
-                usedIndexedPreparation =
-                    input.requireSourceIds && input.sources == null;
-                return prepareRecallInIsolate(input);
-              },
+  for (final duplicate in [false, true]) {
+    test(
+      duplicate
+          ? 'fresh indexed send rejects ambiguous evidence IDs'
+          : 'fresh indexed send reads verified continuity outside the query tail',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        final embeddings = EmbeddingRepo(db);
+        var usedIndexedPreparation = false;
+        final container = ProviderContainer(
+          overrides: [
+            appDbProvider.overrideWithValue(db),
+            embeddingConfigProvider.overrideWithValue(
+              const EmbeddingConfig(endpoint: 'test'),
             ),
-          ),
-        ],
-      );
-      addTearDown(() async {
-        container.dispose();
-        await db.close();
-      });
-      final provider = Provider((ref) {
-        Future<void> initialize() async {}
-        Future<List<ChatMessage>> inject({
-          required String sessionId,
-          required List<ChatMessage> messages,
-        }) async => messages;
-        List<RuntimePromptBlock> blocks(String _) => const [];
-        return PromptPayloadBuilder(
-          ref,
-          inputsCollector: PromptInputsCollector(
+            messageRecallServiceProvider.overrideWithValue(
+              MessageRecallService(
+                embeddings,
+                _RecallEmbedder(),
+                prepare: (input) {
+                  usedIndexedPreparation =
+                      input.requireSourceIds && input.sources == null;
+                  return prepareRecallInIsolate(input);
+                },
+              ),
+            ),
+          ],
+        );
+        addTearDown(() async {
+          container.dispose();
+          await db.close();
+        });
+        final provider = Provider((ref) {
+          Future<void> initialize() async {}
+          Future<List<ChatMessage>> inject({
+            required String sessionId,
+            required List<ChatMessage> messages,
+          }) async => messages;
+          List<RuntimePromptBlock> blocks(String _) => const [];
+          return PromptPayloadBuilder(
             ref,
+            inputsCollector: PromptInputsCollector(
+              ref,
+              initializeApiConfigs: initialize,
+              readActiveApiConfig: () => null,
+              injectHistory: inject,
+              readRuntimePromptBlocks: blocks,
+            ),
             initializeApiConfigs: initialize,
             readActiveApiConfig: () => null,
             injectHistory: inject,
             readRuntimePromptBlocks: blocks,
-          ),
-          initializeApiConfigs: initialize,
-          readActiveApiConfig: () => null,
-          injectHistory: inject,
-          readRuntimePromptBlocks: blocks,
-        );
-      });
-      await container
-          .read(characterRepoProvider)
-          .put(const Character(id: 'c', name: 'Alice'));
-      final chats = container.read(chatRepoProvider);
-      const text = 'Alice locked the observatory and hid the silver key.';
-      await chats.insertIfAbsent(
-        ChatSession(
-          id: 's',
-          characterId: 'c',
-          sessionIndex: 0,
-          messages: [
-            const ChatMessage(
-              id: 'question',
-              role: 'user',
-              content: 'What did Alice do?',
-            ),
-            const ChatMessage(id: 'evidence', role: 'assistant', content: text),
-            for (var i = 0; i < 10; i++)
-              ChatMessage(
-                id: 'recent-$i',
-                role: 'user',
-                content: 'Recent scene $i',
-              ),
-          ],
-        ),
-      );
-      await embeddings.putEmbeddingVector(
-        entryId: 'old',
-        sourceType: 'chat_message',
-        sourceId: 's',
-        vectors: [
-          [1, 0],
-        ],
-        textHash: computeHash('assistant: $text'),
-        retrievalMetadata: {
-          'messageIds': ['evidence'],
-          'chunks': [
-            {'index': 0, 'text': 'assistant: $text'},
-          ],
-        },
-      );
-      final session = (await chats.appendUserMessageAndClearDraft(
-        sessionId: 's',
-        message: const ChatMessage(
-          id: 'current',
-          role: 'user',
-          content: 'Alice locked the observatory and hid the silver key.',
-        ),
-        updatedAt: 1,
-      ))!;
-      final inputs = await container
-          .read(provider)
-          .collectGenerationContext(
-            charId: 'c',
-            session: session,
-            apiConfigOverride: const ApiConfig(id: 'api'),
-            skipVectorSearch: true,
           );
-      expect(usedIndexedPreparation, isTrue);
-      expect(inputs.recalledMessageChunks.single.messageIds, [
-        'question',
-        'evidence',
-      ]);
-    },
-    skip: !const bool.fromEnvironment('ASTORIA_INDEXED_RECALL_DB_READS'),
-  );
+        });
+        await container
+            .read(characterRepoProvider)
+            .put(const Character(id: 'c', name: 'Alice'));
+        final chats = container.read(chatRepoProvider);
+        const text = 'Alice locked the observatory and hid the silver key.';
+        await chats.insertIfAbsent(
+          ChatSession(
+            id: 's',
+            characterId: 'c',
+            sessionIndex: 0,
+            messages: [
+              const ChatMessage(
+                id: 'question',
+                role: 'user',
+                content: 'What did Alice do?',
+                time: '09:30',
+              ),
+              const ChatMessage(
+                id: 'evidence',
+                role: 'assistant',
+                content: text,
+                time: '09:35',
+              ),
+              if (duplicate)
+                const ChatMessage(
+                  id: 'evidence',
+                  role: 'assistant',
+                  content: text,
+                  time: '09:40',
+                ),
+              for (var i = 0; i < 10; i++)
+                ChatMessage(
+                  id: 'recent-$i',
+                  role: 'user',
+                  content: 'Recent scene $i',
+                ),
+            ],
+          ),
+        );
+        await embeddings.putEmbeddingVector(
+          entryId: 'old',
+          sourceType: 'chat_message',
+          sourceId: 's',
+          vectors: [
+            [1, 0],
+          ],
+          textHash: computeHash('assistant: $text'),
+          retrievalMetadata: {
+            'messageIds': ['evidence'],
+            'chunks': [
+              {'index': 0, 'text': 'assistant: $text'},
+            ],
+          },
+        );
+        final session = (await chats.appendUserMessageAndClearDraft(
+          sessionId: 's',
+          message: const ChatMessage(
+            id: 'current',
+            role: 'user',
+            content: 'Alice locked the observatory and hid the silver key.',
+          ),
+          updatedAt: 1,
+        ))!;
+        final inputs = await container
+            .read(provider)
+            .collectGenerationContext(
+              charId: 'c',
+              session: session,
+              apiConfigOverride: const ApiConfig(id: 'api'),
+              skipVectorSearch: true,
+            );
+        expect(usedIndexedPreparation, isTrue);
+        if (duplicate) {
+          expect(inputs.recalledMessageChunks, isEmpty);
+          return;
+        }
+        expect(inputs.recalledMessageChunks.single.messageIds, [
+          'question',
+          'evidence',
+        ]);
+        expect(
+          inputs.recalledMessageChunks.single.ledgerRange,
+          '09:30 -> 09:35',
+        );
+      },
+      skip: !const bool.fromEnvironment('ASTORIA_INDEXED_RECALL_DB_READS'),
+    );
+  }
 
   test(
     'buildFromPreFetched never bypasses effective-canon resolution with legacy graph state',

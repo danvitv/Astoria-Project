@@ -10,18 +10,23 @@ class RecallSourceClockIndex {
     : _sources = {
         for (var i = 0; i < history.length; i++)
           if (sourceIds == null || sourceIds.contains(history[i].id))
-            history[i].id: (
-              order: i,
-              stamp:
-                  !history[i].isHidden &&
-                      !history[i].isTyping &&
-                      history[i].content.trim().isNotEmpty &&
-                      (history[i].role == 'user' ||
-                          history[i].role == 'assistant')
-                  ? history[i].time?.trim()
-                  : null,
-            ),
+            history[i].id: (order: i, stamp: _stamp(history[i])),
       };
+
+  RecallSourceClockIndex.positioned(
+    Iterable<({ChatMessage message, int position})> rows,
+  ) : _sources = {
+        for (final row in rows)
+          row.message.id: (order: row.position, stamp: _stamp(row.message)),
+      };
+
+  static String? _stamp(ChatMessage message) =>
+      !message.isHidden &&
+          !message.isTyping &&
+          (message.role == 'user' || message.role == 'assistant') &&
+          message.content.trim().isNotEmpty
+      ? message.time?.trim()
+      : null;
 
   String? rangeFor(List<String> ids) {
     final ordered = ids.where(_sources.containsKey).toSet().toList()

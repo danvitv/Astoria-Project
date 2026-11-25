@@ -101,9 +101,23 @@ List<ScannedEntry> scanLorebooks({
   final allRelevantEntries = <ScannedEntry>[];
   final relevantEntryKeys = <String>{};
   final candidateEntries = <_CandidateEntry>[];
-  final visibleHistory = history
+  // Newest first. Cache only the visible suffix requested by actual candidates,
+  // including the independent sticky/cooldown lookback.
+  final historyCursor = history.reversed
       .where((message) => !message.isHidden && !message.isTyping)
-      .toList(growable: false);
+      .iterator;
+  final recent = <ChatMessage>[];
+  var exhausted = false;
+  void ensureDepth(int depth) {
+    while (!exhausted && recent.length < depth) {
+      if (!historyCursor.moveNext()) {
+        exhausted = true;
+        break;
+      }
+      recent.add(historyCursor.current);
+    }
+  }
+
   final historyByDepth = <int, String>{};
   final lowerHistoryByDepth = <int, String>{};
   // Every candidate entry scans the same text, and the text was rebuilt for
@@ -118,11 +132,12 @@ List<ScannedEntry> scanLorebooks({
   String historyTextFor(int depth, {required bool caseSensitive}) {
     final cache = caseSensitive ? historyByDepth : lowerHistoryByDepth;
     return cache.putIfAbsent(depth, () {
-      final start = visibleHistory.length > depth
-          ? visibleHistory.length - depth
-          : 0;
-      final text = visibleHistory
-          .skip(start)
+      if (depth <= 0) return '';
+      ensureDepth(depth);
+      final length = depth < recent.length ? depth : recent.length;
+      final text = recent
+          .sublist(0, length)
+          .reversed
           .map((message) => message.content)
           .join('\n');
       return caseSensitive ? text : text.toLowerCase();
@@ -254,11 +269,12 @@ List<ScannedEntry> scanLorebooks({
             ? entry.sticky
             : entry.cooldown;
         for (var i = 1; i <= temporalMax; i++) {
-          final idx = visibleHistory.length - i;
-          if (idx < 0) break;
+          ensureDepth(i);
+          if (i > recent.length) break;
+          final message = recent[i - 1];
           final histSource = caseSensitive
-              ? visibleHistory[idx].content
-              : visibleHistory[idx].content.toLowerCase();
+              ? message.content
+              : message.content.toLowerCase();
           final wasMatched = primaryKeys.any(
             (key) =>
                 glazeCheckMatch(key, histSource, caseSensitive, wholeWords),
