@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/agent_operation_record.dart';
 import 'transport/call_attempt_outcome.dart';
+import 'transport/chat_transport_completion_metadata.dart';
 import 'transport/llm_capture_context.dart';
 
 /// Outcome of a retried auxiliary LLM call. Carries the final text result (when
@@ -107,6 +108,38 @@ class AuxRetryPolicy {
   }
 }
 
+/// An auxiliary caller required visible output, but the completed transport
+/// returned only whitespace or nothing at all. Never carries provider text.
+final class AuxEmptyResponse implements Exception {
+  const AuxEmptyResponse(this.completion);
+
+  final ChatTransportCompletionMetadata? completion;
+
+  bool get canRetry => switch (completion?.emptyTextShape) {
+    ChatTransportEmptyTextShape.errorEnvelope ||
+    ChatTransportEmptyTextShape.refusal ||
+    ChatTransportEmptyTextShape.toolCalls => false,
+    _ => completion?.finishReason == null || completion?.finishReason == 'stop',
+  };
+
+  @override
+  String toString() {
+    final facts = completion;
+    final usage = facts?.usage;
+    final detail = [
+      if (facts?.emptyTextShape case final shape?) 'content=${shape.label}',
+      if (facts?.finishReason case final reason?) 'finish=$reason',
+      if (facts?.hasReasoningText case final hasReasoning?)
+        'reasoning=${hasReasoning ? 'yes' : 'no'}',
+      if (usage?.inputTokens case final count?) 'inputTokens=$count',
+      if (usage?.outputTokens case final count?) 'outputTokens=$count',
+      if (usage?.reasoningTokens case final count?) 'reasoningTokens=$count',
+    ];
+    return 'Model response had no visible text'
+        '${detail.isEmpty ? '' : ' (${detail.join(', ')})'}';
+  }
+}
+
 /// Runs a single-attempt LLM call under a retry policy and produces a
 /// [AuxCallOutcome] with the per-attempt log. Used by the shared
 /// [AuxLlmClient] (post-cleaner,
@@ -131,6 +164,7 @@ class AuxRetryRunner {
     )?
     onAttemptComplete,
     FutureOr<void> Function(int attempt, int maxAttempts)? onAttemptStart,
+    FutureOr<bool> Function()? isRetryCurrent,
     LlmCaptureContext? captureContext,
   }) async {
     if ((attempt == null) == (attemptWithCancelToken == null)) {
@@ -139,6 +173,7 @@ class AuxRetryRunner {
     final sw = Stopwatch()..start();
     final attemptsLog = <AgentOperationAttempt>[];
     Object? lastError;
+    var retriedEmpty = false;
     for (var i = 0; i < policy.maxAttempts; i++) {
       if (cancelToken?.isCancelled ?? false) {
         attemptsLog.add(_logCancelled(i, sw.elapsedMilliseconds));
@@ -178,6 +213,18 @@ class AuxRetryRunner {
       }
 
       await _notifyAttemptStart(onAttemptStart, i + 1, policy.maxAttempts);
+      if (cancelToken?.isCancelled == true ||
+          (i > 0 &&
+              isRetryCurrent != null &&
+              (!await isRetryCurrent() || cancelToken?.isCancelled == true))) {
+        attemptsLog.add(_logCancelled(i, sw.elapsedMilliseconds));
+        return _finish(
+          AgentOperationStatus.aborted,
+          attemptsLog,
+          sw.elapsedMilliseconds,
+          captureContext: captureContext,
+        );
+      }
       final attemptStartedAtMs = DateTime.now().millisecondsSinceEpoch;
       final attemptSw = Stopwatch()..start();
       // Every attempt gets its own token. This lets an attempt cancel only its
@@ -233,7 +280,10 @@ class AuxRetryRunner {
             captureContext: captureContext,
           );
         }
-        if (!policy.shouldRetry(e, i)) {
+        final retry = e is AuxEmptyResponse
+            ? !retriedEmpty && e.canRetry && i < policy.maxAttempts - 1
+            : policy.shouldRetry(e, i);
+        if (!retry) {
           return _finish(
             _statusFor(e),
             attemptsLog,
@@ -242,6 +292,7 @@ class AuxRetryRunner {
             captureContext: captureContext,
           );
         }
+        if (e is AuxEmptyResponse) retriedEmpty = true;
       }
     }
     return _finish(
@@ -334,12 +385,21 @@ class AuxRetryRunner {
     Object e,
     int startedAtMs,
     int elapsedMs,
-  ) => describeCallAttempt(
-    attempt: attempt + 1,
-    startedAtMs: startedAtMs,
-    elapsedMs: elapsedMs,
-    error: e,
-  );
+  ) => e is AuxEmptyResponse
+      ? AgentOperationAttempt(
+          attempt: attempt + 1,
+          statusCode: e.completion?.statusCode ?? 0,
+          status: 'empty_response',
+          error: e.toString(),
+          startedAtMs: startedAtMs,
+          elapsedMs: elapsedMs,
+        )
+      : describeCallAttempt(
+          attempt: attempt + 1,
+          startedAtMs: startedAtMs,
+          elapsedMs: elapsedMs,
+          error: e,
+        );
 
   static AgentOperationAttempt _logCancelled(int attempt, int elapsedMs) {
     return AgentOperationAttempt(

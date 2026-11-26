@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../../db/repositories/character_knowledge_fact_repo.dart';
 import '../../db/repositories/ledger_debug_run_repo.dart';
 import '../../db/repositories/memory_book_repo.dart';
+import '../../models/agent_operation_record.dart';
 import '../../models/character_knowledge_fact.dart';
 import '../../models/memory_book.dart';
 import '../../models/pipeline_settings.dart';
@@ -14,6 +15,7 @@ import '../../models/studio_ledger_export.dart';
 import '../../models/studio_regex.dart';
 import '../../utils/id_generator.dart';
 import '../aux_llm_client.dart';
+import '../aux_retry_runner.dart';
 import '../game_time.dart';
 import '../knowledge_cleanup_parser.dart';
 import '../macro_engine.dart';
@@ -258,6 +260,26 @@ class LedgerTurnRunner {
         reasoningEffort: request.config.reasoningEffort,
         omitReasoning: request.config.omitReasoning,
         omitReasoningEffort: request.config.omitReasoningEffort,
+        requireVisibleText: true,
+        isRetryCurrent: () async {
+          try {
+            await _canonAuthority.throwIfCommitStale(
+              sessionId: request.sessionId,
+              canon: canon,
+              token: token,
+              isStillCurrent: request.isStillCurrent,
+              target: LedgerTarget(
+                messageId: request.messageId,
+                swipeId: request.swipeId,
+                agentSwipeId: request.agentSwipeId,
+                content: request.finalAssistantText,
+              ),
+            );
+            return true;
+          } on LedgerCommitStale {
+            return false;
+          }
+        },
         onAttemptStart: (attempt, maxAttempts) => request.onAttemptStart?.call(
           LedgerAttemptPhase.initial,
           attempt,
@@ -275,7 +297,8 @@ class LedgerTurnRunner {
         ),
       );
 
-      if (token.isCancelled ||
+      if (outcome.status == AgentOperationStatus.aborted ||
+          token.isCancelled ||
           await _canonAuthority.passesCurrentnessGuard(
                 request.isStillCurrent,
               ) ==
@@ -283,8 +306,17 @@ class LedgerTurnRunner {
         return LedgerRunResult.aborted;
       }
 
-      if (!outcome.isOk || outcome.text == null || outcome.text!.isEmpty) {
+      if (!outcome.isOk ||
+          outcome.text == null ||
+          outcome.text!.trim().isEmpty) {
         final lastAttempt = outcome.attempts.lastOrNull;
+        final empty = outcome.lastError is AuxEmptyResponse || outcome.isOk;
+        // Keep a blank reply diagnosable even if the retry failed differently.
+        trace.reachedModel =
+            empty ||
+            outcome.attempts.any(
+              (attempt) => attempt.status == 'empty_response',
+            );
         debugPrint(
           '[StudioLedger] LLM call failed session=${request.sessionId} '
           'status=${lastAttempt?.status} '
@@ -294,12 +326,16 @@ class LedgerTurnRunner {
         );
         return LedgerRunResult(
           status: 'error',
-          error:
-              'LLM call failed: ${lastAttempt?.status}'
-              '${lastAttempt?.error != null ? ': ${lastAttempt!.error}' : ''}',
+          error: empty
+              ? (outcome.lastError?.toString() ??
+                    'Model response had no visible text')
+              : 'LLM call failed: ${lastAttempt?.status}'
+                    '${lastAttempt?.error != null ? ': ${lastAttempt!.error}' : ''}',
           elapsedMs: sw.elapsedMilliseconds,
           attempts: outcome.attempts,
           model: request.config.model,
+          effectiveTimeoutMs: timeoutMs,
+          promptChars: prompt.length,
         );
       }
 

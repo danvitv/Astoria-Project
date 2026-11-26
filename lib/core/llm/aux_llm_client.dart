@@ -12,6 +12,7 @@ import '../utils/id_generator.dart';
 import 'aux_retry_runner.dart';
 import 'idle_timeout_guard.dart';
 import 'transport/chat_transport.dart';
+import 'transport/chat_transport_completion_metadata.dart';
 import 'transport/chat_transport_request.dart';
 import 'transport/llm_capture_context.dart';
 import 'transport/llm_call_event.dart';
@@ -191,7 +192,10 @@ class AuxLlmClient {
   }
 
   /// Same as [callOnce] but returns a [AuxCallOutcome] with the per-attempt
-  /// log so callers can record it in the agentic operations log.
+  /// log so callers can record it in the agentic operations log. With
+  /// [requireVisibleText], a blank reply is a failure and can be retried once
+  /// within the ordinary retry budget, unless the provider reported a stop
+  /// such as a length limit or moderation.
   Future<AuxCallOutcome> callOnceWithLog({
     required AuxApiConfig config,
     String prompt = '',
@@ -208,6 +212,8 @@ class AuxLlmClient {
     LlmCaptureContext? captureContext,
     AuxRawResponseSink? onRawResponse,
     FutureOr<void> Function(int attempt, int maxAttempts)? onAttemptStart,
+    bool requireVisibleText = false,
+    FutureOr<bool> Function()? isRetryCurrent,
   }) async {
     _requireConfigured(config);
     await _requireLegacyScope(config, cancelToken);
@@ -227,6 +233,7 @@ class AuxLlmClient {
     return runner.run(
       cancelToken: cancelToken,
       captureContext: identifiedContext,
+      isRetryCurrent: isRetryCurrent,
       onAttemptStart: config.memoryCustomApi == null || onAttemptStart == null
           ? onAttemptStart
           : (attempt, maximum) async {
@@ -264,6 +271,7 @@ class AuxLlmClient {
         omitTopP: omitTopP,
         captureContext: identifiedContext?.withAttempt(i + 1),
         onRawResponse: onRawResponse,
+        requireVisibleText: requireVisibleText,
         isCurrent: config.nativeSource?.isNative == true
             ? () => cancelToken?.isCancelled != true
             : null,
@@ -457,6 +465,7 @@ class AuxLlmClient {
     LlmCaptureContext? captureContext,
     AuxRawResponseSink? onRawResponse,
     bool Function()? isCurrent,
+    bool requireVisibleText = false,
   }) async {
     _requireNativeScope(config);
     final custom = config.memoryCustomApi;
@@ -469,6 +478,7 @@ class AuxLlmClient {
     final nativeSource = config.nativeSource;
     String? result;
     Object? transportError;
+    ChatTransportCompletionMetadata? completion;
     var callbackReceived = false;
     var acceptingCallbacks = true;
     var timedOut = false;
@@ -530,6 +540,9 @@ class AuxLlmClient {
           // instead.
           receiveTimeoutMs: timeoutMs > 0 ? timeoutMs : 0,
           captureContext: captureContext,
+          completionMetadataSink: requireVisibleText
+              ? (metadata) => completion = metadata
+              : null,
         ),
         cancelToken: cancelToken,
         onUpdate: (delta, reasoningDelta) {
@@ -584,7 +597,11 @@ class AuxLlmClient {
     if (!callbackReceived) {
       throw StateError('Aux transport ended without a result');
     }
-    return result ?? '';
+    final text = result ?? '';
+    if (requireVisibleText && text.trim().isEmpty) {
+      throw AuxEmptyResponse(completion);
+    }
+    return text;
   }
 
   /// Streaming variant of [_callOnce]. Calls `transport.stream` with

@@ -1,3 +1,22 @@
+import '../provider_token_usage.dart';
+
+/// Structural observations only; never copy the contents of a provider field.
+enum ChatTransportEmptyTextShape {
+  errorEnvelope('error_envelope'),
+  noChoice('no_choice'),
+  noMessage('no_message'),
+  refusal('refusal'),
+  toolCalls('tool_calls'),
+  missing('missing'),
+  nullContent('null'),
+  blank('blank'),
+  sseBody('sse_body');
+
+  const ChatTransportEmptyTextShape(this.label);
+
+  final String label;
+}
+
 /// Finite provider-wire completion facts emitted by a transport parser. No raw
 /// payload, endpoint, model, request text or provider-authored error is kept.
 final class ChatTransportCompletionMetadata {
@@ -6,23 +25,39 @@ final class ChatTransportCompletionMetadata {
     required this.finishReasonSource,
     required this.termination,
     required this.finishReason,
+    this.statusCode,
+    this.emptyTextShape,
+    this.hasReasoningText,
+    this.usage,
   });
 
   final String wireProtocol;
   final String finishReasonSource;
   final String termination;
   final String? finishReason;
+  final int? statusCode;
+  final ChatTransportEmptyTextShape? emptyTextShape;
+  final bool? hasReasoningText;
+  final ProviderTokenUsage? usage;
 
   factory ChatTransportCompletionMetadata.provider({
     required String wireProtocol,
     required String finishReasonSource,
     required String termination,
     Object? finishReason,
+    int? statusCode,
+    ChatTransportEmptyTextShape? emptyTextShape,
+    bool? hasReasoningText,
+    ProviderTokenUsage? usage,
   }) => ChatTransportCompletionMetadata._(
     wireProtocol: wireProtocol,
     finishReasonSource: finishReasonSource,
     termination: termination,
     finishReason: _normalize(finishReason),
+    statusCode: statusCode,
+    emptyTextShape: emptyTextShape,
+    hasReasoningText: hasReasoningText,
+    usage: usage,
   );
 
   static String? _normalize(Object? value) {

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../../utils/error_format.dart';
 import '../converters/reasoning_effort.dart';
 import '../converters/structured_response.dart';
+import '../provider_token_usage.dart';
 import 'chat_stream_exception.dart';
 import 'chat_transport.dart';
 import 'chat_transport_completion_metadata.dart';
@@ -521,6 +522,11 @@ class OpenAiChatTransport implements ChatTransport {
             wireProtocol: 'openai_chat',
             finishReasonSource: 'openai_finish_reason_absent',
             termination: 'one_shot_sse_body',
+            statusCode: response.statusCode,
+            emptyTextShape: agg.$1.trim().isEmpty
+                ? ChatTransportEmptyTextShape.sseBody
+                : null,
+            hasReasoningText: agg.$2.trim().isNotEmpty,
           ),
           sink: completionMetadataSink,
         );
@@ -546,21 +552,36 @@ class OpenAiChatTransport implements ChatTransport {
         (data['choices'] is List && (data['choices'] as List).isNotEmpty)
         ? (data['choices'] as List).first
         : null;
-    final message = choice is Map<String, dynamic> ? choice['message'] : null;
-    final content =
-        (message is Map<String, dynamic> ? message['content'] : null)
-            as String? ??
-        '';
-    final reasoningRaw = message is Map<String, dynamic>
-        ? (message['reasoning_content'] ?? message['reasoning'])
+    final messageRaw = choice is Map<String, dynamic>
+        ? choice['message']
         : null;
+    final message = messageRaw is Map<String, dynamic> ? messageRaw : null;
+    final content = message?['content'] as String?;
+    final reasoningRaw = message?['reasoning_content'] ?? message?['reasoning'];
     final reasoning = omitReasoning
         ? null
         : (reasoningRaw is String ? reasoningRaw : null);
 
     final unwrapped = unwrapStructured
-        ? unwrapStructuredResponse(content)
-        : content;
+        ? unwrapStructuredResponse(content ?? '')
+        : (content ?? '');
+    final emptyTextShape = switch ((unwrapped.trim().isEmpty, message)) {
+      (false, _) => null,
+      _ when data['error'] != null => ChatTransportEmptyTextShape.errorEnvelope,
+      _ when choice == null => ChatTransportEmptyTextShape.noChoice,
+      (_, {'refusal': String refusal}) when refusal.trim().isNotEmpty =>
+        ChatTransportEmptyTextShape.refusal,
+      (_, {'tool_calls': List<Object?> calls}) when calls.isNotEmpty =>
+        ChatTransportEmptyTextShape.toolCalls,
+      (_, null) => ChatTransportEmptyTextShape.noMessage,
+      (_, final m?) when !m.containsKey('content') =>
+        ChatTransportEmptyTextShape.missing,
+      _ when content == null => ChatTransportEmptyTextShape.nullContent,
+      _ => ChatTransportEmptyTextShape.blank,
+    };
+    final usage = data['usage'];
+    final details = usage is Map ? usage['completion_tokens_details'] : null;
+    int? count(Object? value) => value is int ? value : null;
     ChatTransportCompletionCapture.record(
       ChatTransportCompletionMetadata.provider(
         wireProtocol: 'openai_chat',
@@ -571,6 +592,19 @@ class OpenAiChatTransport implements ChatTransport {
         termination: 'one_shot_response',
         finishReason: choice is Map<String, dynamic>
             ? choice['finish_reason']
+            : null,
+        statusCode: response.statusCode,
+        emptyTextShape: emptyTextShape,
+        hasReasoningText:
+            reasoningRaw is String && reasoningRaw.trim().isNotEmpty,
+        usage: emptyTextShape != null && usage is Map
+            ? ProviderTokenUsage(
+                inputTokens: count(usage['prompt_tokens']),
+                outputTokens: count(usage['completion_tokens']),
+                reasoningTokens: details is Map
+                    ? count(details['reasoning_tokens'])
+                    : null,
+              )
             : null,
       ),
       sink: completionMetadataSink,

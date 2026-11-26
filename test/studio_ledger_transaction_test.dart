@@ -29,6 +29,7 @@ import 'package:glaze_flutter/core/llm/studio_ledger_service.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/character_knowledge_fact.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/core/models/ledger_settings.dart';
 import 'package:glaze_flutter/core/models/pipeline_settings.dart';
 import 'package:glaze_flutter/core/models/studio_config.dart';
 import 'package:glaze_flutter/core/models/tracker.dart';
@@ -97,6 +98,8 @@ void main() {
   late ProviderContainer container;
   late Future<LedgerRunResult> Function(
     String, {
+    AuxApiConfig? config,
+    PipelineSettings? settings,
     FutureOr<bool> Function()? isStillCurrent,
     LedgerAttemptCallback? onAttemptStart,
   })
@@ -159,19 +162,20 @@ void main() {
       chatRepo: chats,
       canonContextLoader: loader,
     );
-    run = (url, {isStillCurrent, onAttemptStart}) => service.run(
-      sessionId: 'session',
-      settings: const PipelineSettings(),
-      ledgerBlocks: _ledgerBlocks,
-      config: _config(url),
-      finalAssistantText: assistant.content,
-      recentHistoryText: 'Start',
-      messageId: 'a1',
-      swipeId: 0,
-      agentSwipeId: 0,
-      isStillCurrent: isStillCurrent,
-      onAttemptStart: onAttemptStart,
-    );
+    run = (url, {config, settings, isStillCurrent, onAttemptStart}) =>
+        service.run(
+          sessionId: 'session',
+          settings: settings ?? const PipelineSettings(),
+          ledgerBlocks: _ledgerBlocks,
+          config: config ?? _config(url),
+          finalAssistantText: assistant.content,
+          recentHistoryText: 'Start',
+          messageId: 'a1',
+          swipeId: 0,
+          agentSwipeId: 0,
+          isStillCurrent: isStillCurrent,
+          onAttemptStart: onAttemptStart,
+        );
     fact = (id) => CharacterKnowledgeFact(
       id: id,
       chatSessionId: 'session',
@@ -1449,6 +1453,168 @@ ${jsonEncode({
 {"ops":[{"op":"explode","key":"world:time","value":"01:00"}]}
 </glaze_memory_export>''';
 
+    test(
+      'a blank one-shot reply retries the same Ledger request once',
+      () async {
+        final endpoint = await _serveSequence([' \n', _repairResponse]);
+        addTearDown(endpoint.close);
+        final result = await run(
+          endpoint.url,
+          settings: const PipelineSettings(
+            ledger: LedgerSettings(studioLedgerMaxTokens: 30000),
+          ),
+          config: AuxApiConfig(
+            endpoint: endpoint.url,
+            apiKey: 'test',
+            model: 'synthetic',
+            protocol: 'custom_chat_completion',
+            requestReasoning: true,
+            reasoningEffort: 'low',
+            omitTemperature: true,
+          ),
+        );
+
+        expect(result.status, 'ok');
+        expect(result.repairAttempted, isFalse);
+        expect(result.attempts.map((attempt) => attempt.status), [
+          'empty_response',
+          'ok',
+        ]);
+        expect(endpoint.requests(), 2);
+        expect(endpoint.bodies()[1], endpoint.bodies()[0]);
+        final body =
+            jsonDecode(endpoint.bodies().first) as Map<String, dynamic>;
+        expect(body['stream'], isFalse);
+        expect(body['reasoning_effort'], 'low');
+        expect(body['max_tokens'], 30000);
+        expect(body.containsKey('temperature'), isFalse);
+        expect(result.opsApplied, 1);
+      },
+    );
+
+    test('repeated replies without choices fail without committing', () async {
+      final endpoint = await _serveSequence([
+        {'choices': <Object>[]},
+      ]);
+      addTearDown(endpoint.close);
+      final result = await run(endpoint.url);
+
+      expect(result.status, 'error');
+      expect(result.error, contains('no visible text'));
+      expect(result.error, contains('no_choice'));
+      expect(result.attempts.map((attempt) => attempt.status), [
+        'empty_response',
+        'empty_response',
+      ]);
+      expect(endpoint.requests(), 2);
+      expect(result.repairAttempted, isFalse);
+      expect(
+        await snapshots.getByAnchor(
+          sessionId: 'session',
+          messageId: 'a1',
+          swipeId: 0,
+          agentSwipeId: 0,
+        ),
+        isNull,
+      );
+    });
+
+    test('a reasoning-only length stop logs facts, not private text', () async {
+      final endpoint = await _serveSequence([
+        {
+          'choices': [
+            {
+              'message': {
+                'content': null,
+                'reasoning_content': 'private reasoning fixture',
+              },
+              'finish_reason': 'length',
+            },
+          ],
+          'usage': {
+            'completion_tokens': 30000,
+            'completion_tokens_details': {'reasoning_tokens': 30000},
+          },
+        },
+      ]);
+      addTearDown(endpoint.close);
+      final result = await run(endpoint.url);
+
+      expect(result.status, 'error');
+      expect(result.error, contains('finish=length'));
+      expect(result.error, contains('content=null'));
+      expect(result.error, contains('reasoning=yes'));
+      expect(result.error, contains('outputTokens=30000'));
+      expect(result.error, contains('reasoningTokens=30000'));
+      expect(result.attempts.single.statusCode, 200);
+      expect(result.repairAttempted, isFalse);
+      expect(endpoint.requests(), 1);
+      final journal = (await LedgerDebugRunRepo(
+        db,
+      ).recentForSession('session')).single;
+      expect(journal.status, 'error');
+      expect(journal.error, result.error);
+      expect(journal.responseChars, 0);
+      expect(journal.attemptsJson, contains('empty_response'));
+      expect(
+        journal.attemptsJson,
+        isNot(contains('private reasoning fixture')),
+      );
+      expect(journal.responseText, isNull);
+    });
+
+    test(
+      'cancelling at an empty response retry sends no second request',
+      () async {
+        final endpoint = await _serveSequence(['', _repairResponse]);
+        addTearDown(endpoint.close);
+        final token = CancelToken();
+        final result = await service.run(
+          sessionId: 'session',
+          settings: const PipelineSettings(),
+          ledgerBlocks: _ledgerBlocks,
+          config: _config(endpoint.url),
+          finalAssistantText: assistant.content,
+          recentHistoryText: 'Start',
+          messageId: 'a1',
+          swipeId: 0,
+          agentSwipeId: 0,
+          cancelToken: token,
+          onAttemptStart: (phase, attempt, _) {
+            if (attempt == 2) token.cancel('test cancellation');
+          },
+        );
+
+        expect(result.status, 'aborted');
+        expect(endpoint.requests(), 1);
+        expect(await trackers.get('session', 'world:location'), isNull);
+      },
+    );
+
+    test('a changed reply is not sent again after an empty response', () async {
+      final endpoint = await _serveSequence(['', _repairResponse]);
+      addTearDown(endpoint.close);
+      final result = await run(
+        endpoint.url,
+        onAttemptStart: (phase, attempt, _) async {
+          if (attempt != 2) return;
+          final session = (await chats.getById('session'))!;
+          await chats.put(
+            session.copyWith(
+              messages: [
+                session.messages.first,
+                assistant.copyWith(content: 'A different saved reply.'),
+              ],
+            ),
+          );
+        },
+      );
+
+      expect(result.status, 'aborted');
+      expect(endpoint.requests(), 1);
+      expect(await trackers.get('session', 'world:location'), isNull);
+    });
+
     test('malformed first response repairs once and commits once', () async {
       final endpoint = await _serveSequence([malformed, _repairResponse]);
       addTearDown(endpoint.close);
@@ -1910,7 +2076,7 @@ Future<
     List<String> Function() bodies,
   })
 >
-_serveSequence(List<String> contents) async {
+_serveSequence(List<Object> contents) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   var requests = 0;
   final bodies = <String>[];
@@ -1919,7 +2085,13 @@ _serveSequence(List<String> contents) async {
     bodies.add(body);
     final index = requests++;
     final content = contents[index.clamp(0, contents.length - 1)];
-    await _respondChat(request, body, content);
+    if (content is String) {
+      await _respondChat(request, body, content);
+    } else {
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(content));
+      await request.response.close();
+    }
   });
   return (
     url: 'http://${server.address.host}:${server.port}',

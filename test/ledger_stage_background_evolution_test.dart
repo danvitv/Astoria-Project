@@ -151,7 +151,12 @@ void main() {
     });
     final turn = StudioTurnConfigSnapshot(
       config: const StudioConfig(sessionId: 'session', enabled: true),
-      preset: const StudioPreset(id: 'preset'),
+      preset: StudioPreset(
+        id: 'preset',
+        blocks: defaultStudioPresetSeedBlocks()
+            .map(StudioPresetBlock.fromJson)
+            .toList(),
+      ),
       pipelineSettings: const PipelineSettings(
         cardRewriter: CardRewriterSettings(enabled: true),
       ),
@@ -305,6 +310,8 @@ class _SyntheticLedgerLlm extends AuxLlmClient {
     LlmCaptureContext? captureContext,
     AuxRawResponseSink? onRawResponse,
     FutureOr<void> Function(int attempt, int maxAttempts)? onAttemptStart,
+    bool requireVisibleText = false,
+    FutureOr<bool> Function()? isRetryCurrent,
   }) async {
     ordinaryCalls++;
     await backgroundStarted;

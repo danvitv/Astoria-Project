@@ -5,11 +5,11 @@ class AgentOperationAttempt {
   /// 1-based attempt number.
   final int attempt;
 
-  /// HTTP status code (0 when not an HTTP error, e.g. timeout / parse error).
+  /// HTTP status code when known; 0 when unavailable (e.g. timeout).
   final int statusCode;
 
   /// Short status label: 'ok' | 'http_5xx' | 'http_4xx' | 'timeout' | 'error'
-  /// | 'cancelled'.
+  /// | 'cancelled' | 'empty_response'.
   final String status;
 
   /// Human-readable error text (truncated to 500 chars). Null on success.
