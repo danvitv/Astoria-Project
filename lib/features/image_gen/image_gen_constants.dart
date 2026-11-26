@@ -74,8 +74,10 @@ class RoutMyConstants {
   }
 
   /// Reference images are documented only on `/v1/images/edits`, and the live
-  /// catalog advertises that endpoint only for the `openai/gpt-image-*`
-  /// family. Every other rout.my image model is generation-only, so its
+  /// The catalog advertises that endpoint for the `openai/gpt-image-*` family
+  /// and for NovelAI. NovelAI edits are image-to-image — a base picture to
+  /// redraw, not a character reference — so that family stays generation-only
+  /// here. Every other rout.my image model is generation-only as well, so its
   /// references are gated off (see [providerMaxReferences]).
   static bool supportsReferences(String? model) =>
       (model ?? '').toLowerCase().contains('gpt-image');
@@ -83,6 +85,51 @@ class RoutMyConstants {
   /// Models that take references through `/v1/images/edits` instead of the
   /// plain `/v1/images/generations` route.
   static bool isEditModel(String? model) => supportsReferences(model);
+
+  /// The `novelai/*` family draws through the same `/v1/images/generations`
+  /// route but speaks the NovelAI protocol: a pixel `size`, a negative prompt
+  /// and sampler fields. `image_config` (Gemini) and `quality` (GPT Image)
+  /// are not theirs.
+  static bool isNovelAiModel(String? model) =>
+      (model ?? '').trim().toLowerCase().startsWith('novelai/');
+
+  /// The checkpoint id as NovelAI's own tables spell it (`nai-diffusion-4-5-full`),
+  /// which is what the quality-tag and undesired-content presets are keyed by.
+  static String novelAiCheckpoint(String? model) =>
+      (model ?? '').trim().substring('novelai/'.length);
+
+  /// Samplers and noise schedules rout.my documents for these models. A stored
+  /// value outside these lists is not sent: the documented defaults apply.
+  static const novelAiSamplers = ['k_euler_ancestral', 'k_euler', 'k_dpmpp_2m'];
+  static const novelAiNoiseSchedules = ['karras', 'native'];
+
+  static String novelAiSampler(String? stored) =>
+      novelAiSamplers.contains(stored) ? stored! : novelAiSamplers.first;
+
+  static String novelAiNoiseSchedule(String? stored) =>
+      novelAiNoiseSchedules.contains(stored)
+      ? stored!
+      : novelAiNoiseSchedules.first;
+
+  /// Canvas per aspect ratio. NovelAI is trained near one megapixel and rout.my
+  /// charges these models the same at any size, so every ratio gets about that
+  /// area with both sides a multiple of 64.
+  static const novelAiSizes = <String, String>{
+    '1:1': '1024x1024',
+    '2:3': '832x1216',
+    '3:4': '896x1152',
+    '4:5': '1024x1280',
+    '5:4': '1280x1024',
+    '4:3': '1152x896',
+    '3:2': '1216x832',
+    '9:16': '768x1344',
+    '16:9': '1344x768',
+    '21:9': '1600x704',
+  };
+
+  /// The documented `1024x1024` default covers a ratio that is not listed.
+  static String novelAiSizeForAspect(String aspectRatio) =>
+      novelAiSizes[aspectRatio] ?? '1024x1024';
 
   static const aspectRatios = [
     '1:1',
@@ -514,6 +561,20 @@ class NovelAIConstants {
     final key = (id ?? '').trim();
     if (key.isEmpty || key == ucPresetNone) return '';
     return _ucPresetText[normalizeModel(model)]?[key] ?? '';
+  }
+
+  /// The user's own negative prompt plus the `negative_prompt` an image tag
+  /// carried. The undesired-content preset is added by
+  /// [resolveNegativePrompt], not here.
+  static String withInstructionNegative(
+    String userNegative,
+    String? instructionNegative,
+  ) {
+    final parts = [
+      userNegative.trim(),
+      (instructionNegative ?? '').trim(),
+    ].where((part) => part.isNotEmpty);
+    return parts.isEmpty ? '' : parts.join(', ');
   }
 
   /// The final negative prompt, following the web UI: the selected preset is

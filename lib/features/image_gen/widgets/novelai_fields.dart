@@ -34,13 +34,6 @@ List<Widget> buildNovelAiModelFields(
             ('${config.width}x${config.height}', config.width, config.height),
       )
       .$1;
-  final samplerLabel = NovelAIConstants.samplers
-      .firstWhere(
-        (sampler) => sampler.$1 == config.sampler,
-        orElse: () => (config.sampler, config.sampler),
-      )
-      .$2;
-  final ucLabel = _ucLabel(config.ucPreset);
 
   return [
     Row(
@@ -89,27 +82,63 @@ List<Widget> buildNovelAiModelFields(
             update(config.copyWith(width: preset.$2, height: preset.$3)),
       ),
     ),
+    ...buildNovelAiSamplingFields(
+      config: config,
+      update: update,
+      showOptions: showOptions,
+      samplers: NovelAIConstants.samplers,
+      noiseSchedules: NovelAIConstants.noiseSchedules,
+    ),
+  ];
+}
+
+/// Sampler, guidance and negative-prompt rows of the NovelAI settings. Shared
+/// by the native route and rout.my's `novelai/*` models, which read the same
+/// values.
+///
+/// [samplers] and [noiseSchedules] are the ones the route documents. A stored
+/// value outside them is not sent, so [sampler] and [noiseSchedule] can show
+/// what the request will carry instead (the documented default).
+List<Widget> buildNovelAiSamplingFields({
+  required NovelAIImageSettings config,
+  required ValueChanged<NovelAIImageSettings> update,
+  required ShowOptionsCallback showOptions,
+  required List<(String, String)> samplers,
+  required List<String> noiseSchedules,
+  String? sampler,
+  String? noiseSchedule,
+  bool showVarietyBoost = true,
+}) {
+  final samplerId = sampler ?? config.sampler;
+  final schedule = noiseSchedule ?? config.noiseSchedule;
+  final samplerLabel = samplers
+      .firstWhere(
+        (entry) => entry.$1 == samplerId,
+        orElse: () => (samplerId, samplerId),
+      )
+      .$2;
+  final ucLabel = _ucLabel(config.ucPreset);
+
+  return [
     MenuSelectorItem(
       label: 'Sampler',
       currentValue: samplerLabel,
       onTap: () => showOptions<String>(
         title: 'Sampler',
-        items: NovelAIConstants.samplers.map((sampler) => sampler.$1).toList(),
-        labelBuilder: (id) => NovelAIConstants.samplers
-            .firstWhere((sampler) => sampler.$1 == id)
-            .$2,
-        isSelected: (id) => config.sampler == id,
+        items: samplers.map((entry) => entry.$1).toList(),
+        labelBuilder: (id) => samplers.firstWhere((entry) => entry.$1 == id).$2,
+        isSelected: (id) => samplerId == id,
         onSelected: (id) => update(config.copyWith(sampler: id)),
       ),
     ),
     MenuSelectorItem(
       label: 'Noise schedule',
-      currentValue: config.noiseSchedule,
+      currentValue: schedule,
       onTap: () => showOptions<String>(
         title: 'Noise schedule',
-        items: NovelAIConstants.noiseSchedules,
+        items: noiseSchedules,
         labelBuilder: (v) => v,
-        isSelected: (v) => config.noiseSchedule == v,
+        isSelected: (v) => schedule == v,
         onSelected: (v) => update(config.copyWith(noiseSchedule: v)),
       ),
     ),
@@ -171,13 +200,40 @@ List<Widget> buildNovelAiModelFields(
       value: config.qualityToggle,
       onChanged: (v) => update(config.copyWith(qualityToggle: v)),
     ),
-    MenuSwitchItem(
-      label: 'Variety boost',
-      description: 'Skip CFG on the early steps for more variation',
-      value: config.varietyBoost,
-      onChanged: (v) => update(config.copyWith(varietyBoost: v)),
-    ),
+    if (showVarietyBoost)
+      MenuSwitchItem(
+        label: 'Variety boost',
+        description: 'Skip CFG on the early steps for more variation',
+        value: config.varietyBoost,
+        onChanged: (v) => update(config.copyWith(varietyBoost: v)),
+      ),
   ];
+}
+
+/// Sampling rows for rout.my's `novelai/*` models: the NovelAI values, with
+/// the samplers and noise schedules rout.my documents. Those models have no
+/// resolution of their own (the canvas follows the aspect ratio) and no
+/// quality setting.
+List<Widget> buildRoutmyNovelAiFields(
+  ImageGenSettings s, {
+  required ValueChanged<ImageGenSettings> onUpdate,
+  required ShowOptionsCallback showOptions,
+}) {
+  return buildNovelAiSamplingFields(
+    config: s.novelai,
+    update: (next) => onUpdate(s.copyWith(novelai: next)),
+    showOptions: showOptions,
+    samplers: NovelAIConstants.samplers
+        .where((entry) => RoutMyConstants.novelAiSamplers.contains(entry.$1))
+        .toList(),
+    noiseSchedules: RoutMyConstants.novelAiNoiseSchedules,
+    sampler: RoutMyConstants.novelAiSampler(s.novelai.sampler),
+    noiseSchedule: RoutMyConstants.novelAiNoiseSchedule(
+      s.novelai.noiseSchedule,
+    ),
+    // Variety boost is a CFG skip the route does not document.
+    showVarietyBoost: false,
+  );
 }
 
 /// Connection-field rows for NovelAI Image Generation.

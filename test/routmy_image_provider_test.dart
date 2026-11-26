@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/features/image_gen/services/routmy_image_provider.dart';
+import 'package:glaze_flutter/features/image_gen/services/routmy_novelai_options.dart';
 
 void main() {
   Future<({RoutmyImageProvider provider, Future<Map<String, dynamic>> request})>
@@ -141,6 +142,102 @@ void main() {
         'image_size': '4K',
       });
       expect(request['quality'], 'high');
+    });
+  });
+
+  group('RoutmyImageProvider NovelAI contract', () {
+    Future<Map<String, dynamic>> generate({
+      RoutmyNovelAiOptions? options,
+      List<String> referenceImages = const ['aW1n'],
+    }) async {
+      final fixture = await createProvider({
+        'data': [
+          {'b64_json': 'AQ=='},
+        ],
+      });
+
+      final bytes = await fixture.provider.generate(
+        apiKey: 'test-key',
+        model: 'novelai/nai-diffusion-4-5-full',
+        prompt: '1girl, solo',
+        aspectRatio: '2:3',
+        imageSize: '4K',
+        quality: 'hd',
+        referenceImages: referenceImages,
+        novelAi: options,
+      );
+
+      expect(bytes, [1]);
+      return fixture.request;
+    }
+
+    test(
+      'sends size and sampling fields, never image_config or quality',
+      () async {
+        final request = await generate(
+          options: const RoutmyNovelAiOptions(
+            negativePrompt: 'lowres, blurry',
+            steps: 28,
+            scale: 6,
+            sampler: 'k_dpmpp_2m',
+            cfgRescale: 0.2,
+            noiseSchedule: 'native',
+            seed: 4242,
+          ),
+        );
+
+        expect(request, {
+          'model': 'novelai/nai-diffusion-4-5-full',
+          'prompt': '1girl, solo',
+          'n': 1,
+          'size': '832x1216',
+          'negative_prompt': 'lowres, blurry',
+          'steps': 28,
+          'scale': 6.0,
+          'sampler': 'k_dpmpp_2m',
+          'cfg_rescale': 0.2,
+          'noise_schedule': 'native',
+          'seed': 4242,
+        });
+      },
+    );
+
+    test('leaves optional fields out when nothing is set', () async {
+      final request = await generate();
+
+      expect(request, {
+        'model': 'novelai/nai-diffusion-4-5-full',
+        'prompt': '1girl, solo',
+        'n': 1,
+        'size': '832x1216',
+      });
+    });
+
+    test('never takes the edit route', () async {
+      final request = await generate(referenceImages: []);
+
+      // The catalog advertises /v1/images/edits for this family, but its
+      // edits are image-to-image.
+      expect(request, isNot(contains('image')));
+      expect(request['size'], '832x1216');
+    });
+
+    test('an unlisted ratio gets the documented 1024x1024 default', () async {
+      final fixture = await createProvider({
+        'data': [
+          {'b64_json': 'AQ=='},
+        ],
+      });
+      await fixture.provider.generate(
+        apiKey: 'test-key',
+        model: 'NOVELAI/nai-diffusion-5-full',
+        prompt: '1girl, solo',
+        aspectRatio: 'not-a-ratio',
+        imageSize: '1K',
+        quality: 'standard',
+      );
+
+      expect((await fixture.request)['size'], '1024x1024');
     });
   });
 

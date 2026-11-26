@@ -221,18 +221,21 @@ List<Widget> buildRoutmyModelFields(
         onSelected: (v) => onUpdate(s.copyWith(routmyAspectRatio: v)),
       ),
     ),
-    MenuSelectorItem(
-      label: 'Resolution',
-      currentValue: size,
-      onTap: () => showOptions<String>(
-        title: 'Resolution',
-        items: availableImageSizes,
-        labelBuilder: (v) => v,
-        isSelected: (v) => size == v,
-        onSelected: (v) => onUpdate(s.copyWith(routmyImageSize: v)),
+    // NovelAI has no resolution of its own (the canvas follows the aspect
+    // ratio) and no quality setting; its sampling rows come from the caller.
+    if (!RoutMyConstants.isNovelAiModel(model))
+      MenuSelectorItem(
+        label: 'Resolution',
+        currentValue: size,
+        onTap: () => showOptions<String>(
+          title: 'Resolution',
+          items: availableImageSizes,
+          labelBuilder: (v) => v,
+          isSelected: (v) => size == v,
+          onSelected: (v) => onUpdate(s.copyWith(routmyImageSize: v)),
+        ),
       ),
-    ),
-    if (model != seedreamModel)
+    if (model != seedreamModel && !RoutMyConstants.isNovelAiModel(model))
       MenuSelectorItem(
         label: 'Quality',
         currentValue: quality == 'hd' ? 'HD' : 'Standard',

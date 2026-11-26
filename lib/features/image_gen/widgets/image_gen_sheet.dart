@@ -612,7 +612,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
           showOptions: showOptions,
         );
       case ImageGenApiType.routmy:
-        return buildRoutmyModelFields(
+        final fields = buildRoutmyModelFields(
           s,
           isPublicText: _publicRoutmyText,
           isFetching: _isFetchingModels,
@@ -620,6 +620,16 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
           onUpdate: _update,
           showOptions: showOptions,
         );
+        if (RoutMyConstants.isNovelAiModel(s.routmyModel)) {
+          fields.addAll(
+            buildRoutmyNovelAiFields(
+              s,
+              onUpdate: _update,
+              showOptions: showOptions,
+            ),
+          );
+        }
+        return fields;
       case ImageGenApiType.openai:
         return buildOpenaiModelFields(
           s,

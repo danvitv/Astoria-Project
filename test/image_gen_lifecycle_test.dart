@@ -223,6 +223,7 @@ class _SettledNativeErrorService extends ImageGenService {
     List<String>? recentImageContexts,
     String? instructionAspectRatio,
     String? instructionImageSize,
+    String? instructionNegativePrompt,
     CancelToken? cancelToken,
     LlmCaptureContext? captureContext,
   }) async {

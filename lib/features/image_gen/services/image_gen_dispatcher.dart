@@ -21,6 +21,7 @@ import 'novelai_image_provider.dart';
 import 'openai_image_provider.dart';
 import 'openrouter_image_provider.dart';
 import 'routmy_image_provider.dart';
+import 'routmy_novelai_options.dart';
 import 'xai_image_provider.dart';
 
 /// Routes a prepared prompt + reference set to the configured provider client.
@@ -69,6 +70,7 @@ class ImageGenDispatcher {
     required String llmApiKey,
     String? instructionAspectRatio,
     String? instructionImageSize,
+    String? instructionNegativePrompt,
     CancelToken? cancelToken,
     LlmCaptureContext? captureContext,
     // Retain the service's pre-reference-await coverage; this only strengthens
@@ -131,6 +133,7 @@ class ImageGenDispatcher {
         'referenceCount': references.length,
         'aspectRatio': ?instructionAspectRatio,
         'imageSize': ?instructionImageSize,
+        'negativePrompt': ?instructionNegativePrompt,
       },
     );
     if (settings.apiType != ImageGenApiType.novelai &&
@@ -231,6 +234,7 @@ class ImageGenDispatcher {
           references,
           instructionAspectRatio,
           instructionImageSize,
+          instructionNegativePrompt: instructionNegativePrompt,
           cancelToken: cancelToken,
         );
       case ImageGenApiType.a1111:
@@ -263,7 +267,15 @@ class ImageGenDispatcher {
                     NovelAIImageProvider(checkCurrent: check))
                 .generate(
                   apiKey: key,
-                  settings: settings.novelai.copyWith(apiKey: ''),
+                  // The tag's `negative_prompt` joins the user's own text; the
+                  // provider resolves the undesired-content preset on top.
+                  settings: settings.novelai.copyWith(
+                    apiKey: '',
+                    negativePrompt: NovelAIConstants.withInstructionNegative(
+                      settings.novelai.negativePrompt,
+                      instructionNegativePrompt,
+                    ),
+                  ),
                   prompt: prompt,
                   references: references,
                   instructionAspectRatio: instructionAspectRatio,
@@ -483,9 +495,20 @@ class ImageGenDispatcher {
     List<Map<String, String>> references,
     String? instructionAspectRatio,
     String? instructionImageSize, {
+    String? instructionNegativePrompt,
     CancelToken? cancelToken,
   }) async {
     final images = _imagesOf(references);
+    // NovelAI reads the whole prompt as tags: quality tags as a suffix, never
+    // the `[STYLE: ...]` wrapper the service leaves out for this family.
+    final novelAi = RoutMyConstants.isNovelAiModel(settings.routmyModel)
+        ? RoutmyNovelAiOptions.fromNovelAi(
+            settings.novelai,
+            checkpoint: RoutMyConstants.novelAiCheckpoint(settings.routmyModel),
+            instructionNegativePrompt: instructionNegativePrompt,
+          )
+        : null;
+    final labeledPrompt = imagePromptWithReferenceLabels(prompt, references);
     final owner = routmyCredentials;
     if (owner == null)
       throw StateError('Native rout.my credential owner unavailable');
@@ -505,7 +528,15 @@ class ImageGenDispatcher {
                   apiKey: apiKey,
                   model: settings.routmyModel,
                   // References have no captions — name them in the prompt.
-                  prompt: imagePromptWithReferenceLabels(prompt, references),
+                  prompt: novelAi == null
+                      ? labeledPrompt
+                      : RoutmyNovelAiOptions.positivePrompt(
+                          labeledPrompt,
+                          checkpoint: RoutMyConstants.novelAiCheckpoint(
+                            settings.routmyModel,
+                          ),
+                          qualityToggle: settings.novelai.qualityToggle,
+                        ),
                   aspectRatio: _validOverride(
                     instructionAspectRatio,
                     RoutMyConstants.aspectRatios,
@@ -518,6 +549,7 @@ class ImageGenDispatcher {
                   ),
                   quality: settings.routmyQuality,
                   referenceImages: images,
+                  novelAi: novelAi,
                   cancelToken: cancelToken,
                 ),
       );

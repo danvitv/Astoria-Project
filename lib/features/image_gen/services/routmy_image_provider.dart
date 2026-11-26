@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import 'routmy_novelai_options.dart';
 import 'image_gen_http.dart';
 import '../image_gen_models.dart';
 
@@ -27,9 +28,23 @@ class RoutmyImageProvider {
     required String imageSize,
     required String quality,
     List<String>? referenceImages,
+    RoutmyNovelAiOptions? novelAi,
     CancelToken? cancelToken,
   }) async {
     final hasRefs = referenceImages != null && referenceImages.isNotEmpty;
+
+    // rout.my's NovelAI edits are image-to-image: there is no character
+    // reference, so pictures are never sent for this family.
+    if (RoutMyConstants.isNovelAiModel(model)) {
+      return _generateNovelAi(
+        apiKey: apiKey,
+        model: model,
+        prompt: prompt,
+        aspectRatio: aspectRatio,
+        options: novelAi ?? const RoutmyNovelAiOptions(),
+        cancelToken: cancelToken,
+      );
+    }
 
     // References are documented only on `/v1/images/edits`, which the catalog
     // advertises only for the edit-capable models. The provider still checks
@@ -90,6 +105,33 @@ class RoutmyImageProvider {
     checkCurrent?.call();
     final json = await _http.post(
       url: url,
+      apiKey: apiKey,
+      body: body,
+      cancelToken: cancelToken,
+    );
+    checkCurrent?.call();
+    return _extractImageBytes(json, cancelToken: cancelToken);
+  }
+
+  /// NovelAI protocol on the generation route: `size`, negative prompt and
+  /// sampler fields instead of `image_config` / `quality`.
+  Future<Uint8List> _generateNovelAi({
+    required String apiKey,
+    required String model,
+    required String prompt,
+    required String aspectRatio,
+    required RoutmyNovelAiOptions options,
+    CancelToken? cancelToken,
+  }) async {
+    final body = options.requestBody(
+      model: model,
+      prompt: prompt,
+      aspectRatio: aspectRatio,
+    );
+
+    checkCurrent?.call();
+    final json = await _http.post(
+      url: '$baseUrl/v1/images/generations',
       apiKey: apiKey,
       body: body,
       cancelToken: cancelToken,

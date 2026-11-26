@@ -22,6 +22,7 @@ import 'package:glaze_flutter/features/image_gen/image_gen_models.dart';
 import 'package:glaze_flutter/features/image_gen/image_gen_provider.dart';
 import 'package:glaze_flutter/features/image_gen/services/image_gen_connection_service.dart';
 import 'package:glaze_flutter/features/image_gen/widgets/model_fields.dart';
+import 'package:glaze_flutter/features/image_gen/widgets/novelai_fields.dart';
 import 'package:glaze_flutter/features/image_gen/widgets/openrouter_fields.dart';
 import 'package:glaze_flutter/features/image_gen/widgets/image_openrouter_key_field.dart';
 import 'package:glaze_flutter/features/image_gen/widgets/image_novelai_key_field.dart';
@@ -1121,6 +1122,85 @@ void main() {
     expect(seedream, hasLength(3));
     expect(generic, hasLength(4));
   });
+
+  test(
+    'rout.my NovelAI drops the resolution and quality rows it has no use for',
+    () {
+      List<Widget> fields(String model) => buildRoutmyModelFields(
+        ImageGenSettings(routmyModel: model),
+        isPublicText: (_) => true,
+        isFetching: false,
+        onFetchModels: () {},
+        onUpdate: (_) {},
+        showOptions:
+            <T>({
+              required title,
+              required items,
+              required labelBuilder,
+              required isSelected,
+              required onSelected,
+            }) {},
+      );
+
+      final novelAi = fields('novelai/nai-diffusion-4-5-full');
+
+      // Model (inside its row, beside the fetch button) and aspect ratio only:
+      // the canvas follows the ratio.
+      expect(novelAi, hasLength(2));
+      expect(novelAi.first, isA<Row>());
+      expect((novelAi[1] as MenuSelectorItem).label, 'Aspect Ratio');
+    },
+  );
+
+  test(
+    'rout.my NovelAI sampling rows edit the NovelAI values they are sent from',
+    () {
+      const stored = NovelAIImageSettings(
+        sampler: 'k_dpm_2',
+        noiseSchedule: 'polyexponential',
+        ucPreset: 'light',
+      );
+      ImageGenSettings? update;
+      final rows = buildRoutmyNovelAiFields(
+        const ImageGenSettings(
+          routmyModel: 'novelai/nai-diffusion-4-5-full',
+          novelai: stored,
+        ),
+        onUpdate: (value) => update = value,
+        showOptions:
+            <T>({
+              required title,
+              required items,
+              required labelBuilder,
+              required isSelected,
+              required onSelected,
+            }) {},
+      );
+
+      final selectors = rows.whereType<MenuSelectorItem>().toList();
+      final sampler = selectors.first;
+      final schedule = selectors[1];
+      // Stored values rout.my does not document show what the request carries.
+      expect(sampler.currentValue, 'Euler Ancestral');
+      expect(schedule.currentValue, 'karras');
+      // Documented lists only; variety boost is a native-only switch.
+      expect(rows.whereType<MenuSwitchItem>().map((row) => row.label), [
+        'Add quality tags',
+      ]);
+      expect(
+        rows.whereType<ImageGenTextFieldItem>().map((row) => row.label),
+        containsAll(['Negative prompt', 'Steps', 'Prompt guidance', 'Seed']),
+      );
+
+      rows
+          .whereType<ImageGenTextFieldItem>()
+          .firstWhere((row) => row.label == 'Negative prompt')
+          .onChanged('lowres, comic');
+      // The gesture reaches the shared NovelAI settings, nothing else.
+      expect(update!.routmyModel, 'novelai/nai-diffusion-4-5-full');
+      expect(update!.novelai.negativePrompt, 'lowres, comic');
+    },
+  );
 
   test(
     'original model rows and deferred picker labels/selections consult native public-text custody',

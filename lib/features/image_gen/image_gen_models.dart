@@ -347,7 +347,12 @@ abstract class ImageGenSettings with _$ImageGenSettings {
   /// Reference support of the selected rout.my model: the fetched catalog when
   /// it knows the model (its `endpoints` decide), the shipped classification
   /// otherwise.
+  ///
+  /// The catalog lists NovelAI as edit-capable, but its edits are image-to-image
+  /// — a base picture to redraw, not a character reference — so the UI never
+  /// offers the reference library for that family.
   bool get routmySupportsReferences {
+    if (RoutMyConstants.isNovelAiModel(routmyModel)) return false;
     for (final model in routmyModels) {
       if (model.id == routmyModel) return model.supportsEdits;
     }

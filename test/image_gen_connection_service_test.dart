@@ -3395,6 +3395,67 @@ void main() {
     }
 
     test(
+      'dispatcher sends NovelAI through the generation route with NovelAI fields',
+      () async {
+        final credentials = owner();
+        final reply = _RoutmyAdapter(
+          (_) => (status: 200, body: '{"data":[{"b64_json":"cG5n"}]}'),
+        );
+        dio.httpClientAdapter = reply;
+        final dispatcher = ImageGenDispatcher(
+          routmyCredentials: credentials,
+          routmyClientFactory: (origin, check) => RoutmyImageProvider(
+            baseUrl: origin,
+            checkCurrent: check,
+            http: ImageGenHttp(dio: dio),
+          ),
+        );
+        final bytes = await dispatcher.generate(
+          settings: settings.copyWith(
+            routmyModel: 'novelai/nai-diffusion-4-5-full',
+            routmyAspectRatio: '9:16',
+            routmyImageSize: '4K',
+            routmyQuality: 'hd',
+            // `k_dpm_2` and `exponential` are native-only: rout.my documents
+            // neither, so the documented defaults travel instead.
+            novelai: const NovelAIImageSettings(
+              steps: 28,
+              scale: 6,
+              sampler: 'k_dpm_2',
+              noiseSchedule: 'exponential',
+              negativePrompt: 'blurry',
+              ucPreset: NovelAIConstants.ucPresetNone,
+            ),
+          ),
+          prompt: '1girl, solo',
+          // rout.my's NovelAI edits are image-to-image: no picture is sent.
+          references: [
+            {'image': 'cG5n'},
+          ],
+          llmEndpoint: '',
+          llmApiKey: '',
+          instructionNegativePrompt: 'watermark',
+        );
+        final request = reply.requests.single;
+        expect(bytes, utf8.encode('png'));
+        expect(request.uri.path, '/v1/images/generations');
+        expect(request.headers['Authorization'], 'Bearer $legacy');
+        expect(request.data, {
+          'model': 'novelai/nai-diffusion-4-5-full',
+          // The web UI's quality tags, no [STYLE: ...] wrapper.
+          'prompt': '1girl, solo, very aesthetic, masterpiece, no text',
+          'n': 1,
+          'size': '768x1344',
+          'negative_prompt': 'blurry, watermark',
+          'steps': 28,
+          'scale': 6.0,
+          'sampler': 'k_euler_ancestral',
+          'noise_schedule': 'karras',
+        });
+      },
+    );
+
+    test(
       'check consumer uses native image key on explicit authenticated route',
       () async {
         final service = ImageGenConnectionService(

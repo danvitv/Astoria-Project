@@ -275,6 +275,7 @@ class ImageGenService {
         recentImageContexts: recentImageContexts,
         instructionAspectRatio: instruction['aspect_ratio'] as String?,
         instructionImageSize: instruction['image_size'] as String?,
+        instructionNegativePrompt: instruction['negative_prompt'] as String?,
         cancelToken: cancelToken,
       );
       if (cancelToken?.isCancelled == true || !ownsPublication())
@@ -313,7 +314,8 @@ class ImageGenService {
   ///
   /// [tagStyle] is the `style` field of the image tag; the active style from
   /// the style library overrides it, and with "no style" selected it is used
-  /// as written.
+  /// as written. [instructionNegativePrompt] is the tag's `negative_prompt`
+  /// field, which only the NovelAI routes read.
   Future<Uint8List> generateImage({
     required ImageGenSettings settings,
     required String prompt,
@@ -326,6 +328,7 @@ class ImageGenService {
     List<String>? recentImageContexts,
     String? instructionAspectRatio,
     String? instructionImageSize,
+    String? instructionNegativePrompt,
     CancelToken? cancelToken,
     LlmCaptureContext? captureContext,
   }) async {
@@ -414,6 +417,8 @@ class ImageGenService {
       // would reach the sampler verbatim.
       wrapStyle:
           !(settings.apiType == ImageGenApiType.novelai ||
+              (settings.apiType == ImageGenApiType.routmy &&
+                  RoutMyConstants.isNovelAiModel(settings.routmyModel)) ||
               (isNaistera &&
                   NaisteraConstants.isNovelAIModel(settings.naisteraModel))),
     );
@@ -444,6 +449,7 @@ class ImageGenService {
       llmApiKey: llmApiKey,
       instructionAspectRatio: instructionAspectRatio,
       instructionImageSize: instructionImageSize,
+      instructionNegativePrompt: instructionNegativePrompt,
       cancelToken: cancelToken,
       captureContext: captureContext,
       retainedNaisteraPublicGuard: publicNaistera,
