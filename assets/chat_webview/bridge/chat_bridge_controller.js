@@ -693,43 +693,59 @@ export class Bridge {
     this._ensureHeaderReachable();
   }
 
-  /* Runs [fn] with the placeholder lifted out, then puts it back at the tail.
+  // A new persisted assistant row can replace a placeholder Flutter has
+  // already retired. It is the same reply for a reader anchored inside it.
+  _streamingReplacementId(message) {
+    if (this._placeholderActive || !this.virtualList.hasMessage(STREAMING_ID)) return null;
+    return message?.isAssistant && !message.isTyping && !this.virtualList.hasMessage(message.id)
+      ? message.id
+      : null;
+  }
+
+  /* Runs [fn] with the placeholder lifted out, then puts it back if still live.
    * Every batch append goes through here: `virtualList.append` lands after
    * whatever is currently last, so a persisted message arriving mid-generation
    * would otherwise render *below* the bubble that is still typing. */
-  _keepingPlaceholderLast(fn) {
+  _keepingPlaceholderLast(fn, lastMessage) {
+    const vl = this.virtualList;
+    const replyId = this._streamingReplacementId(lastMessage);
+    const anchor = replyId && !vl.followsBottom ? vl.captureAnchor() : null;
     const el = this._detachStreamingPlaceholder();
     try {
       fn();
     } finally {
-      this._reattachStreamingPlaceholder(el);
+      // The falling edge may have started an exit animation for the streamed
+      // reply. Don't append that duplicate underneath its durable replacement.
+      if (this._placeholderActive) this._reattachStreamingPlaceholder(el);
     }
+    if (replyId) vl.itemMap.get(replyId)?.el.classList.remove('msg-appear');
+    if (anchor?.id === STREAMING_ID) vl.restoreAnchor({ id: replyId, offset: anchor.offset });
   }
 
   /* ---------- Message list API ---------- */
   setMessages(messagesJson, preserveScroll = false) {
     this.flush();
+    const vl = this.virtualList;
+    const messages = JSON.parse(messagesJson);
+    const replyId = this._streamingReplacementId(messages[messages.length - 1]);
+    // Take the scroll snapshot before detaching the tail: that can clamp
+    // scrollTop to the old persisted history. A durable reply can arrive as a
+    // full batch, not just an append (e.g. persistence rematerialized the
+    // preceding messages). At the end, preserve the end, not an old row.
+    const followBottom = preserveScroll && vl.followsBottom;
+    const anchor = preserveScroll && !followBottom ? vl.captureAnchor() : null;
     // A full re-render drops the placeholder while Flutter still believes it
     // is on screen — every following delta would then update a node that no
-    // longer exists and the reply would stream into nothing. Carry it across.
+    // longer exists and the reply would stream into nothing. Carry only a live
+    // placeholder, not one whose removal is already animating out.
     // `clearAll` runs as its own call right before this one on the re-render
     // path, so it parks the element here for us to pick up.
-    const carriedPlaceholder =
-      this._detachStreamingPlaceholder() || this._parkedPlaceholder || null;
+    const detached = this._detachStreamingPlaceholder();
+    const carriedPlaceholder = this._placeholderActive
+      ? detached || this._parkedPlaceholder
+      : null;
     this._parkedPlaceholder = null;
-    // Carrying one across says it is still live. Not carrying one says
-    // nothing: the node may simply have been lost, which is the case the
-    // re-create branch in _executeUpdateMessage exists for. Only removeMessage,
-    // retireTypingPlaceholder and a chat-replacing clearAll retire the
-    // placeholder — and the first inference only holds because Flutter retires
-    // a leftover before the setMessages that reopens a chat, so what is
-    // carried here is always a bubble some run is still streaming into.
-    if (carriedPlaceholder) this._placeholderActive = true;
     this._suppressLoadMore = true;
-    // When re-rendering in place (e.g. a preset switch changes display regexes),
-    // remember the current reading position so the batch replace below doesn't
-    // yank the chat back to the top/bottom.
-    const anchor = preserveScroll ? this.virtualList.captureAnchor() : null;
     // A roster/regex refresh replaces every section. Carry the in-progress
     // source draft across it; the provider still names the same active editor.
     const container = document.getElementById('chat-container') || document.body;
@@ -743,22 +759,28 @@ export class Bridge {
     }
 
     this.renderer.resetDateTracking();
-    const messages = JSON.parse(messagesJson);
-
     const ids = [];
     const elements = [];
     for (const msg of messages) {
       const rendered = this.renderer.renderMessage(msg);
       for (const el of rendered) {
         const id = el.dataset.messageId || `__date_${el.dataset.dateSeparator || Date.now()}`;
+        // Repaint existing rows in place, not as newly arrived messages.
+        // Their entrance transform also distorts the rect used to restore the
+        // reader's anchor and interferes with native scroll anchoring.
+        if (id === replyId || (preserveScroll && vl.hasMessage(id))) el.classList.remove('msg-appear');
         ids.push(id);
         elements.push(el);
       }
     }
 
-    this.virtualList.setMessagesBatch(ids, elements);
+    vl.setMessagesBatch(ids, elements);
     this._reattachStreamingPlaceholder(carriedPlaceholder);
-    if (anchor) this.virtualList.restoreAnchor(anchor);
+    if (followBottom) vl.smartScroll();
+    else if (anchor) vl.restoreAnchor({
+      id: anchor.id === STREAMING_ID && replyId ? replyId : anchor.id,
+      offset: anchor.offset,
+    });
     if (preserveScroll && editingId && this.virtualList.itemMap.has(editingId)) {
       const newSection = this.virtualList.itemMap.get(editingId).el;
       this._editController.startEdit(editingId, (pos) => {
@@ -790,7 +812,7 @@ export class Bridge {
       this._placeholderActive = true;
       this._renderAndAppend(msg);
     } else {
-      this._keepingPlaceholderLast(() => this._renderAndAppend(msg));
+      this._keepingPlaceholderLast(() => this._renderAndAppend(msg), msg);
     }
     // No scroll of its own: `virtualList.append` already follows the end when
     // the reader is parked there (or when a send armed the pending follow), and
@@ -804,7 +826,7 @@ export class Bridge {
     const messages = JSON.parse(messagesJson);
     this._keepingPlaceholderLast(() => {
       messages.forEach(msg => this._renderAndAppend(msg));
-    });
+    }, messages[messages.length - 1]);
     this._imgGenTimer.ensureRunning();
   }
 

@@ -163,7 +163,10 @@ void main() {
           'if (this.mounted && this._pinnedToBottom) this.smartScroll()',
         ),
       );
-      expect(virtualScrollJs, contains('if (!this._pinnedToBottom) return'));
+      expect(
+        virtualScrollJs,
+        contains('if (!this._pinnedToBottom || this._insetGlide) return'),
+      );
     });
 
     test('the streaming follow detaches on any upward scroll', () {
@@ -3016,13 +3019,16 @@ void main() {
       final setIdx = bridgeControllerJs.indexOf(
         'setMessages(messagesJson, preserveScroll = false) {',
       );
+      final setBody = _extractBlockBody(bridgeControllerJs, setIdx);
       expect(
-        _extractBlockBody(bridgeControllerJs, setIdx),
-        contains('if (carriedPlaceholder) this._placeholderActive = true'),
+        setBody,
+        contains('const carriedPlaceholder = this._placeholderActive'),
+      );
+      expect(
+        setBody,
+        isNot(contains('this._placeholderActive = true')),
         reason:
-            'a re-render that carries one says it is live; one that does not '
-            'says nothing — the node may simply have been lost, which is what '
-            'the re-create branch is for',
+            'a batch can carry a live bubble, but never revive a retiring one',
       );
     });
   });
