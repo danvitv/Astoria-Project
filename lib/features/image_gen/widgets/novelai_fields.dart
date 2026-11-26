@@ -27,13 +27,29 @@ List<Widget> buildNovelAiModelFields(
 
   void update(NovelAIImageSettings next) => onUpdate(s.copyWith(novelai: next));
 
-  final resolutionLabel = NovelAIConstants.resolutionPresets
-      .firstWhere(
-        (preset) => preset.$2 == config.width && preset.$3 == config.height,
-        orElse: () =>
-            ('${config.width}x${config.height}', config.width, config.height),
-      )
-      .$1;
+  final presetAspect = NovelAIConstants.aspectRatioFor(
+    config.width,
+    config.height,
+  );
+  final sizeTier = NovelAIConstants.sizeTierFor(config.width, config.height);
+  final isPresetSize = presetAspect != null;
+  final customSize = '${config.width}x${config.height}';
+
+  String sizeLabel(String tier) {
+    final name = NovelAIConstants.sizeTiers
+        .firstWhere((item) => item.$1 == tier)
+        .$2;
+    final size = NovelAIConstants.sizeFor(
+      tier,
+      presetAspect ?? NovelAIConstants.defaultAspectRatio,
+    );
+    return '$name (${size.$1}x${size.$2})';
+  }
+
+  String aspectLabel(String aspect) {
+    final size = NovelAIConstants.sizeFor(sizeTier, aspect);
+    return '$aspect (${size.$1}x${size.$2})';
+  }
 
   return [
     Row(
@@ -71,15 +87,35 @@ List<Widget> buildNovelAiModelFields(
     ),
     MenuSelectorItem(
       label: 'Resolution',
-      currentValue: resolutionLabel,
-      onTap: () => showOptions<(String, int, int)>(
+      currentValue: isPresetSize ? sizeLabel(sizeTier) : 'Custom ($customSize)',
+      onTap: () => showOptions<String>(
         title: 'Resolution',
-        items: NovelAIConstants.resolutionPresets,
-        labelBuilder: (preset) => preset.$1,
-        isSelected: (preset) =>
-            config.width == preset.$2 && config.height == preset.$3,
-        onSelected: (preset) =>
-            update(config.copyWith(width: preset.$2, height: preset.$3)),
+        items: NovelAIConstants.sizeTiers.map((tier) => tier.$1).toList(),
+        labelBuilder: sizeLabel,
+        isSelected: (tier) => isPresetSize && sizeTier == tier,
+        onSelected: (tier) {
+          final size = NovelAIConstants.sizeFor(
+            tier,
+            presetAspect ?? NovelAIConstants.defaultAspectRatio,
+          );
+          update(config.copyWith(width: size.$1, height: size.$2));
+        },
+      ),
+    ),
+    MenuSelectorItem(
+      label: 'Aspect Ratio',
+      currentValue: isPresetSize
+          ? aspectLabel(presetAspect)
+          : 'Custom ($customSize)',
+      onTap: () => showOptions<String>(
+        title: 'Aspect Ratio',
+        items: NovelAIConstants.aspectRatios,
+        labelBuilder: aspectLabel,
+        isSelected: (aspect) => presetAspect == aspect,
+        onSelected: (aspect) {
+          final size = NovelAIConstants.sizeFor(sizeTier, aspect);
+          update(config.copyWith(width: size.$1, height: size.$2));
+        },
       ),
     ),
     ...buildNovelAiSamplingFields(

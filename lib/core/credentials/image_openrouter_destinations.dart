@@ -59,6 +59,13 @@ final class ImageOpenRouterDestinations {
   /// published or used as a rewritten download URL.
   static bool knownSecretFreeValue(SecretRedactor policy, String value) {
     if (!policy.isKnownSecretFree(value)) return false;
+    // Component decoding can only change a value that carries an escape, and
+    // query decoding additionally turns `+` into a space. Dart's decoders also
+    // reject non-ASCII text, so inspect such values as the identity instead of
+    // failing every label that is merely not English.
+    if (!value.contains('%')) {
+      return policy.isKnownSecretFree(value.replaceAll('+', ' '));
+    }
     try {
       // A public scalar may contain a literal percent sign alongside encoded
       // fields. Escape only that inspection ambiguity; never rewrite the value.

@@ -372,14 +372,70 @@ class NovelAIConstants {
 
   static const noiseSchedules = ['karras', 'exponential', 'polyexponential'];
 
-  /// (label, width, height)
-  static const resolutionPresets = [
-    ('Portrait · 832x1216', 832, 1216),
-    ('Landscape · 1216x832', 1216, 832),
-    ('Square · 1024x1024', 1024, 1024),
-    ('Large portrait · 1024x1536', 1024, 1536),
-    ('Large landscape · 1536x1024', 1536, 1024),
+  /// Size tiers and aspect ratios of the NovelAI image screen, with the
+  /// dimensions the SillyTavern Inline Image Generation extension sends for
+  /// them. The tier is derived from the configured `width` x `height`.
+  /// (id, label)
+  static const sizeTiers = [
+    ('small', 'Small'),
+    ('normal', 'Normal'),
+    ('big', 'Big'),
   ];
+
+  static const aspectRatios = ['1:1', '2:3', '3:2', '9:16', '16:9'];
+
+  /// Tier id → aspect ratio → (width, height).
+  static const _sizes = <String, Map<String, (int, int)>>{
+    'small': {
+      '1:1': (640, 640),
+      '2:3': (512, 768),
+      '3:2': (768, 512),
+      '9:16': (448, 832),
+      '16:9': (832, 448),
+    },
+    'normal': {
+      '1:1': (1024, 1024),
+      '2:3': (832, 1216),
+      '3:2': (1216, 832),
+      '9:16': (768, 1344),
+      '16:9': (1344, 768),
+    },
+    'big': {
+      '1:1': (1472, 1472),
+      '2:3': (1024, 1536),
+      '3:2': (1536, 1024),
+      '9:16': (1088, 1920),
+      '16:9': (1920, 1088),
+    },
+  };
+
+  static const defaultSizeTier = 'normal';
+  static const defaultAspectRatio = '2:3';
+
+  /// The dimensions of a size tier and aspect ratio. An unknown pair gives the
+  /// default one instead of a size NovelAI would reject.
+  static (int, int) sizeFor(String tier, String aspect) =>
+      _sizes[tier]?[aspect] ?? _sizes[defaultSizeTier]![defaultAspectRatio]!;
+
+  /// The size tier of a configured resolution, or the default tier when the
+  /// resolution is not one of [sizeFor].
+  static String sizeTierFor(int width, int height) => _sizes.entries
+      .firstWhere(
+        (tier) => tier.value.containsValue((width, height)),
+        orElse: () => const MapEntry(defaultSizeTier, {}),
+      )
+      .key;
+
+  /// The aspect ratio of a configured resolution, or null when the resolution
+  /// is not one of [sizeFor].
+  static String? aspectRatioFor(int width, int height) {
+    for (final tier in _sizes.values) {
+      for (final entry in tier.entries) {
+        if (entry.value == (width, height)) return entry.key;
+      }
+    }
+    return null;
+  }
 
   /// (id, label, wire index). The wire `ucPreset` is 0-3; the preset text is
   /// merged into `negative_prompt` by the client, matching the web UI. `none`
@@ -617,24 +673,30 @@ class NovelAIConstants {
     return (1472, 1472);
   }
 
-  /// Maps a per-tag aspect ratio onto a preset resolution, or null when the
+  /// Maps a per-tag aspect ratio onto the [tier] resolution, or null when the
   /// ratio has no equivalent — the configured resolution is then used.
-  static (int, int)? sizeForAspect(String? aspect) {
-    switch ((aspect ?? '').trim()) {
-      case '1:1':
-        return (1024, 1024);
+  ///
+  /// The five [aspectRatios] take their exact dimensions; wider and taller
+  /// ratios keep the nearest portrait / landscape size of the tier.
+  static (int, int)? sizeForAspect(
+    String? aspect, {
+    String tier = defaultSizeTier,
+  }) {
+    final ratio = (aspect ?? '').trim();
+    final sizes = _sizes[tier] ?? _sizes[defaultSizeTier]!;
+    final exact = sizes[ratio];
+    if (exact != null) return exact;
+    final portrait = sizes['2:3']!;
+    final landscape = sizes['3:2']!;
+    switch (ratio) {
       case '3:4':
-      case '2:3':
-      case '9:16':
       case '1:2':
       case '10:24':
-        return (832, 1216);
+        return portrait;
       case '4:3':
-      case '3:2':
-      case '16:9':
       case '2:1':
       case '24:10':
-        return (1216, 832);
+        return landscape;
       default:
         return null;
     }

@@ -44,13 +44,16 @@ class NovelAIImageProvider {
     );
 
     final size =
-        NovelAIConstants.sizeForAspect(instructionAspectRatio) ??
+        NovelAIConstants.sizeForAspect(
+          instructionAspectRatio,
+          tier: NovelAIConstants.sizeTierFor(settings.width, settings.height),
+        ) ??
         (settings.width, settings.height);
 
     final parameters = <String, dynamic>{
       'params_version': NovelAIConstants.isV5(model) ? 4 : 3,
-      'width': size.$1.clamp(64, 1600),
-      'height': size.$2.clamp(64, 1600),
+      'width': size.$1.clamp(64, 1920),
+      'height': size.$2.clamp(64, 1920),
       'scale': settings.scale.clamp(0, 10),
       'sampler': settings.sampler,
       'steps': settings.steps.clamp(1, 50),

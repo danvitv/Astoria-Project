@@ -306,8 +306,27 @@ void main() {
 
       final body = jsonDecode(bodies.single) as Map<String, dynamic>;
       final params = body['parameters'] as Map<String, dynamic>;
-      expect(params['width'], 1216);
-      expect(params['height'], 832);
+      // 16:9 at the configured Normal size tier.
+      expect(params['width'], 1344);
+      expect(params['height'], 768);
+
+      // A tag aspect keeps the configured size tier.
+      await NovelAIImageProvider().generate(
+        apiKey: 'tok',
+        settings: NovelAIImageSettings(
+          endpoint: _endpoint(server),
+          model: 'nai-diffusion-4-5-full',
+          width: 448,
+          height: 832,
+        ),
+        prompt: 'a cat',
+        instructionAspectRatio: '16:9',
+      );
+      final small =
+          (jsonDecode(bodies.last) as Map<String, dynamic>)['parameters']
+              as Map<String, dynamic>;
+      expect(small['width'], 832);
+      expect(small['height'], 448);
     });
 
     test('accepts the official JSON image response', () async {
@@ -560,11 +579,31 @@ void main() {
       );
     });
 
-    test('maps aspect ratios onto resolutions', () {
+    test('maps aspect ratios onto the selected size tier', () {
       expect(NovelAIConstants.sizeForAspect('1:1'), (1024, 1024));
-      expect(NovelAIConstants.sizeForAspect('9:16'), (832, 1216));
-      expect(NovelAIConstants.sizeForAspect('16:9'), (1216, 832));
+      expect(NovelAIConstants.sizeForAspect('2:3'), (832, 1216));
+      expect(NovelAIConstants.sizeForAspect('9:16'), (768, 1344));
+      expect(NovelAIConstants.sizeForAspect('16:9'), (1344, 768));
+      // Ratios without an exact size keep the nearest portrait / landscape one.
+      expect(NovelAIConstants.sizeForAspect('3:4'), (832, 1216));
       expect(NovelAIConstants.sizeForAspect('21:9'), isNull);
+      expect(NovelAIConstants.sizeForAspect(null), isNull);
+      expect(NovelAIConstants.sizeForAspect('9:16', tier: 'small'), (448, 832));
+      expect(NovelAIConstants.sizeForAspect('16:9', tier: 'big'), (1920, 1088));
+    });
+
+    test('size tiers and aspect ratios resolve to the sent dimensions', () {
+      for (final tier in NovelAIConstants.sizeTiers) {
+        for (final aspect in NovelAIConstants.aspectRatios) {
+          final size = NovelAIConstants.sizeFor(tier.$1, aspect);
+          expect(NovelAIConstants.sizeTierFor(size.$1, size.$2), tier.$1);
+          expect(NovelAIConstants.aspectRatioFor(size.$1, size.$2), aspect);
+        }
+      }
+      // A resolution outside the table is custom, not a broken selection.
+      expect(NovelAIConstants.sizeTierFor(1000, 1000), 'normal');
+      expect(NovelAIConstants.aspectRatioFor(1000, 1000), isNull);
+      expect(NovelAIConstants.sizeFor('unknown', '9:16'), (832, 1216));
     });
   });
 }
