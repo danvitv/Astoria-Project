@@ -4,16 +4,20 @@ import 'dart:io';
 import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as p;
 
+import '../../db/app_db.dart';
 import '../../db/repositories/backup_export_repo.dart';
+import '../../db/repositories/lorebook_manifest_storage.dart';
 import '../../db/repositories/ledger_reconciliation_run_repo.dart';
 import 'backup_secrets.dart';
 
 /// Runs entirely in a backup isolate. No platform channels or UI state.
 final class BackupArchiveWriter {
-  BackupArchiveWriter(this._repo, this._reconciliation);
+  BackupArchiveWriter(this._repo, this._reconciliation, AppDatabase db)
+    : _manifests = LorebookManifestStorage(db);
 
   final BackupExportRepo _repo;
   final LedgerReconciliationRunRepo _reconciliation;
+  final LorebookManifestStorage _manifests;
   static const _compressInMemoryBytes = 4 * 1024 * 1024;
 
   Future<String> build({
@@ -101,9 +105,16 @@ final class BackupArchiveWriter {
       final sink = _BackupFileSink(file);
       await for (final rows in _repo.pages(table)) {
         for (final row in rows) {
-          final wireRow = table == 'ledger_reconciliation_effects'
-              ? await _readReconciliationEffect(row['run_id'] as String)
-              : row;
+          // The backup carries logical rows: a reader of an older app, or of
+          // a database without the snapshots, must not depend on this one.
+          final wireRow = switch (table) {
+            'ledger_reconciliation_effects' =>
+              await _readReconciliationEffect(row['run_id'] as String),
+            'lorebook_use_manifests' ||
+            'lorebook_use_manifest_entries' =>
+              await _manifests.logicalRawRow(table, row),
+            _ => row,
+          };
           final data = includeApiKeys
               ? wireRow
               : BackupSecrets.stripRow(table, wireRow);

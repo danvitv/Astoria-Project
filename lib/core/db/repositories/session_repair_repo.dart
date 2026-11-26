@@ -11,6 +11,7 @@ import '../app_db.dart';
 import '../database_transaction_guard.dart';
 import '../models/session_repair.dart';
 import 'ledger_reconciliation_run_repo.dart';
+import 'lorebook_manifest_storage.dart';
 import 'reconciliation_state_codec.dart';
 import 'support_repo.dart';
 import 'tracker_repo.dart';

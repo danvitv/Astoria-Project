@@ -323,7 +323,28 @@ final class _RepairRawStore {
         );
       }
     }
-    return _RepairSlice(table, column, id, rows.map((r) => r.data).toList());
+    var data = [for (final row in rows) row.data];
+    // A repair image carries logical rows only: it is restored into another
+    // database, which does not have this one's entry snapshots.
+    if (identical(table, db.lorebookUseManifests)) {
+      final storage = LorebookManifestStorage(db);
+      final logical = <Map<String, Object?>>[];
+      for (final stored in data) {
+        final json = await checked(
+          current,
+          () async => storage.logicalManifestJson(
+            await table.map(stored) as LorebookUseManifestRow,
+          ),
+        );
+        _repairRequire(
+          utf8.encode(json).length <= maxRowBytes,
+          SessionRepairIssue.oversized,
+        );
+        logical.add({...stored, 'manifest_json': json});
+      }
+      data = logical;
+    }
+    return _RepairSlice(table, column, id, data);
   }
 
   Future<_RepairImage> capture(

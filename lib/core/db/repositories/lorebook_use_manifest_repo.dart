@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 
 import '../app_db.dart';
 import '../../llm/prompt/exact_lorebook_manifest.dart';
+import 'lorebook_manifest_storage.dart';
 
 /// The authoritative message variation anchor. It is independent of prompt or
 /// manifest hashes: one variation has exactly one immutable canonical manifest.
@@ -66,6 +67,8 @@ class LorebookUseManifestRepo {
   const LorebookUseManifestRepo(this._db);
   final AppDatabase _db;
 
+  LorebookManifestStorage get _storage => LorebookManifestStorage(_db);
+
   /// Inserts an anchor once. Replays are accepted only when canonical payload,
   /// hashes, schema version, timestamp, and every derived entry are identical.
   Future<void> insertGenerationManifest({
@@ -76,8 +79,10 @@ class LorebookUseManifestRepo {
   }) async {
     final canonical = _verifyCanonicalManifest(manifest, entries);
     final existing = await manifestFor(identity);
+    final storage = _storage;
     if (existing != null) {
-      if (existing.manifestJson != canonical.manifestJson ||
+      if (await storage.logicalManifestJson(existing) !=
+              canonical.manifestJson ||
           existing.manifestHash != canonical.manifestHash ||
           existing.manifestSchemaVersion != canonical.manifestSchemaVersion ||
           existing.finalPromptHash != canonical.finalPromptHash ||
@@ -88,45 +93,34 @@ class LorebookUseManifestRepo {
         );
       }
       final stored = await getEvidence(identity);
-      if (!_sameEntries(stored, canonical.entries)) {
+      if (!await _sameEntries(stored, canonical.entries)) {
         throw const LorebookUseManifestIntegrityConflict(
           'derived entry replay differs from the immutable manifest',
         );
       }
       return;
     }
-    await _db
-        .into(_db.lorebookUseManifests)
-        .insert(
-          LorebookUseManifestsCompanion.insert(
-            sessionId: identity.sessionId,
-            messageId: identity.messageId,
-            swipeId: identity.swipeId,
-            agentSwipeId: identity.agentSwipeId,
-            manifestJson: Value(canonical.manifestJson),
-            manifestHash: Value(canonical.manifestHash),
-            manifestSchemaVersion: Value(canonical.manifestSchemaVersion),
-            finalPromptHash: Value(canonical.finalPromptHash),
-            presetSnapshotHash: Value(canonical.presetSnapshotHash),
-            createdAt: createdAt,
+    await storage.insertManifest(
+      sessionId: identity.sessionId,
+      messageId: identity.messageId,
+      swipeId: identity.swipeId,
+      agentSwipeId: identity.agentSwipeId,
+      manifestJson: canonical.manifestJson,
+      manifestHash: canonical.manifestHash,
+      manifestSchemaVersion: canonical.manifestSchemaVersion,
+      finalPromptHash: canonical.finalPromptHash,
+      presetSnapshotHash: canonical.presetSnapshotHash,
+      createdAt: createdAt,
+      entries: [
+        for (final entry in canonical.entries)
+          (
+            lorebookId: entry.lorebookId,
+            entryId: entry.entryId,
+            entryOrder: entry.entryOrder,
+            evidenceJson: entry.evidenceJson,
           ),
-        );
-    for (final entry in canonical.entries) {
-      await _db
-          .into(_db.lorebookUseManifestEntries)
-          .insert(
-            LorebookUseManifestEntriesCompanion.insert(
-              sessionId: identity.sessionId,
-              messageId: identity.messageId,
-              swipeId: identity.swipeId,
-              agentSwipeId: identity.agentSwipeId,
-              lorebookId: entry.lorebookId,
-              entryId: entry.entryId,
-              entryOrder: entry.entryOrder,
-              evidenceJson: Value(entry.evidenceJson),
-            ),
-          );
-    }
+      ],
+    );
   }
 
   /// Strictly reconstructs canonical persistence values and projections. This
@@ -288,18 +282,21 @@ class LorebookUseManifestRepo {
             ..orderBy([(row) => OrderingTerm(expression: row.entryOrder)]))
           .get();
 
-  bool _sameEntries(
+  /// Stored and replayed rows may be compact: compare logical evidence.
+  Future<bool> _sameEntries(
     List<LorebookUseManifestEntryRow> stored,
     List<LorebookUseManifestEntryInput> replay,
-  ) =>
-      stored.length == replay.length &&
-      List.generate(stored.length, (i) => i).every(
-        (i) =>
-            stored[i].lorebookId == replay[i].lorebookId &&
-            stored[i].entryId == replay[i].entryId &&
-            stored[i].entryOrder == replay[i].entryOrder &&
-            stored[i].evidenceJson == replay[i].evidenceJson,
-      );
+  ) async {
+    if (stored.length != replay.length) return false;
+    final logical = await _storage.logicalEvidence(stored);
+    return List.generate(stored.length, (i) => i).every(
+      (i) =>
+          stored[i].lorebookId == replay[i].lorebookId &&
+          stored[i].entryId == replay[i].entryId &&
+          stored[i].entryOrder == replay[i].entryOrder &&
+          logical[i] == replay[i].evidenceJson,
+    );
+  }
 
   static bool _sameEntryInputs(
     List<LorebookUseManifestEntryInput> expected,
@@ -350,9 +347,11 @@ class LorebookUseManifestRepo {
         swipeId: swipeId,
         agentSwipeId: agentSwipeId,
       );
+      final storage = _storage;
+      final sourceEntries = await getEvidence(identity);
       final existingManifest = await manifestFor(branchIdentity);
       if (existingManifest != null) {
-        if (existingManifest.manifestJson != manifest.manifestJson ||
+        if (!await storage.sameManifest(existingManifest, manifest) ||
             existingManifest.manifestHash != manifest.manifestHash ||
             existingManifest.manifestSchemaVersion !=
                 manifest.manifestSchemaVersion ||
@@ -364,53 +363,29 @@ class LorebookUseManifestRepo {
             'branch manifest replay differs from the immutable anchor',
           );
         }
-      } else {
-        await _db
-            .into(_db.lorebookUseManifests)
-            .insert(
-              LorebookUseManifestsCompanion.insert(
-                sessionId: toSessionId,
-                messageId: messageId,
-                swipeId: swipeId,
-                agentSwipeId: agentSwipeId,
-                manifestJson: Value(manifest.manifestJson),
-                manifestHash: Value(manifest.manifestHash),
-                manifestSchemaVersion: Value(manifest.manifestSchemaVersion),
-                finalPromptHash: Value(manifest.finalPromptHash),
-                presetSnapshotHash: Value(manifest.presetSnapshotHash),
-                createdAt: manifest.createdAt,
-              ),
-            );
-      }
-      final branchEntryByKey = {
-        for (final row in await getEvidence(branchIdentity))
-          (row.lorebookId, row.entryId, row.entryOrder): row,
-      };
-      for (final entry in await getEvidence(identity)) {
-        final existing =
-            branchEntryByKey[(entry.lorebookId, entry.entryId, entry.entryOrder)];
-        if (existing != null) {
-          if (existing.evidenceJson != entry.evidenceJson) {
-            throw const LorebookUseManifestIntegrityConflict(
-              'branch manifest entry replay differs from the manifest',
-            );
+        final branchEntryByKey = {
+          for (final row in await getEvidence(branchIdentity))
+            (row.lorebookId, row.entryId, row.entryOrder): row,
+        };
+        for (final entry in sourceEntries) {
+          final existing =
+              branchEntryByKey[(entry.lorebookId, entry.entryId, entry.entryOrder)];
+          if (existing != null) {
+            if (!await storage.sameEvidence(existing, entry)) {
+              throw const LorebookUseManifestIntegrityConflict(
+                'branch manifest entry replay differs from the manifest',
+              );
+            }
+            continue;
           }
-          continue;
+          await storage.insertEntryRow(entry.copyWith(sessionId: toSessionId));
         }
-        await _db
-            .into(_db.lorebookUseManifestEntries)
-            .insert(
-              LorebookUseManifestEntriesCompanion.insert(
-                sessionId: toSessionId,
-                messageId: messageId,
-                swipeId: swipeId,
-                agentSwipeId: agentSwipeId,
-                lorebookId: entry.lorebookId,
-                entryId: entry.entryId,
-                entryOrder: entry.entryOrder,
-                evidenceJson: Value(entry.evidenceJson),
-              ),
-            );
+      } else {
+        await storage.copyManifest(
+          manifest: manifest,
+          entries: sourceEntries,
+          toSessionId: toSessionId,
+        );
       }
       final acceptances =
           await (_db.select(_db.lorebookUseAcceptanceRecords)

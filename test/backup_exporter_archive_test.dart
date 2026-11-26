@@ -8,6 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/lorebook_manifest_storage.dart';
+import 'package:glaze_flutter/core/db/repositories/lorebook_use_manifest_repo.dart';
+import 'package:glaze_flutter/core/llm/prompt/exact_lorebook_manifest.dart';
+import 'package:glaze_flutter/core/models/lorebook.dart';
 import 'package:glaze_flutter/core/services/backup/archive_stream.dart';
 import 'package:glaze_flutter/core/services/backup/backup_exporter.dart';
 import 'package:glaze_flutter/core/services/backup/backup_cancel.dart';
@@ -159,6 +163,123 @@ void main() {
       expected,
     );
     expect(await LedgerReconciliationRunRepo(db).readEffect(runId), expected);
+  });
+
+  test('stored lorebook manifests export and restore as exact logical rows',
+      () async {
+    final durable = ExactLorebookManifest(
+      entries: [
+        for (var i = 0; i < 2; i++)
+          ExactLorebookManifestEntry.fromMergedEntry(
+            entry: LorebookEntry(
+              id: 'entry-$i',
+              lorebookId: 'book',
+              content: 'Lore $i "quoted" — {{user}}',
+              position: 'worldInfoBefore',
+              order: i + 1,
+            ),
+            source: 'keyword',
+            classification: 'worldInfoBefore',
+            injectionIndex: i,
+            renderedContent: 'Rendered $i',
+          ),
+      ],
+      promptProvenance: const ExactLorebookPromptProvenance(
+        characterId: 'character',
+        presetSnapshotHash: 'preset-hash',
+      ),
+      providerMessagesHash: 'final-prompt-hash',
+    );
+    final evidence = [
+      for (final entry in durable.entries) jsonEncode(entry.toJson()),
+    ];
+    await LorebookUseManifestRepo(db).insertGenerationManifest(
+      identity: const LorebookUseGenerationIdentity(
+        sessionId: sessionId,
+        messageId: 'message',
+        swipeId: 0,
+        agentSwipeId: 0,
+      ),
+      manifest: LorebookUseManifestInput(
+        manifestJson: durable.canonicalJson,
+        manifestHash: durable.canonicalHash,
+        manifestSchemaVersion: 1,
+        finalPromptHash: durable.providerMessagesHash,
+        presetSnapshotHash: durable.promptProvenance.presetSnapshotHash,
+      ),
+      createdAt: 10,
+      entries: [
+        for (var i = 0; i < durable.entries.length; i++)
+          LorebookUseManifestEntryInput(
+            lorebookId: 'book',
+            entryId: 'entry-$i',
+            entryOrder: i,
+            evidenceJson: evidence[i],
+          ),
+      ],
+    );
+    expect(
+      LorebookEntrySnapshotCodec.namesSnapshot(
+        (await db.select(db.lorebookUseManifests).getSingle()).manifestJson,
+      ),
+      isTrue,
+    );
+    final expectedManifest = {
+      ...(await db
+              .customSelect('SELECT * FROM lorebook_use_manifests')
+              .getSingle())
+          .data,
+      'manifest_json': durable.canonicalJson,
+    };
+    final expectedEntries = [
+      for (final row in await db
+          .customSelect('SELECT * FROM lorebook_use_manifest_entries')
+          .get())
+        {...row.data, 'evidence_json': evidence[row.data['entry_order'] as int]},
+    ];
+
+    final file = await BackupExporter(db, imageStorage).buildArchive(tempDir);
+    final input = InputFileStream(file.path);
+    final decoded = ZipDecoder().decodeStream(input);
+    final partial = Archive();
+    try {
+      final manifestBytes = decoded.findFile('manifest.json')!.readBytes()!;
+      partial.addFile(ArchiveFile.bytes('manifest.json', manifestBytes));
+      for (final (table, expected) in [
+        ('lorebook_use_manifests', [expectedManifest]),
+        ('lorebook_use_manifest_entries', expectedEntries),
+      ]) {
+        final path = 'tables/$table.jsonl';
+        final lines = await readArchiveFileLines(decoded.findFile(path)!).toList();
+        expect(lines.map(jsonDecode), expected);
+        partial.addFile(
+          ArchiveFile.bytes(path, utf8.encode('${lines.join('\n')}\n')),
+        );
+      }
+    } finally {
+      await decoded.clear();
+      await input.close();
+    }
+
+    // A database without any snapshot reads the restored rows as before.
+    final target = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(target.close);
+    final restore = File('${tempDir.path}/manifests.glz');
+    await restore.writeAsBytes(ZipEncoder().encode(partial));
+    await FlutterBackupImporter(target, imageStorage).importFromZipFile(
+      restore.path,
+    );
+    final restored = await target.select(target.lorebookUseManifests).getSingle();
+    expect(restored.manifestJson, durable.canonicalJson);
+    expect(
+      await LorebookManifestStorage(target).logicalManifestJson(restored),
+      durable.canonicalJson,
+    );
+    expect(
+      (await target.select(target.lorebookUseManifestEntries).get())
+          .map((row) => row.evidenceJson),
+      unorderedEquals(evidence),
+    );
   });
 
   test('cancelling restore after chat replacement preserves compact Ledger',

@@ -104,13 +104,13 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test(
-    'fresh v137 has every declared index and the historical capture contract',
+    'fresh v148 has every declared index and the historical capture contract',
     () async {
       final db = _memoryDb();
       addTearDown(db.close);
       final entities = await _integrityEntities(db);
-      expect(db.schemaVersion, 137);
-      expect(db.allTables, hasLength(61));
+      expect(db.schemaVersion, 148);
+      expect(db.allTables, hasLength(77));
       expect(
         entities.keys,
         containsAll(
@@ -157,7 +157,7 @@ void main() {
       expect(
         (await upgraded.customSelect('PRAGMA user_version').getSingle())
             .read<int>('user_version'),
-        137,
+        148,
       );
       expect(
         (await upgraded
@@ -308,6 +308,7 @@ class _HistoricalDatabase extends AppDatabase {
         'support_context_blocks': 137,
         'support_mutation_journal': 137,
         'support_reports': 137,
+        'lorebook_entry_snapshots': 148,
       };
       for (final table in allTables) {
         if ((introduced[table.actualTableName] ?? 1) > version) continue;

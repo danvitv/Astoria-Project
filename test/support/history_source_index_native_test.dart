@@ -115,8 +115,8 @@ void main() {
       final migrated = AppDatabase.fixedNativeFile(File(f.sourcePath));
       try {
         await migrated.customSelect('SELECT 1').get();
-        expect(migrated.schemaVersion, 147);
-        expect(migrated.allTables.length, 76);
+        expect(migrated.schemaVersion, 148);
+        expect(migrated.allTables.length, 77);
         final before =
             (await migrated
                     .customSelect(
@@ -237,13 +237,13 @@ void main() {
         );
         try {
           await migrated.customSelect('SELECT 1').get();
-          expect(migrated.schemaVersion, 147);
+          expect(migrated.schemaVersion, 148);
           expect(
             (await migrated.customSelect('PRAGMA user_version').getSingle())
                 .read<int>('user_version'),
-            147,
+            148,
           );
-          expect(migrated.allTables.length, 76);
+          expect(migrated.allTables.length, 77);
           expect(
             (await migrated
                     .customSelect(
@@ -251,7 +251,7 @@ void main() {
                     )
                     .getSingle())
                 .read<int>('n'),
-            77, // 76 Drift tables plus the unmanaged publication ticket.
+            78, // 77 Drift tables plus the unmanaged publication ticket.
           );
           expect(await canonical(), utf8.encode(original));
           final columns = await migrated

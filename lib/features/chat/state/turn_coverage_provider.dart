@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/db/repositories/lorebook_manifest_storage.dart';
 import '../../../core/db/repositories/lorebook_use_manifest_repo.dart';
 import '../../../core/llm/prompt/exact_lorebook_manifest.dart';
 import '../../../core/state/db_provider.dart';
@@ -36,7 +37,11 @@ final turnCoverageProvider = FutureProvider.autoDispose
       );
       if (row == null) return null;
       try {
-        final decoded = jsonDecode(row.manifestJson);
+        final decoded = jsonDecode(
+          await LorebookManifestStorage(
+            ref.watch(appDbProvider),
+          ).logicalManifestJson(row),
+        );
         if (decoded is! Map) return null;
         return ExactLorebookManifest.fromJson(Map<String, dynamic>.from(decoded));
       } catch (error, stack) {

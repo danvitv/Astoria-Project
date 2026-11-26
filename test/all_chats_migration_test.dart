@@ -280,6 +280,7 @@ void main() {
                       paused: false,
                     );
             }),
+            chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
             chatOpenCompactionRunnerProvider.overrideWithValue((
               shouldPause,
               onRebuildStart,
@@ -424,6 +425,7 @@ void main() {
                   onProgress,
                 }) async => fail('the question was not answered'),
               ),
+              chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
               chatOpenCompactionRunnerProvider.overrideWithValue((_, _) async {
                 fail('nothing was migrated');
               }),

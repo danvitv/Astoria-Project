@@ -23,6 +23,7 @@ import '../models/ledger_preset_instruction_defaults.dart';
 import '../models/studio_preset_codec.dart';
 import '../models/studio_agent_codec.dart';
 import '../models/studio_config.dart';
+import '../llm/prompt/exact_lorebook_manifest.dart';
 import '../llm/studio_controller_ontology.dart';
 import '../llm/transport/endpoint_normalizer.dart';
 import '../utils/platform_paths.dart';
@@ -52,6 +53,7 @@ part 'migrations/upgrade_v143.dart';
 part 'migrations/upgrade_v144.dart';
 part 'migrations/upgrade_v145.dart';
 part 'migrations/upgrade_v147.dart';
+part 'migrations/upgrade_v148.dart';
 
 @DriftDatabase(
   tables: [
@@ -76,6 +78,7 @@ part 'migrations/upgrade_v147.dart';
     SessionLorebookEmbeddingJobRows,
     LorebookUseManifests,
     LorebookUseManifestEntries,
+    LorebookEntrySnapshots,
     LorebookUseAcceptanceRecords,
     Embeddings,
     ChatSummaries,
@@ -322,7 +325,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 147;
+  int get schemaVersion => 148;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -376,6 +379,7 @@ class AppDatabase extends _$AppDatabase {
       await _upgradeV144(m, from);
       await _upgradeV145(m, from);
       await _upgradeV147(m, from);
+      await _upgradeV148(m, from);
       if (from < 146) await _installChatMessageStagingLifecycle();
       // Local v136 repairs missing indexes/triggers and replaces the request
       // capture trigger. Only install current-schema integrity after all

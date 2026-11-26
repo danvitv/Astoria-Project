@@ -2,6 +2,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/lorebook_manifest_storage.dart';
 import 'package:glaze_flutter/core/db/repositories/lorebook_use_manifest_repo.dart';
 import 'package:glaze_flutter/core/llm/prompt/exact_lorebook_manifest.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
@@ -43,8 +44,11 @@ void main() {
       final identity = _identity('assistant', 0, 0);
       final rows = await _manifestRows(db);
       expect(rows, hasLength(1));
-      expect(rows.single.manifestJson, manifest.canonicalJson);
       expect(rows.single.manifestHash, manifest.canonicalHash);
+      expect(
+        await LorebookManifestStorage(db).logicalManifestJson(rows.single),
+        manifest.canonicalJson,
+      );
       final evidence = await manifestRepo.getEvidence(identity);
       expect(evidence, hasLength(1));
       expect(evidence.single.lorebookId, 'book');

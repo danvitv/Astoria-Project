@@ -6,6 +6,9 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
   _ReconciliationDatabaseSource(this._db, this.sessionId);
 
   final AppDatabase _db;
+  // This source reads inside one transaction, so its snapshots cannot be
+  // released while it is open.
+  late final _manifests = LorebookManifestStorage(_db, cacheSnapshots: true);
   bool _open = true;
 
   @override
@@ -54,9 +57,17 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
           normalize: ReconciliationStateSyncStore._invalidationForSync,
         );
       case ReconciliationSection.manifests:
-        rows = _pages(_db.lorebookUseManifests, [_manifestSortKey]);
+        rows = _pages(
+          _db.lorebookUseManifests,
+          [_manifestSortKey],
+          expand: _manifests.logicalManifestRow,
+        );
       case ReconciliationSection.manifestEntries:
-        rows = _pages(_db.lorebookUseManifestEntries, [_manifestEntrySortKey]);
+        rows = _pages(
+          _db.lorebookUseManifestEntries,
+          [_manifestEntrySortKey],
+          expand: _manifests.logicalEntryRow,
+        );
       case ReconciliationSection.acceptances:
         rows = _pages(_db.lorebookUseAcceptanceRecords, ['acceptance_id']);
       case ReconciliationSection.collectors:
@@ -203,6 +214,7 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
     bool integerOrder = false,
     String? filter,
     Map<String, dynamic> Function(D row)? normalize,
+    Future<Map<String, dynamic>> Function(Map<String, dynamic> row)? expand,
   }) async* {
     // SQLite sorts only scalar keys and physical row IDs once, never all the
     // payloads, and never once per page. Scalar discovery is eight rows at a
@@ -298,7 +310,8 @@ final class _ReconciliationDatabaseSource implements ReconciliationStateSource {
         if (row == null) return;
         cursor = row.read<int>('__page_sequence');
         final mapped = await table.map(row.data);
-        yield normalize?.call(mapped) ?? mapped.toJson();
+        final json = normalize?.call(mapped) ?? mapped.toJson();
+        yield expand == null ? json : await expand(json);
       }
     } finally {
       if (!integerOrder) {

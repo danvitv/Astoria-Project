@@ -11,6 +11,7 @@ import '../../../core/db/repositories/info_blocks_repository.dart';
 import '../../../core/db/repositories/card_evolution_collector_run_repo.dart';
 import '../../../core/db/repositories/chat_message_storage_repo.dart';
 import '../../../core/db/repositories/ledger_reconciliation_run_repo.dart';
+import '../../../core/db/repositories/lorebook_manifest_storage.dart';
 import '../../../core/db/repositories/reconciliation_state_delta_codec.dart';
 import '../../../core/db/repositories/session_lorebook_embedding_job_repo.dart';
 import '../../../core/db/repositories/summary_repo.dart';
@@ -982,13 +983,35 @@ class ReconciliationStateSyncStore
       'runs': runs.map((row) => row.toJson()).toList(),
       'effects': effects.map((row) => row.toJson()).toList(),
       'invalidations': invalidations.map(_invalidationForSync).toList(),
-      'manifests': manifests.map((row) => row.toJson()).toList(),
-      'manifestEntries': manifestEntries.map((row) => row.toJson()).toList(),
+      'manifests': await _logicalManifests(manifests),
+      'manifestEntries': await _logicalEntries(manifestEntries),
       'acceptances': acceptances.map((row) => row.toJson()).toList(),
       'collectors': collectors.map(_collectorForSync).toList(),
       'observations': observations.map(_observationForSync).toList(),
       'completedClaims': claims.map(_claimForSync).toList(),
     };
+  }
+
+  /// The exact logical rows, whatever the stored form is.
+  Future<List<Map<String, dynamic>>> _logicalManifests(
+    List<LorebookUseManifestRow> rows,
+  ) async {
+    final storage = LorebookManifestStorage(_db, cacheSnapshots: true);
+    return [
+      for (final row in rows)
+        {...row.toJson(), 'manifestJson': await storage.logicalManifestJson(row)},
+    ];
+  }
+
+  Future<List<Map<String, dynamic>>> _logicalEntries(
+    List<LorebookUseManifestEntryRow> rows,
+  ) async {
+    final storage = LorebookManifestStorage(_db, cacheSnapshots: true);
+    final evidence = await storage.logicalEvidence(rows);
+    return [
+      for (var i = 0; i < rows.length; i++)
+        {...rows[i].toJson(), 'evidenceJson': evidence[i]},
+    ];
   }
 
   @override
@@ -1394,6 +1417,7 @@ class ReconciliationStateSyncStore
     ReconciliationStateSource source,
     Map<String, String?> acceptingUsers,
   ) async {
+    final manifests = LorebookManifestStorage(_db);
     await for (final json in source.readSection(
       ReconciliationSection.manifests,
     )) {
@@ -1408,10 +1432,12 @@ class ReconciliationStateSyncStore
                     table.agentSwipeId.equals(row.agentSwipeId),
               ))
               .getSingleOrNull();
-      _requireExact(existing, row);
-      if (existing == null) {
-        await _db.into(_db.lorebookUseManifests).insert(row);
+      // The stored row may be compact: compare it as the logical row.
+      if (existing != null &&
+          !await manifests.sameManifest(existing, row)) {
+        throw StateError('Conflicting immutable sync row');
       }
+      if (existing == null) await manifests.insertManifestRow(row);
     }
     await for (final json in source.readSection(
       ReconciliationSection.manifestEntries,
@@ -1430,10 +1456,10 @@ class ReconciliationStateSyncStore
                     table.entryOrder.equals(row.entryOrder),
               ))
               .getSingleOrNull();
-      _requireExact(existing, row);
-      if (existing == null) {
-        await _db.into(_db.lorebookUseManifestEntries).insert(row);
+      if (existing != null && !await manifests.sameEvidence(existing, row)) {
+        throw StateError('Conflicting immutable sync row');
       }
+      if (existing == null) await manifests.insertEntryRow(row);
     }
     // Replaying the complete section twice guarantees that every variation
     // exists before any selection, irrespective of physical page boundaries.

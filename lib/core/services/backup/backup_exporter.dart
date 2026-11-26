@@ -153,6 +153,7 @@ Future<String> _buildInWorker(
       BackupArchiveWriter(
         BackupExportRepo(workerDb),
         LedgerReconciliationRunRepo(workerDb),
+        workerDb,
       ).build(
         directory: directory,
         imageDirectory: imageDirectory,

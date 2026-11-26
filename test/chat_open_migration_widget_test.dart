@@ -23,6 +23,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
           chatOpenCompactionRunnerProvider.overrideWithValue((pause, _) async {
             compactions++;
             expect(pause(), isFalse);
@@ -87,6 +88,7 @@ void main() {
     Future<void> mount() => tester.pumpWidget(
       ProviderScope(
         overrides: [
+          chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
           chatOpenCompactionRunnerProvider.overrideWithValue((_, start) async {
             start();
             return finished.future;
@@ -151,6 +153,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
             chatOpenCompactionRunnerProvider.overrideWithValue(
               (_, _) async => DatabaseCompactionStatus.belowThreshold,
             ),
@@ -217,6 +220,7 @@ void main() {
               await pending.future;
               return ChatOpenLedgerMigrationStatus.paused;
             }),
+            chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
             chatOpenCompactionRunnerProvider.overrideWithValue((_, _) async {
               // Nothing was published, so compaction must not be requested.
               throw StateError('unexpected compaction');
@@ -270,6 +274,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
             chatOpenCompactionRunnerProvider.overrideWithValue(
               (_, _) async => DatabaseCompactionStatus.belowThreshold,
             ),
@@ -352,6 +357,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
           chatOpenCompactionRunnerProvider.overrideWithValue(
             (_, _) async => DatabaseCompactionStatus.belowThreshold,
           ),

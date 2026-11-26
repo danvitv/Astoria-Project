@@ -12,6 +12,7 @@ import '../../services/card_rewriter/card_rewriter_contracts.dart';
 import '../../services/card_rewriter/effective_canon_assembler.dart';
 import '../../services/card_rewriter/effective_canon_read_repository.dart';
 import '../../llm/prompt/exact_lorebook_manifest.dart';
+import 'lorebook_manifest_storage.dart';
 import '../../utils/cast_helpers.dart';
 import '../../utils/id_generator.dart';
 import '../app_db.dart';
@@ -1749,7 +1750,11 @@ class CardEvolutionRepo {
       if (row == null) continue;
       try {
         final manifest = ExactLorebookManifest.decodeDurable({
-          ...Map<String, dynamic>.from(jsonDecode(row.manifestJson) as Map),
+          ...Map<String, dynamic>.from(
+            jsonDecode(
+              await LorebookManifestStorage(db).logicalManifestJson(row),
+            ) as Map,
+          ),
           'canonicalHash': row.manifestHash,
         });
         for (final entry in manifest.entries) {

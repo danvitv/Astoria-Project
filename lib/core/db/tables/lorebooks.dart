@@ -81,6 +81,23 @@ class LorebookUseManifests extends Table {
   Set<Column> get primaryKey => {sessionId, messageId, swipeId, agentSwipeId};
 }
 
+/// Heavy part of a manifest entry, stored once and shared by every stored
+/// manifest and evidence row that names it. `snapshotId` is the SHA-256 of
+/// [heavyJson]: the canonical JSON of `entry`, `rawContent` and
+/// `renderedContent`. Entry rows own their snapshots; the last deleted
+/// reference removes the snapshot.
+@DataClassName('LorebookEntrySnapshotRow')
+class LorebookEntrySnapshots extends Table {
+  @override
+  String get tableName => 'lorebook_entry_snapshots';
+
+  TextColumn get snapshotId => text()();
+  TextColumn get heavyJson => text()();
+
+  @override
+  Set<Column> get primaryKey => {snapshotId};
+}
+
 /// Immutable selected-entry evidence, namespaced within its manifest.
 @DataClassName('LorebookUseManifestEntryRow')
 class LorebookUseManifestEntries extends Table {

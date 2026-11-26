@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/repositories/chat_message_migration_repo.dart';
 import '../../../core/db/repositories/database_compaction.dart';
+import '../../../core/db/repositories/lorebook_manifest_storage.dart';
 import '../../../core/state/db_provider.dart';
 import 'chat_open_ledger_migration.dart';
 
@@ -74,6 +75,23 @@ final chatOpenCompactionRunnerProvider = Provider<ChatOpenCompactionRunner>((
     onRebuildStart: onRebuildStart,
   );
 });
+
+/// Best-effort storage pass over lorebook-use manifests: the entry text that
+/// repeats across generations of a chat moves into shared snapshots. It starts
+/// only after the chat has settled, never blocks it, and resumes on the next
+/// open. Tests that pump `ChatOpenMigration` may override it with a no-op.
+typedef ChatOpenManifestStorageRunner =
+    Future<void> Function(bool Function() shouldPause);
+
+final chatOpenManifestStorageRunnerProvider =
+    Provider<ChatOpenManifestStorageRunner>((ref) {
+      if (!lorebookEntrySnapshotsEnabled) return (_) async {};
+      final db = ref.watch(appDbProvider);
+      return (shouldPause) => LorebookManifestStorage(db).compactStored(
+        shouldPause: () =>
+            shouldPause() || !ref.mounted || ref.read(appDbProvider) != db,
+      );
+    });
 
 /// Starts only after the selected chat has rendered; the chat remains visible
 /// but is temporarily blocked until the best-effort copy is complete.
@@ -237,6 +255,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
       if (mounted && epoch == _epoch) {
         _started = true;
         _finishedForSession = true;
+        _startManifestStorage(epoch);
         if (_failed && _blocking) {
           setState(() {});
         } else {
@@ -244,6 +263,18 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
         }
       }
     }
+  }
+
+  void _startManifestStorage(int epoch) {
+    unawaited(() async {
+      try {
+        await ref.read(chatOpenManifestStorageRunnerProvider)(
+          () => !mounted || epoch != _epoch || !_isForeground || !widget.ready,
+        );
+      } catch (_) {
+        // Storage only: a failed pass leaves exact logical rows behind.
+      }
+    }());
   }
 
   void _continueLegacy() {

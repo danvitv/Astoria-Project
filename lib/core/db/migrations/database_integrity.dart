@@ -17,6 +17,7 @@ extension _AppDatabaseIntegrityMigrations on AppDatabase {
       );
     }
     await _createLorebookUseManifestImmutabilityTriggers();
+    await _createLorebookEntrySnapshotIndex();
     await _createLorebookUseManifestIntegrityTriggers();
     await _createLedgerReconciliationImmutabilityTriggers();
     await _createCardEvolutionIntegrity();
@@ -26,17 +27,69 @@ extension _AppDatabaseIntegrityMigrations on AppDatabase {
   }
 
   Future<void> _createLorebookUseManifestImmutabilityTriggers() async {
-    for (final table in const [
-      'lorebook_use_manifests',
-      'lorebook_use_manifest_entries',
-      'lorebook_use_acceptance_records',
+    await customStatement(
+      'CREATE TRIGGER IF NOT EXISTS lorebook_use_acceptance_records_no_update '
+      'BEFORE UPDATE ON lorebook_use_acceptance_records BEGIN '
+      "SELECT RAISE(ABORT, 'lorebook_use_acceptance_records is immutable'); "
+      'END',
+    );
+    // The only permitted rewrite moves heavy entry fields into a snapshot
+    // and leaves the reference behind. Every identity, hash and timestamp
+    // column stays exact, and only a logical row can become a compact one.
+    for (final (table, payload) in <(TableInfo<Table, dynamic>, String)>[
+      (lorebookUseManifests, 'manifest_json'),
+      (lorebookUseManifestEntries, 'evidence_json'),
     ]) {
+      final name = table.actualTableName;
+      final unchanged = [
+        for (final column in table.$columns)
+          if (column.name != payload)
+            'NEW.${column.name} IS OLD.${column.name}',
+      ].join(' AND ');
+      // The v147 and older body was unconditional.
+      await customStatement('DROP TRIGGER IF EXISTS ${name}_no_update');
       await customStatement(
-        'CREATE TRIGGER IF NOT EXISTS ${table}_no_update '
-        'BEFORE UPDATE ON $table BEGIN '
-        "SELECT RAISE(ABORT, '$table is immutable'); END",
+        'CREATE TRIGGER ${name}_no_update BEFORE UPDATE ON $name WHEN NOT ('
+        '$unchanged AND NEW.$payload <> OLD.$payload '
+        "AND instr(NEW.$payload, '${LorebookEntrySnapshotCodec.referenceMarker}') > 0 "
+        "AND instr(OLD.$payload, '${LorebookEntrySnapshotCodec.referenceMarker}') = 0"
+        ") BEGIN SELECT RAISE(ABORT, '$name is immutable'); END",
       );
     }
+  }
+
+  /// Lets the release trigger and every reader find the entries that name one
+  /// snapshot without parsing the table. The last released reference removes
+  /// the snapshot, so no deleted chat leaves entry text behind.
+  static const _entrySnapshotReference =
+      "json_extract(evidence_json, '\$.snapshot')";
+  static const _releasedSnapshot =
+      "json_extract(OLD.evidence_json, '\$.snapshot')";
+
+  Future<void> _createLorebookEntrySnapshotIndex() async {
+    // Answers "which manifests are still logical" from the index alone: the
+    // storage runner must not read every payload on each chat open.
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_lorebook_use_manifest_stored '
+      'ON lorebook_use_manifests '
+      "(instr(manifest_json, '${LorebookEntrySnapshotCodec.referenceMarker}'))",
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_lorebook_use_manifest_entry_snapshot '
+      'ON lorebook_use_manifest_entries ($_entrySnapshotReference)',
+    );
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS lorebook_entry_snapshot_release
+      AFTER DELETE ON lorebook_use_manifest_entries
+      WHEN instr(OLD.evidence_json, '${LorebookEntrySnapshotCodec.referenceMarker}') > 0
+      BEGIN
+        DELETE FROM lorebook_entry_snapshots WHERE snapshot_id = $_releasedSnapshot
+          AND NOT EXISTS (
+            SELECT 1 FROM lorebook_use_manifest_entries AS entry
+            WHERE json_extract(entry.evidence_json, '\$.snapshot') = $_releasedSnapshot
+          );
+      END
+    ''');
   }
 
   Future<void> _createLedgerReconciliationImmutabilityTriggers() async {
