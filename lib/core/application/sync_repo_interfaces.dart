@@ -27,6 +27,14 @@ abstract class SyncChatStore {
   Future<void> delete(String id);
 }
 
+/// A store that creates an arriving chat in its native message storage.
+/// Without it a chat is stored as one JSON array and goes through the storage
+/// migration the first time it is opened.
+abstract interface class SyncChatCreationStore {
+  /// Returns false when the chat already exists; the caller then replaces it.
+  Future<bool> insertIfAbsent(ChatSession s);
+}
+
 abstract class SyncPersonaStore {
   Future<List<Persona>> getAll();
   Future<Persona?> getById(String id);

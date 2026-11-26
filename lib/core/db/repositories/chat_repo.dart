@@ -62,7 +62,7 @@ typedef _SendStorageProof = ({
   ({int incarnation, int revision}) sourceVersion,
 });
 
-class ChatRepo implements SyncChatStore {
+class ChatRepo implements SyncChatStore, SyncChatCreationStore {
   static final _sendStorage = Expando<_SendStorageProof>();
   static final _appendedStorage = Expando<_SendStorageProof>();
 
@@ -533,6 +533,7 @@ ORDER BY $orderBy
 
   /// Inserts a newly allocated session without replacing an existing owner of
   /// the same globally unique session id.
+  @override
   Future<bool> insertIfAbsent(ChatSession session) async {
     final inventory = SessionDeletionQueries.beginInventoryMutation(_db);
     try {

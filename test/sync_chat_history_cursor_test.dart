@@ -99,6 +99,12 @@ void main() {
       await sender.push();
       final emptyPeer = _Device(openDevice('empty.db'), cloud);
       await emptyPeer.pull();
+      // An arriving chat is created in message rows on every device, so it is
+      // not sent through the storage migration the first time it is opened.
+      expect(
+        await emptyPeer.storage.status(_chat.id),
+        ChatMessageMigrationStatus.rows,
+      );
       expect(
         await emptyPeer.chats.getById(_chat.id),
         await sender.chats.getById(_chat.id),

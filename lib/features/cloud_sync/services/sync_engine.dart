@@ -2162,6 +2162,25 @@ class SyncEngine {
     }
   }
 
+  /// A chat arriving from the cloud is new to this device whatever storage its
+  /// sender uses, so it is created the way this build creates chats. Stored as
+  /// one JSON array instead, it would only go through the storage migration the
+  /// first time it is opened. A chat this device already has is replaced.
+  Future<void> _storeArrivedChat(Map<String, dynamic> data) async {
+    final session = ChatSession.fromJson(data);
+    final creation = _chatRepo is SyncChatCreationStore
+        ? _chatRepo as SyncChatCreationStore
+        : null;
+    if (creation != null) {
+      var created = false;
+      await _commit(() async {
+        created = await creation.insertIfAbsent(session);
+      });
+      if (created) return;
+    }
+    await _commit(() => _chatRepo.put(session));
+  }
+
   Future<void> _applyCloudEntity(
     String type,
     String id,
@@ -2177,7 +2196,7 @@ class SyncEngine {
           await _applyCloudPersona(id, data);
           break;
         case 'chat':
-          await _commit(() => _chatRepo.put(ChatSession.fromJson(data)));
+          await _storeArrivedChat(data);
           break;
         case 'memory_book':
           await _commit(() => _memoryBookRepo.put(MemoryBook.fromJson(data)));
@@ -2906,7 +2925,7 @@ class SyncEngine {
           _adapter,
           chatEntry,
         );
-        await _commit(() => _chatRepo.put(ChatSession.fromJson(chatData)));
+        await _storeArrivedChat(chatData);
       }
       await _mergeReconciliationEntry(entry);
     }

@@ -18,6 +18,7 @@ import 'package:glaze_flutter/core/models/preset.dart';
 import 'package:glaze_flutter/core/models/studio_config.dart';
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:glaze_flutter/core/utils/sync_deletion_tracker.dart';
+import 'package:glaze_flutter/core/utils/time_helpers.dart';
 import 'package:glaze_flutter/core/application/session_deletion_store.dart';
 import 'package:glaze_flutter/core/application/character_deletion_store.dart';
 import 'package:glaze_flutter/features/cloud_sync/adapters/ext_blocks_sync_stores.dart';
@@ -1293,7 +1294,8 @@ void main() {
       type: 'chat',
       id: sessionId,
       path: cloudPath('chat', sessionId),
-      updatedAt: 2000,
+      // Chats keep seconds; the manifest carries them as milliseconds.
+      updatedAt: timestampSecondsToMilliseconds(2000),
       hash: SyncSerialization.computeChatMetadataHash(
         const SessionMetadata(
           sessionId: sessionId,

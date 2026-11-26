@@ -562,6 +562,14 @@ Windows — `test/synthetic_chat_rehearsal_test.dart`
 - Native history invalidation и source-currentness fences.
 - Database health/repair на mixed-storage базе.
 
+**Найдено на живой синхронизации (2026-11-26).** Пришедший из облака новый чат
+сохранялся как legacy JSON: общий путь синка вызывал `ChatRepo.put`, а не
+копию формата хранения. На телефоне чат был в row-backed виде, на ПК после
+pull — снова в legacy, и его переносило заново. Исправлено: чат, приходящий
+по синку, пишется через `SyncChatCreationStore.insertIfAbsent` сразу в rows;
+повторный приход того же чата ничего не перезаписывает
+(`test/sync_chat_history_cursor_test.dart`).
+
 ### Производительность
 
 На одной и той же приватной копии 1029-message / 89-МБ базы, без сети:
