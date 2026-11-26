@@ -630,7 +630,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ),
       ),
     );
-    if (!chatOpenMigrationEnabled && !chatOpenLedgerMigrationEnabled) {
+    if (!chatOpenMigrationEnabled &&
+        !chatOpenLedgerMigrationEnabled &&
+        !chatOpenManifestStorageEnabled) {
       return screen;
     }
     final awaitingMigrationPreference =

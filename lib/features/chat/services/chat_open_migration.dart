@@ -21,6 +21,7 @@ const chatOpenLedgerMigrationEnabled = bool.fromEnvironment(
   'ASTORIA_LEDGER_AUTOMIGRATION',
   defaultValue: true,
 );
+const chatOpenManifestStorageEnabled = lorebookEntrySnapshotsEnabled;
 
 // Automatic file compaction is off on Android until the abort seen during the
 // rebuild on a phone (25.11.2026) is understood. `ASTORIA_DB_COMPACTION=true`
@@ -78,14 +79,14 @@ final chatOpenCompactionRunnerProvider = Provider<ChatOpenCompactionRunner>((
 
 /// Best-effort storage pass over lorebook-use manifests: the entry text that
 /// repeats across generations of a chat moves into shared snapshots. It starts
-/// only after the chat has settled, never blocks it, and resumes on the next
-/// open. Tests that pump `ChatOpenMigration` may override it with a no-op.
+/// only after the chat has settled, never blocks it, and can resume when the
+/// chat is ready again. Tests may override it with a no-op.
 typedef ChatOpenManifestStorageRunner =
     Future<void> Function(bool Function() shouldPause);
 
 final chatOpenManifestStorageRunnerProvider =
     Provider<ChatOpenManifestStorageRunner>((ref) {
-      if (!lorebookEntrySnapshotsEnabled) return (_) async {};
+      if (!chatOpenManifestStorageEnabled) return (_) async {};
       final db = ref.watch(appDbProvider);
       return (shouldPause) => LorebookManifestStorage(db).compactStored(
         shouldPause: () =>
@@ -104,6 +105,7 @@ class ChatOpenMigration extends ConsumerStatefulWidget {
     this.onBlockingChanged,
     this.migrateMessages = chatOpenMigrationEnabled,
     this.migrateLedger = chatOpenLedgerMigrationEnabled,
+    this.migrateManifestStorage = chatOpenManifestStorageEnabled,
   });
 
   final String? sessionId;
@@ -112,6 +114,7 @@ class ChatOpenMigration extends ConsumerStatefulWidget {
   final ValueChanged<bool>? onBlockingChanged;
   final bool migrateMessages;
   final bool migrateLedger;
+  final bool migrateManifestStorage;
 
   @override
   ConsumerState<ChatOpenMigration> createState() => _ChatOpenMigrationState();
@@ -126,6 +129,8 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   bool _ledgerPhase = false;
   bool _compacting = false;
   bool _finishedForSession = false;
+  bool _manifestRunning = false;
+  bool _manifestFinishedForSession = false;
   int _copied = 0;
   int _total = 0;
   int _epoch = 0;
@@ -133,6 +138,19 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   bool get _isForeground =>
       _binding.lifecycleState == null ||
       _binding.lifecycleState == AppLifecycleState.resumed;
+
+  bool get _hasChatMigration => widget.migrateMessages || widget.migrateLedger;
+  bool get _canStartChatMigration =>
+      _hasChatMigration && !_started && !_finishedForSession;
+  bool get _canStartManifestStorage =>
+      widget.migrateManifestStorage &&
+      (!_hasChatMigration || _finishedForSession) &&
+      !_blocking &&
+      !_manifestRunning &&
+      !_manifestFinishedForSession;
+
+  bool _shouldPause(int epoch) =>
+      !mounted || epoch != _epoch || !_isForeground || !widget.ready;
 
   @override
   void initState() {
@@ -163,10 +181,12 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
   void didUpdateWidget(ChatOpenMigration oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sessionId == widget.sessionId) {
-      if (oldWidget.ready && !widget.ready && !_finishedForSession) {
+      if (oldWidget.ready && !widget.ready) {
         _epoch++;
-        _started = false;
-        _setBlocking(false, deferNotification: true);
+        if (!_finishedForSession) {
+          _started = false;
+          _setBlocking(false, deferNotification: true);
+        }
       }
       if (!oldWidget.ready && widget.ready) _schedule();
       return;
@@ -175,6 +195,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     _started = false;
     _failed = false;
     _finishedForSession = false;
+    _manifestFinishedForSession = false;
     _copied = 0;
     _total = 0;
     _setBlocking(false, deferNotification: true);
@@ -185,28 +206,29 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     final id = widget.sessionId;
     if (id == null ||
         !widget.ready ||
-        _started ||
-        _finishedForSession ||
         !_isForeground ||
-        (!widget.migrateMessages && !widget.migrateLedger)) {
+        (!_canStartChatMigration && !_canStartManifestStorage)) {
       return;
     }
     final epoch = _epoch;
     _binding.addPostFrameCallback((_) {
-      if (!mounted || !widget.ready || _started || epoch != _epoch) return;
-      _started = true;
-      _failed = false;
-      _ledgerPhase = false;
-      _compacting = false;
-      unawaited(_run(id, epoch));
+      if (_shouldPause(epoch)) return;
+      if (_canStartChatMigration) {
+        _started = true;
+        _failed = false;
+        _ledgerPhase = false;
+        _compacting = false;
+        unawaited(_run(id, epoch));
+      } else if (_canStartManifestStorage) {
+        unawaited(_runManifestStorage(epoch));
+      }
     });
     _binding.ensureVisualUpdate();
   }
 
   Future<void> _run(String id, int epoch) async {
     try {
-      bool shouldPause() =>
-          !mounted || epoch != _epoch || !_isForeground || !widget.ready;
+      bool shouldPause() => _shouldPause(epoch);
       if (shouldPause()) return;
       void progress(int copied, int total) {
         if (shouldPause()) return;
@@ -255,26 +277,34 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
       if (mounted && epoch == _epoch) {
         _started = true;
         _finishedForSession = true;
-        _startManifestStorage(epoch);
         if (_failed && _blocking) {
           setState(() {});
         } else {
           _setBlocking(false);
         }
+        _schedule();
       }
     }
   }
 
-  void _startManifestStorage(int epoch) {
-    unawaited(() async {
-      try {
-        await ref.read(chatOpenManifestStorageRunnerProvider)(
-          () => !mounted || epoch != _epoch || !_isForeground || !widget.ready,
-        );
-      } catch (_) {
-        // Storage only: a failed pass leaves exact logical rows behind.
+  Future<void> _runManifestStorage(int epoch) async {
+    // Do not start a second pass until this one yields its current batch, even
+    // if a reply or session switch has already invalidated its epoch.
+    _manifestRunning = true;
+    try {
+      await ref.read(chatOpenManifestStorageRunnerProvider)(
+        () => _shouldPause(epoch),
+      );
+    } catch (_) {
+      // Storage only: a failed pass leaves exact logical rows behind.
+      // Retry on the next open, not every frame.
+    } finally {
+      _manifestRunning = false;
+      if (mounted) {
+        if (!_shouldPause(epoch)) _manifestFinishedForSession = true;
+        _schedule();
       }
-    }());
+    }
   }
 
   void _continueLegacy() {
@@ -284,6 +314,7 @@ class _ChatOpenMigrationState extends ConsumerState<ChatOpenMigration> {
     }
     _failed = false;
     _setBlocking(false);
+    _schedule();
   }
 
   void _setBlocking(bool value, {bool deferNotification = false}) {

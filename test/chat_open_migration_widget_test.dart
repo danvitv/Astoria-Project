@@ -9,6 +9,116 @@ import 'package:glaze_flutter/features/chat/services/chat_open_ledger_migration.
 import 'package:glaze_flutter/features/chat/services/chat_open_migration.dart';
 
 void main() {
+  testWidgets(
+    'manifest storage alone waits for a ready chat and never blocks',
+    (tester) async {
+      final ready = ValueNotifier(false);
+      addTearDown(ready.dispose);
+      final changes = <bool>[];
+      final pending = Completer<void>();
+      var passes = 0;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            chatOpenManifestStorageRunnerProvider.overrideWithValue((pause) {
+              expect(pause(), isFalse);
+              expect(find.text('Open chat'), findsOneWidget);
+              passes++;
+              return pending.future;
+            }),
+          ],
+          child: MaterialApp(
+            home: ValueListenableBuilder(
+              valueListenable: ready,
+              builder: (_, value, _) => ChatOpenMigration(
+                sessionId: 'chat',
+                ready: value,
+                migrateMessages: false,
+                migrateLedger: false,
+                migrateManifestStorage: true,
+                onBlockingChanged: changes.add,
+                child: const Scaffold(body: Text('Open chat')),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(passes, 0);
+      ready.value = true;
+      await tester.pumpAndSettle();
+      expect(passes, 1);
+      expect(changes, isEmpty);
+      expect(find.byKey(const ValueKey('migration-progress')), findsNothing);
+      pending.complete();
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'paused manifest storage resumes without rerunning chat migration',
+    (tester) async {
+      final ready = ValueNotifier(true);
+      addTearDown(ready.dispose);
+      final pending = Completer<void>();
+      final pauses = <bool Function()>[];
+      var migrations = 0;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            chatOpenMigrationRunnerProvider.overrideWithValue((_, _, _) async {
+              migrations++;
+              return ChatMessageMigrationStatus.rows;
+            }),
+            chatOpenManifestStorageRunnerProvider.overrideWithValue((
+              pause,
+            ) async {
+              pauses.add(pause);
+              if (pauses.length == 1) await pending.future;
+            }),
+          ],
+          child: MaterialApp(
+            home: ValueListenableBuilder(
+              valueListenable: ready,
+              builder: (_, value, _) => ChatOpenMigration(
+                sessionId: 'chat',
+                ready: value,
+                migrateMessages: true,
+                migrateLedger: false,
+                migrateManifestStorage: true,
+                child: const Scaffold(body: Text('Open chat')),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(pauses.single(), isFalse);
+
+      // A reply can finish before the old pass yields its current batch. The
+      // old callback must remain paused, and there must not be two passes.
+      ready.value = false;
+      await tester.pumpAndSettle();
+      expect(pauses.single(), isTrue);
+      ready.value = true;
+      await tester.pumpAndSettle();
+      expect(pauses.single(), isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(pauses, hasLength(2));
+      expect(pauses.last(), isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(pauses, hasLength(2));
+      expect(migrations, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('migrated chat stays unblocked on open and across replies', (
     tester,
   ) async {
@@ -153,7 +263,9 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
+            chatOpenManifestStorageRunnerProvider.overrideWithValue(
+              (_) async {},
+            ),
             chatOpenCompactionRunnerProvider.overrideWithValue(
               (_, _) async => DatabaseCompactionStatus.belowThreshold,
             ),
@@ -220,7 +332,9 @@ void main() {
               await pending.future;
               return ChatOpenLedgerMigrationStatus.paused;
             }),
-            chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
+            chatOpenManifestStorageRunnerProvider.overrideWithValue(
+              (_) async {},
+            ),
             chatOpenCompactionRunnerProvider.overrideWithValue((_, _) async {
               // Nothing was published, so compaction must not be requested.
               throw StateError('unexpected compaction');
@@ -274,7 +388,9 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            chatOpenManifestStorageRunnerProvider.overrideWithValue((_) async {}),
+            chatOpenManifestStorageRunnerProvider.overrideWithValue(
+              (_) async {},
+            ),
             chatOpenCompactionRunnerProvider.overrideWithValue(
               (_, _) async => DatabaseCompactionStatus.belowThreshold,
             ),
