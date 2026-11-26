@@ -1296,13 +1296,19 @@ export class Bridge {
     // emitting a scroll event (streamed append) keeps following.
     const liveDistance =
       container.scrollHeight - container.scrollTop - container.clientHeight;
-    const wasAtBottom = this._atBottom || liveDistance < 5;
+    // `_atBottom` only moves on a scroll event, and content growing above the
+    // newest message fires none. Once the list's own follow is off, that flag
+    // can still say "parked" while the view is a whole reply behind — and the
+    // branch below would then aim at a position derived from whatever the
+    // content measured at that instant. The list's belief decides.
+    const vl = this.virtualList;
+    const wasAtBottom = liveDistance < 5 ||
+      (this._atBottom && (!vl || vl.followsBottom));
 
     // Lock the virtual-scroll window logic while we programmatically re-pin so
     // the inset-follow does not fight onContainerScroll / the pin tracker. The
     // matching unlock is owned by _finishRepin — a fixed timeout here would
     // release it mid-glide.
-    const vl = this.virtualList;
     if (vl) vl.isProgrammaticScrolling = true;
     clearTimeout(this._bottomPadUnlockTimer);
 
@@ -1340,7 +1346,7 @@ export class Bridge {
       this._scheduleShrink(container);
     }
 
-    this._glideScrollTo(container, targetScrollTop);
+    this._glideScrollTo(container, targetScrollTop, wasAtBottom);
   }
 
   // A padding REDUCTION waits until both sides of the transition have stopped
@@ -1419,13 +1425,30 @@ export class Bridge {
   // Flutter pushes the settled inset. Retargetable: a call mid-flight re-aims
   // from the current offset, so the keyboard's rise and its settle correction
   // read as one continuous follow instead of a staircase of jumps.
-  _glideScrollTo(container, target) {
+  //
+  // [fromBottom]: the list was resting on its newest message, so what the
+  // glide really animates is the distance to the end — not an absolute offset.
+  // The target was derived from the content height at the call, and at a
+  // send or a finishing reply that height changes by whole messages while the
+  // glide runs: a reply streaming in, or the typing bubble collapsing under
+  // the message that replaces it. An absolute glide ended wherever the
+  // content stood at the call, which is the list left a reply behind.
+  _glideScrollTo(container, target, fromBottom = false) {
     cancelAnimationFrame(this._repinRaf);
+    const vl = this.virtualList;
+    const follow = fromBottom && !!vl;
+    if (vl) {
+      if (follow) vl.beginInsetGlide();
+      else vl.endInsetGlide();
+    }
     const start = container.scrollTop;
+    // The end of the scroll range as the glide starts, padding applied.
+    const base = container.scrollHeight - container.clientHeight;
     const delta = target - start;
     if (Math.abs(delta) < 1) {
       container.scrollTop = target;
       this._repinAnimating = false;
+      if (vl) vl.endInsetGlide();
       this._finishRepin(container);
       return;
     }
@@ -1436,13 +1459,23 @@ export class Bridge {
     const t0 = performance.now();
     this._repinAnimating = true;
     const step = (now) => {
+      // The reader took the wheel (or the glass) mid-glide: stop writing.
+      if (follow && !vl.insetGlide) {
+        this._repinAnimating = false;
+        this._finishRepin(container);
+        return;
+      }
       const p = Math.min(1, (now - t0) / duration);
-      container.scrollTop = start + delta * (1 - Math.pow(1 - p, 3));
+      const animated = start + delta * (1 - Math.pow(1 - p, 3));
+      container.scrollTop = follow
+        ? animated + (container.scrollHeight - container.clientHeight - base)
+        : animated;
       if (p < 1) {
         this._repinRaf = requestAnimationFrame(step);
         return;
       }
       this._repinAnimating = false;
+      if (follow) vl.endInsetGlide();
       this._finishRepin(container);
     };
     this._repinRaf = requestAnimationFrame(step);

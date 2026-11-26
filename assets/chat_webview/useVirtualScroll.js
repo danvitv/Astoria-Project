@@ -219,6 +219,14 @@ class UseVirtualScroll {
         this._settleTimer = null;
         this._fineTarget = null;
 
+        // Set while the bridge glides the list for an inset change (keyboard,
+        // input bar) from the bottom. The glide then owns scrollTop: it keeps
+        // the distance to the end it is animating, so streamed growth is
+        // followed by the glide itself. A pin from here would land one frame
+        // and be undone the next, and the undo reads as the reader leaving —
+        // which switched the follow off for the rest of a reply.
+        this._insetGlide = false;
+
         this.initObservers();
         
         this._onContainerScroll = this._onContainerScroll.bind(this);
@@ -226,7 +234,11 @@ class UseVirtualScroll {
         // The reader always wins over a jump that is still settling: a wheel
         // notch or a finger on the glass retires it on the spot, rather than
         // having the next correction pass drag the view back.
-        this._onUserScrollIntent = () => this._cancelSettle();
+        this._onUserScrollIntent = () => {
+            this._cancelSettle();
+            // The reader taking over ends an inset glide's claim on the list.
+            this._insetGlide = false;
+        };
         this.container.addEventListener('wheel', this._onUserScrollIntent, { passive: true });
         this.container.addEventListener('touchstart', this._onUserScrollIntent, { passive: true });
     }
@@ -452,9 +464,20 @@ class UseVirtualScroll {
     // not rebuild the render window or stack timeouts, so it is cheap enough to
     // call on every streamed chunk.
     smartScroll() {
-        if (!this._pinnedToBottom) return;
+        if (!this._pinnedToBottom || this._insetGlide) return;
         this._pinToBottom();
     }
+
+    get insetGlide() { return this._insetGlide; }
+
+    beginInsetGlide() { this._insetGlide = true; }
+
+    endInsetGlide() { this._insetGlide = false; }
+
+    /* Whether the list itself still believes it is resting on the newest
+     * message. The bridge asks before it treats a stale "at bottom" flag as
+     * a parked list: see _reconcileBottomInset. */
+    get followsBottom() { return this._pinnedToBottom; }
 
     // Park the list at the end in the current frame. Unlike scrollToBottom() it
     // rebuilds nothing and waits for no frame: the caller has just written the
@@ -1139,6 +1162,15 @@ class UseVirtualScroll {
         // exactly at the end (scrollTop clamps to the maximum), and so does the
         // inset re-pin glide, so neither loses the pin by scrolling upward.
         const scrollTop = this.container.scrollTop;
+        if (this._insetGlide) {
+            // The positions arriving are the bridge's glide, not the reader's.
+            // Track the offset so the first real move after it is judged from
+            // where the glide left off; the pin keeps the state it had.
+            this._lastScrollTop = scrollTop;
+            this._selfPinTop = null;
+            this._recoverIfViewportIsBlank();
+            return;
+        }
         const movedUp = scrollTop < this._lastScrollTop - 1;
         const movedDown = scrollTop > this._lastScrollTop + 1;
         const isOwnPin = this._selfPinTop !== null &&
