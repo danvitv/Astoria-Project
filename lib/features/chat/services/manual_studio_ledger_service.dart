@@ -250,6 +250,7 @@ class ManualStudioLedgerService {
       _personaName(session.messages),
     );
     if (!await isTargetCurrent()) {
+      await _writeAbortedDiagnostic(sessionId, target, 'before the run');
       return _abortedManualResult(target, startedAt);
     }
     final result = await _runForeground(
@@ -271,6 +272,7 @@ class ManualStudioLedgerService {
       ),
     );
     if (!await isTargetCurrent()) {
+      await _writeAbortedDiagnostic(sessionId, target, 'during the run');
       return _abortedManualResult(target, startedAt);
     }
     if (result.status == 'ok') {
@@ -624,6 +626,31 @@ class ManualStudioLedgerService {
     result: LedgerRunResult.aborted,
     startedAtMs: startedAt,
   );
+
+  /// A rerun that never reaches the executor leaves no trace otherwise: the
+  /// diagnostic row is what later tells an aborted attempt from a lost press.
+  Future<void> _writeAbortedDiagnostic(
+    String sessionId,
+    ChatMessage target,
+    String when,
+  ) async {
+    try {
+      await trackerRepo.upsertValue(
+        sessionId,
+        '_ledger_diag:studio_ledger',
+        'turn=${target.id} • manual rerun, aborted ($when: '
+            'the message is no longer the one the run was prepared for)',
+        scope: 'ledger_diagnostic',
+        provenance:
+            'message=${target.id}|swipe=${target.swipeId}|'
+            'agentSwipe=${target.agentSwipeId}|manual-rerun-aborted=1',
+      );
+    } catch (error) {
+      debugPrint(
+        '[StudioLedger] aborted rerun diagnostic write failed: $error',
+      );
+    }
+  }
 
   Future<void> _writeReconciliationDiagnostic({
     required String sessionId,

@@ -71,7 +71,9 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
   Future<void> _refresh() async {
     final sessionId = widget.sessionId;
     final previewKey = (sessionId: sessionId, characterId: widget.characterId);
-    if (_showEvidence) setState(() => _showEvidence = false);
+    // The verified state stays on: turning it off here made every run read
+    // "not verified" again after each action, so the user had to press the
+    // check button after every single run. Invalidation reloads the evidence.
     ref.invalidate(reconcilerEvidenceProvider(sessionId));
     ref.invalidate(reconcilerViewProvider(sessionId));
     ref.invalidate(currentLedgerInjectionPreviewProvider(previewKey));
@@ -92,6 +94,26 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     return null;
   }
 
+  /// False when this job already runs. A foreground hold that fails is
+  /// reported: the press used to end silently, with nothing started and no
+  /// message, which looks exactly like a button that does not work.
+  Future<bool> _startJob(String key, {required String failureKey}) async {
+    final sessionId = widget.sessionId;
+    try {
+      return await _jobs.startWithForeground(key);
+    } catch (error) {
+      if (mounted && widget.sessionId == sessionId) {
+        GlazeToast.show(
+          context,
+          '$failureKey'.tr(namedArgs: {'error': '$error'}),
+          isError: true,
+          position: ToastPosition.top,
+        );
+      }
+      return false;
+    }
+  }
+
   Future<void> _runReconciliation({required bool hasMissingLedger}) async {
     if (_runningReconciliation) return;
     if (hasMissingLedger) {
@@ -109,7 +131,9 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     final sessionId = widget.sessionId;
     final key = _reconciliationKey;
     final service = ref.read(manualStudioLedgerServiceProvider);
-    if (!await jobs.startWithForeground(key)) return;
+    if (!await _startJob(key, failureKey: 'agent_ops_reconciliation_failed')) {
+      return;
+    }
     try {
       final outcome = await service.reconcile(sessionId);
       if (!mounted || widget.sessionId != sessionId) return;
@@ -154,7 +178,9 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     final key = _ledgerKey;
     final service = ref.read(manualStudioLedgerServiceProvider);
     final chatRepo = ref.read(chatRepoProvider);
-    if (!await jobs.startWithForeground(key)) return;
+    if (!await _startJob(key, failureKey: 'agent_ops_ledger_rerun_failed')) {
+      return;
+    }
     try {
       final outcome = missingEndpoint
           ? await service.rerunMissingForReconciliation(sessionId)
@@ -228,7 +254,9 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     final jobs = _jobs;
     final key = _regenKey(run.row.id);
     final service = ref.read(manualStudioLedgerServiceProvider);
-    if (!await jobs.startWithForeground(key)) return;
+    if (!await _startJob(key, failureKey: 'agent_ops_regeneration_failed')) {
+      return;
+    }
     try {
       final outcome = await service.regenerateLatest(
         sessionId: sessionId,
@@ -305,7 +333,9 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     final evidenceState = _showEvidence
         ? ref.watch(reconcilerEvidenceProvider(widget.sessionId))
         : null;
-    final evidence = evidenceState?.asData?.value;
+    // While the evidence reloads, the previous result stays on screen;
+    // reading only loaded data would flash "not verified" for every run.
+    final evidence = evidenceState?.value;
     final service = ref.watch(reconcilerViewServiceProvider);
     final sessionId = widget.sessionId;
     return snapshot.when(

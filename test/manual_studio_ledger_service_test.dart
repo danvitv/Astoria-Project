@@ -374,10 +374,14 @@ void main() {
       gate.complete();
 
       expect((await result).result.status, 'aborted');
-      expect(
-        await trackerRepo.get('session', '_ledger_diag:studio_ledger'),
-        isNull,
+      // No Ledger result is written; only the trace that says why nothing
+      // was, so an aborted press is not mistaken later for a lost one.
+      final diagnostic = await trackerRepo.get(
+        'session',
+        '_ledger_diag:studio_ledger',
       );
+      expect(diagnostic?.value, startsWith('turn=a2 • manual rerun, aborted'));
+      expect(diagnostic?.scope, 'ledger_diagnostic');
     },
   );
 
