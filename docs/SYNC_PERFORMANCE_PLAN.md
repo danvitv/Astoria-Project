@@ -125,10 +125,10 @@ on one build, not the no-change sync target or a live provider timing.
   not interchangeable with the raw snapshot. Keep anchor verification and the
   accepted-hash, restore-marker, and deletion bookkeeping intact.
   The normal and pending pull paths now skip the dependent-state presence
-  probe on an exact local match. Reconciliation fallback probes select only
-  the owner key. The final raw rebuild stays: binary repair can write even
-  when no entries are imported, and there is no shared mutation fence over
-  SQLite, preferences, and files.
+  probe on an exact local match. Reconciliation and lorebook-overlay fallback
+  probes select only the owner key. The final raw rebuild stays: binary repair
+  can write even when no entries are imported, and there is no shared mutation
+  fence over SQLite, preferences, and files.
 - Then reuse the snapshot between push and pull when a local mutation check
   permits it. Keep these short-term improvements separate from enabling the
   durable index; an untracked source must still be read normally.
