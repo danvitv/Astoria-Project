@@ -233,7 +233,35 @@ void main() {
         ('reply', 1, '1', editedBody),
         projection[2],
       ]);
-      final beforeDelete = await fresh.contents();
+
+      // Exercise the reverse direction against a peer whose local chat never
+      // migrated. The wire remains compatible after a real row-backed edit.
+      const rowEdit = 'Edited on the row-backed peer';
+      final rowEdited = await receiver.chats.mutateMessage(
+        sessionId: _chat.id,
+        messageId: 'reply',
+        updatedAt: _chat.updatedAt + 2,
+        mutate: (message) => message.copyWith(
+          content: rowEdit,
+          swipes: ['Unselected reply', rowEdit],
+        ),
+      );
+      expect(rowEdited, isNotNull);
+      await receiver.push();
+      await sender.pull();
+      expect(
+        await sender.storage.status(_chat.id),
+        ChatMessageMigrationStatus.legacy,
+      );
+      expect(await sender.chats.getById(_chat.id), rowEdited);
+      expect(await (await sender.history()).readAll(), [
+        projection[0],
+        ('reply', 1, '1', rowEdit),
+        projection[2],
+      ]);
+
+      final beforeDeleteHistory = await receiver.history();
+      final beforeDelete = await beforeDeleteHistory.contents();
       expect(beforeDelete.next, isNotNull);
 
       // Ordinary outgoing chat deletions remove the entry from the manifest.
@@ -265,7 +293,10 @@ void main() {
         (await receiver.manifest.readLocalManifest()).entries[key]?.deleted,
         isTrue,
       );
-      await expectLater(fresh.contents(beforeDelete.next), throwsA(_changed));
+      await expectLater(
+        beforeDeleteHistory.contents(beforeDelete.next),
+        throwsA(_changed),
+      );
       expect(await receiver.navigation().observe(_sourceKey, _bound), isNull);
     },
   );

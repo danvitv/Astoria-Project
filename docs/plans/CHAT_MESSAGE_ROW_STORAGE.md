@@ -537,6 +537,10 @@ Windows — `test/synthetic_chat_rehearsal_test.dart`
   upload/download; проверить tombstones для явных удалений и отдельный GC
   неиспользуемых page/blob объектов по подтверждённой reachability, не ручную
   очистку каталога.
+  Локальный `test/sync_chat_history_cursor_test.dart` подтверждает одинаковый
+  wire payload и hash, передачу правок legacy → rows и rows → legacy,
+  повторный pull без перезаписи и обработку tombstone. Это два режима
+  хранения текущей сборки с fake cloud, не прогон реальных разных версий.
 
 ## 9. Проверки и конечный evidence budget
 
