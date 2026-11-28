@@ -1221,6 +1221,63 @@ void main() {
     );
   });
 
+  test(
+    'an accepted cleaned variation survives selecting another swipe',
+    () async {
+      Map<String, Object> message(int active, String original) => {
+        'id': 'message',
+        'role': 'assistant',
+        'content': active == 0 ? original : 'other cleaned',
+        'swipeId': active,
+        'agentSwipeId': 0,
+        'swipes': ['first draft', 'second draft'],
+        'agentSwipes': [
+          {'content': active == 0 ? original : 'other cleaned'},
+        ],
+        'swipesMeta': [
+          {
+            'agentSwipes': [
+              {'content': original},
+            ],
+          },
+          {
+            'agentSwipes': [
+              {'content': 'other cleaned'},
+            ],
+          },
+        ],
+      };
+      await _insertBranchSession(db, 'session', [message(0, 'one cleaned')]);
+      final run = LedgerReconciliationRun(
+        id: 'cleaned-run',
+        sessionId: 'session',
+        ordinal: 1,
+        anchors: [_multiAnchor('message', 'one cleaned')],
+        acceptedManifestRefs: const [],
+        effectiveCanonStamp: 'stamp',
+        effectiveCanonRevision: 1,
+        effectiveCanonHash: 'canon',
+        canonicalResult: const {},
+        predecessorChainHash: '',
+        contractVersion: 1,
+        opsApplied: const [],
+        createdAt: 1,
+      );
+      expect(await repo.append(run), isA<ReconciliationRunAppended>());
+      Future<void> selectOther(String original) => db.customStatement(
+        'UPDATE chat_sessions SET messages_json = ? WHERE session_id = ?',
+        [
+          jsonEncode([message(1, original)]),
+          'session',
+        ],
+      );
+      await selectOther('one cleaned');
+      expect((await repo.readSession('session')).single.id, run.id);
+      await selectOther('edited');
+      expect(await repo.readSession('session'), isEmpty);
+    },
+  );
+
   test('effect validation rejects tampered state hashes', () async {
     await _seedSession(db);
     final run = _run();

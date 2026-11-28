@@ -245,17 +245,25 @@ class CardEvolutionCollectorRunRepo {
   });
 
   Future<CardEvolutionCollectorClaimOutcome> claimFailed({
-    required String id,
+    required CardEvolutionCollectorRunRow expected,
     required String ownerId,
     required int now,
     required int leaseSeconds,
+    String? rebuiltInputHash,
+    String? rebuiltCharacterId,
   }) => db.transaction(() async {
+    final id = expected.id;
     final existing = await getById(id);
     if (existing == null) {
       return const CardEvolutionCollectorClaimOutcome('notFound');
     }
     if (existing.status != 'failed') {
       return CardEvolutionCollectorClaimOutcome('notFailed', existing);
+    }
+    if (existing != expected) {
+      // A different recovery may have claimed and failed again while this
+      // invocation was preparing its snapshot or reading the old capture.
+      return const CardEvolutionCollectorClaimOutcome('busy');
     }
     final changed =
         await (db.update(db.cardEvolutionCollectorRuns)
@@ -265,6 +273,12 @@ class CardEvolutionCollectorRunRepo {
                 ownerId: Value(ownerId),
                 status: const Value('claimed'),
                 leaseExpiresAt: Value(now + leaseSeconds),
+                inputHash: rebuiltInputHash == null
+                    ? const Value.absent()
+                    : Value(rebuiltInputHash),
+                characterId: rebuiltCharacterId == null
+                    ? const Value.absent()
+                    : Value(rebuiltCharacterId),
                 failureCode: const Value(null),
                 failureDetail: const Value(null),
                 failedAt: const Value(null),

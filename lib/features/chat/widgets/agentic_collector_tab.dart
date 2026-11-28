@@ -58,8 +58,9 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
     final sessionId = widget.sessionId;
     final key = _pendingKey;
     final service = ref.read(automatedCardEvolutionServiceProvider);
-    if (!await jobs.startWithForeground(key)) return;
+    var started = false;
     try {
+      if (!(started = await jobs.startWithForeground(key))) return;
       final outcome = await service.runPendingCollectors(sessionId);
       if (!mounted || widget.sessionId != sessionId) return;
       _refresh();
@@ -82,33 +83,45 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
         );
       }
     } finally {
-      await jobs.finishWithForeground(key);
+      if (started) await jobs.finishWithForeground(key);
     }
   }
 
-  Future<void> _retryCollector(CollectorRunView run) async {
-    if (_runningPending || _recovering || !run.canRetry) {
+  Future<void> _retryCollector(String runId, {bool exact = false}) async {
+    if (_runningPending || _recovering) {
       return;
     }
     final jobs = _jobs;
     final sessionId = widget.sessionId;
-    final key = _recoveryKey(run.row.id);
+    final key = _recoveryKey(runId);
     final service = ref.read(automatedCardEvolutionServiceProvider);
-    if (!await jobs.startWithForeground(key)) return;
+    var started = false;
     try {
-      final outcome = await service.retryFailedCollector(run.row.id);
+      if (!(started = await jobs.startWithForeground(key))) return;
+      final outcome = exact
+          ? await service.retryFailedCollector(runId)
+          : await service.rebuildFailedCollector(runId);
       if (!mounted || widget.sessionId != sessionId) return;
       _refresh();
-      GlazeToast.show(context, _recoveryMessage(outcome.kind, outcome.detail));
+      GlazeToast.show(
+        context,
+        _recoveryMessage(outcome.kind, outcome.detail),
+        isError: !const {
+          'collectorCompleted',
+          'persisted',
+          'alreadyCompleted',
+        }.contains(outcome.kind),
+      );
     } catch (error) {
       if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
           'agent_ops_collector_retry_failed'.tr(namedArgs: {'error': '$error'}),
+          isError: true,
         );
       }
     } finally {
-      await jobs.finishWithForeground(key);
+      if (started) await jobs.finishWithForeground(key);
     }
   }
 
@@ -160,8 +173,9 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
     final jobs = _jobs;
     final key = _recoveryKey(run.row.id);
     final service = ref.read(automatedCardEvolutionServiceProvider);
-    if (!await jobs.startWithForeground(key)) return;
+    var started = false;
     try {
+      if (!(started = await jobs.startWithForeground(key))) return;
       final outcome = await service.correctFailedCollector(
         run.row.id,
         response: response!,
@@ -179,7 +193,7 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
         );
       }
     } finally {
-      await jobs.finishWithForeground(key);
+      if (started) await jobs.finishWithForeground(key);
     }
   }
 
@@ -192,8 +206,9 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
     'collectorCompleted' => 'agent_ops_collector_recovery_completed'.tr(),
     'persisted' ||
     'alreadyCompleted' => 'agent_ops_collector_proposal_ready'.tr(),
-    'exactCaptureUnavailable' => 'agent_ops_collector_exact_unavailable'.tr(),
-    'staleInput' ||
+    'exactCaptureUnavailable' ||
+    'collectorPromptChanged' => 'agent_ops_collector_use_fresh_retry'.tr(),
+    'staleInput' => detail ?? 'agent_ops_collector_evidence_changed'.tr(),
     'collectorEvidenceStale' => 'agent_ops_collector_evidence_changed'.tr(),
     'parserRejected' => detail ?? 'agent_ops_collector_response_invalid'.tr(),
     _ =>
@@ -231,7 +246,6 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
     final service = ref.watch(collectorViewServiceProvider);
     final snapshot = ref.watch(view);
     return snapshot.when(
-      skipLoadingOnRefresh: false,
       loading: () => const Center(child: GlazeSpinner()),
       error: (error, _) => Center(
         child: Padding(
@@ -255,7 +269,8 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
           ),
         ),
       ),
-      data: (data) => _buildLists(context, data, service, sessionId),
+      data: (data) =>
+          _buildLists(context, data, service, sessionId, snapshot.isLoading),
     );
   }
 
@@ -264,12 +279,12 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
     CollectorViewSnapshot data,
     CollectorViewService service,
     String sessionId,
+    bool refreshing,
   ) {
     final cadenceQuery = collectorCadenceProvider(sessionId);
     final cadence = _checkCadence ? ref.watch(cadenceQuery) : null;
     final starts = cadence?.asData?.value.startOrdinals;
     return RefreshIndicator(
-      key: ObjectKey(data),
       onRefresh: () async {
         final view = collectorViewProvider(sessionId);
         ref.invalidate(view);
@@ -280,6 +295,7 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
         }
       },
       child: CustomScrollView(
+        key: PageStorageKey(('collector', sessionId)),
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           SliverPadding(
@@ -333,6 +349,16 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
                             ),
                           ),
                           childrenBuilder: (_) => [_runDetails(failed.id)],
+                        ),
+                        const SizedBox(height: 6),
+                        GlazeActionButton(
+                          icon: Icons.refresh,
+                          label: 'agent_ops_retry_collector_fresh'.tr(),
+                          tone: GlazeActionTone.primary,
+                          busy: _jobs.isRunning(_recoveryKey(failed.id)),
+                          onTap: refreshing || _runningPending || _recovering
+                              ? null
+                              : () => _retryCollector(failed.id),
                         ),
                       ],
                       const SizedBox(height: 10),
@@ -516,39 +542,45 @@ class _AgenticCollectorTabState extends ConsumerState<AgenticCollectorTab> {
                           children: [
                             GlazeActionButton(
                               icon: Icons.refresh,
-                              label:
-                                  (run.canRetryExact
-                                          ? 'agent_ops_retry_exact_prompt'
-                                          : 'agent_ops_retry_collector')
-                                      .tr(),
+                              label: 'agent_ops_retry_collector_fresh'.tr(),
+                              tone: GlazeActionTone.primary,
                               onTap:
                                   !_runningPending &&
                                       !_recovering &&
                                       run.canRetry
-                                  ? () => _retryCollector(run)
+                                  ? () => _retryCollector(run.row.id)
                                   : null,
                             ),
+                            if (run.canRetryExact)
+                              GlazeActionButton(
+                                icon: Icons.replay_outlined,
+                                label: 'agent_ops_retry_exact_prompt'.tr(),
+                                onTap: !_runningPending && !_recovering
+                                    ? () => _retryCollector(
+                                        run.row.id,
+                                        exact: true,
+                                      )
+                                    : null,
+                              ),
                             GlazeActionButton(
                               icon: Icons.edit_outlined,
                               label: 'agent_ops_correct_response'.tr(),
-                              tone: GlazeActionTone.primary,
                               onTap: !_runningPending && !_recovering
                                   ? () => _correct(run)
                                   : null,
                             ),
                           ],
                         ),
-                        if (!run.canRetryExact)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              'agent_ops_retry_rebuild_notice'.tr(),
-                              style: TextStyle(
-                                color: context.cs.onSurfaceVariant,
-                                fontSize: 11,
-                              ),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            'agent_ops_collector_fresh_retry_notice'.tr(),
+                            style: TextStyle(
+                              color: context.cs.onSurfaceVariant,
+                              fontSize: 11,
                             ),
                           ),
+                        ),
                       ] else if (run.callEvents.isEmpty)
                         Text(
                           'agent_ops_legacy_details_unavailable'.tr(),

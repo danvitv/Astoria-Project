@@ -333,6 +333,7 @@ class CardEvolutionCollectorCoordinator {
   Future<CardEvolutionFinalizeOutcome> recoverFailedCollectorUnshared(
     CardEvolutionCollectorRunRow failed, {
     String? manualResponse,
+    bool rebuildPrompt = false,
     bool Function()? isInvocationCurrent,
     CardEvolutionWriterContinuation? continueWriter,
   }) async {
@@ -348,8 +349,11 @@ class CardEvolutionCollectorCoordinator {
     final batch = CardEvolutionCollectorBatch(runs);
     final snapshot = await repo.buildObservationSnapshotForRuns(runs);
     if (!current()) return const CardEvolutionFinalizeOutcome('cancelled');
-    if (snapshot == null ||
-        computeHash(snapshot.selectedInputJson) != failed.inputHash) {
+    if (snapshot == null) {
+      return const CardEvolutionFinalizeOutcome('collectorEvidenceStale');
+    }
+    final inputHash = computeHash(snapshot.selectedInputJson);
+    if (!rebuildPrompt && inputHash != failed.inputHash) {
       return const CardEvolutionFinalizeOutcome('staleInput');
     }
 
@@ -357,7 +361,7 @@ class CardEvolutionCollectorCoordinator {
     if (manualResponse == null) {
       final currentPrompt = _buildObservationPrompt(snapshot);
       final failedCallId = failed.lastCallId;
-      if (failedCallId != null) {
+      if (!rebuildPrompt && failedCallId != null) {
         final capture = await requestCaptureRepo.exactPromptForCall(
           callId: failedCallId,
           sessionId: failed.sessionId,
@@ -383,10 +387,12 @@ class CardEvolutionCollectorCoordinator {
 
     final ownerId = 'collector-recovery-${generateId()}';
     final claim = await collectorRunRepo.claimFailed(
-      id: failed.id,
+      expected: failed,
       ownerId: ownerId,
       now: currentTimestampSeconds(),
       leaseSeconds: leaseSeconds,
+      rebuiltInputHash: rebuildPrompt ? inputHash : null,
+      rebuiltCharacterId: rebuildPrompt ? snapshot.character.id : null,
     );
     if (!current()) {
       if (claim.canRun && claim.row != null) {
@@ -403,14 +409,18 @@ class CardEvolutionCollectorCoordinator {
     if (!claim.canRun || claim.row == null) {
       return CardEvolutionFinalizeOutcome(claim.kind);
     }
+    final source = rebuildPrompt
+        ? 'rebuilt_retry'
+        : manualResponse == null
+        ? 'exact_retry'
+        : 'manual_correction';
     final context = LlmCaptureContext(
       stage: 'card.collector',
       sessionId: failed.sessionId,
       pipelineRunId: failed.id,
       callId: manualResponse == null ? null : 'llm-call-${generateId()}',
       parentCallId: failed.lastCallId,
-      logicalCallId:
-          '${failed.id}:${manualResponse == null ? 'retry' : 'manual'}',
+      logicalCallId: '${failed.id}:$source',
       relatedArtifactId: failed.id,
       stageOrdinal: failed.collectorOrdinal,
       attempt: manualResponse == null ? null : 1,
@@ -454,7 +464,11 @@ class CardEvolutionCollectorCoordinator {
             detail: outcome.lastError?.toString(),
             callId: selectedContext?.callId ?? failed.lastCallId,
           );
-          return CardEvolutionFinalizeOutcome(code);
+          return CardEvolutionFinalizeOutcome(
+            code,
+            null,
+            outcome.lastError?.toString(),
+          );
         }
         output = outcome.text;
       }
@@ -468,7 +482,7 @@ class CardEvolutionCollectorCoordinator {
         ownerId: ownerId,
         output: output!,
         captureContext: selectedContext,
-        source: manualResponse == null ? 'exact_retry' : 'manual_correction',
+        source: source,
         current: current,
       );
       _requireCurrent(current);
@@ -574,8 +588,9 @@ class CardEvolutionCollectorCoordinator {
       source: source,
     );
     _requireCurrent(current);
+    var inputChanged = false;
     final completed = await repo.db.transaction(() async {
-      _requireCurrent(current);
+      await _requireCommitCurrent(current);
       final completed = await collectorRunRepo.completeWithEffects(
         id: collectorId,
         ownerId: ownerId,
@@ -598,10 +613,12 @@ class CardEvolutionCollectorCoordinator {
             logical,
           );
           _requireCurrent(current);
-          return currentSnapshot != null &&
-              computeHash(currentSnapshot.selectedInputJson) ==
-                  collector.inputHash &&
-              collector.inputHash == computeHash(snapshot.selectedInputJson);
+          if (currentSnapshot == null) return false;
+          inputChanged =
+              computeHash(currentSnapshot.selectedInputJson) !=
+                  collector.inputHash ||
+              collector.inputHash != computeHash(snapshot.selectedInputJson);
+          return !inputChanged;
         },
         applyEffects: () => _applyCollectorActions(
           sessionId: sessionId,
@@ -613,12 +630,17 @@ class CardEvolutionCollectorCoordinator {
           current: current,
         ),
       );
-      _requireCurrent(current);
+      await _requireCommitCurrent(current);
       return completed;
     });
     _requireCurrent(current);
     return completed
         ? const _CollectorFinalizeResult.success()
+        : inputChanged
+        ? const _CollectorFinalizeResult.failure(
+            'staleInput',
+            'Collector input changed while the request was running',
+          )
         : const _CollectorFinalizeResult.failure(
             'collectorEvidenceStale',
             'Collector lease or reconciliation evidence changed',

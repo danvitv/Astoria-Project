@@ -112,6 +112,7 @@ final class ReconcilerEvidenceView {
     required this.messageOrdinals,
     required this.missingLedgerTarget,
     required this.regenerationTarget,
+    this.reconciliationDue = false,
   });
 
   final ReconciliationRunIntegrity integrity;
@@ -119,6 +120,7 @@ final class ReconcilerEvidenceView {
   final Map<String, int> messageOrdinals;
   final ChatMessage? missingLedgerTarget;
   final ReconciliationCommitSummary? regenerationTarget;
+  final bool reconciliationDue;
 }
 
 class ReconcilerViewService {
@@ -192,6 +194,21 @@ class ReconcilerViewService {
     final head = audit.logical.lastOrNull;
     final hasEffect =
         head != null && await _runRepo.hasEffect(sessionId, head.id);
+    final endpoint = session == null
+        ? null
+        : _nextEndpoint(
+            session,
+            checkpoint: checkpoint,
+            previousEndMessageId: head?.endMessageId,
+          );
+    final endpointSnapshot = endpoint == null
+        ? null
+        : await _snapshotRepo.getByAnchor(
+            sessionId: sessionId,
+            messageId: endpoint.id,
+            swipeId: endpoint.swipeId,
+            agentSwipeId: endpoint.agentSwipeId,
+          );
     return ReconcilerEvidenceView(
       integrity: audit.integrity,
       logicalIds: {for (final row in audit.logical) row.id},
@@ -200,13 +217,10 @@ class ReconcilerViewService {
           for (final entry in session.messages.indexed)
             entry.$2.id: entry.$1 + 1,
       },
-      missingLedgerTarget: session == null
+      missingLedgerTarget: endpointSnapshot?.committed == true
           ? null
-          : await _missingLedgerTarget(
-              session,
-              checkpoint: checkpoint,
-              previousEndMessageId: head?.endMessageId,
-            ),
+          : endpoint,
+      reconciliationDue: endpoint != null,
       regenerationTarget: !hasEffect
           ? null
           : (
@@ -222,11 +236,11 @@ class ReconcilerViewService {
     );
   }
 
-  Future<ChatMessage?> _missingLedgerTarget(
+  ChatMessage? _nextEndpoint(
     ChatSession session, {
     required LedgerReconciliationCheckpoint? checkpoint,
     required String? previousEndMessageId,
-  }) async {
+  }) {
     final trigger = session.messages.reversed.where((message) {
       return message.role == 'assistant' &&
           !message.isError &&
@@ -241,15 +255,7 @@ class ReconcilerViewService {
       checkpoint: checkpoint,
       previousEndMessageId: previousEndMessageId,
     );
-    if (plan == null) return null;
-    final endpoint = plan.endMessage;
-    final snapshot = await _snapshotRepo.getByAnchor(
-      sessionId: session.id,
-      messageId: endpoint.id,
-      swipeId: endpoint.swipeId,
-      agentSwipeId: endpoint.agentSwipeId,
-    );
-    return snapshot?.committed == true ? null : endpoint;
+    return plan?.endMessage;
   }
 }
 
@@ -269,8 +275,12 @@ final reconcilerViewProvider = FutureProvider.autoDispose
     });
 
 final reconcilerEvidenceProvider = FutureProvider.autoDispose
-    .family<ReconcilerEvidenceView, String>((ref, sessionId) {
-      return ref.watch(reconcilerViewServiceProvider).loadEvidence(sessionId);
+    .family<ReconcilerEvidenceView, String>((ref, sessionId) async {
+      final service = ref.watch(reconcilerViewServiceProvider);
+      // Reload whenever commit history is refreshed (automatic Ledger, sync,
+      // and manual actions). Old logical IDs cannot classify a new page.
+      await ref.watch(reconcilerViewProvider(sessionId).future);
+      return service.loadEvidence(sessionId);
     });
 
 final reconcilerDebugDetailProvider = FutureProvider.autoDispose

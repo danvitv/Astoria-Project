@@ -37,14 +37,6 @@ class AgenticReconcilerTab extends ConsumerStatefulWidget {
 }
 
 class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
-  bool _showEvidence = false;
-
-  @override
-  void didUpdateWidget(covariant AgenticReconcilerTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.sessionId != widget.sessionId) _showEvidence = false;
-  }
-
   AgentOpsJobsNotifier get _jobs => ref.read(agentOpsJobsProvider.notifier);
 
   String get _ledgerKey => AgentOpsJobKeys.ledgerRerun(widget.sessionId);
@@ -71,13 +63,13 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
   Future<void> _refresh() async {
     final sessionId = widget.sessionId;
     final previewKey = (sessionId: sessionId, characterId: widget.characterId);
-    // The verified state stays on: turning it off here made every run read
-    // "not verified" again after each action, so the user had to press the
-    // check button after every single run. Invalidation reloads the evidence.
-    ref.invalidate(reconcilerEvidenceProvider(sessionId));
     ref.invalidate(reconcilerViewProvider(sessionId));
     ref.invalidate(currentLedgerInjectionPreviewProvider(previewKey));
-    await ref.read(reconcilerViewProvider(sessionId).future);
+    try {
+      await ref.read(reconcilerEvidenceProvider(sessionId).future);
+    } catch (_) {
+      // The providers render the refresh error separately from the action.
+    }
   }
 
   Future<ChatMessage?> _latestAssistant(ChatRepo repo, String sessionId) async {
@@ -87,6 +79,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
       if (message.role == 'assistant' &&
           !message.isError &&
           !message.isTyping &&
+          !message.isHidden &&
           message.content.trim().isNotEmpty) {
         return message;
       }
@@ -105,7 +98,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
       if (mounted && widget.sessionId == sessionId) {
         GlazeToast.show(
           context,
-          '$failureKey'.tr(namedArgs: {'error': '$error'}),
+          failureKey.tr(namedArgs: {'error': '$error'}),
           isError: true,
           position: ToastPosition.top,
         );
@@ -114,17 +107,8 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     }
   }
 
-  Future<void> _runReconciliation({required bool hasMissingLedger}) async {
+  Future<void> _runReconciliation() async {
     if (_runningReconciliation) return;
-    if (hasMissingLedger) {
-      GlazeToast.show(
-        context,
-        'agent_ops_missing_ledger_blocks_reconciliation'.tr(),
-        isError: true,
-        position: ToastPosition.top,
-      );
-      return;
-    }
     // Captured before the await: `ref` is unusable once the widget is gone,
     // and the job still has to be cleared when it finishes.
     final jobs = _jobs;
@@ -330,21 +314,23 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         _runningReconciliation ||
         _regenerating;
     final snapshot = ref.watch(reconcilerViewProvider(widget.sessionId));
-    final evidenceState = _showEvidence
-        ? ref.watch(reconcilerEvidenceProvider(widget.sessionId))
-        : null;
-    // While the evidence reloads, the previous result stays on screen;
-    // reading only loaded data would flash "not verified" for every run.
-    final evidence = evidenceState?.value;
+    final evidenceState = ref.watch(
+      reconcilerEvidenceProvider(widget.sessionId),
+    );
+    // Never classify newly loaded rows using the previous page's evidence.
+    final evidence = snapshot.isLoading || evidenceState.isLoading
+        ? null
+        : evidenceState.asData?.value;
+    final checking = snapshot.isLoading || evidenceState.isLoading;
     final service = ref.watch(reconcilerViewServiceProvider);
     final sessionId = widget.sessionId;
     return snapshot.when(
-      skipLoadingOnRefresh: false,
       loading: () => const Center(child: GlazeSpinner()),
       error: (error, _) => _ErrorState(error: error, onRetry: _refresh),
       data: (data) => RefreshIndicator(
         onRefresh: _refresh,
         child: CustomScrollView(
+          key: PageStorageKey(('reconciler', sessionId)),
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
@@ -381,6 +367,16 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                 Text(
                                   data.checkpoint == null
                                       ? 'agent_ops_no_checkpoint'.tr()
+                                      : evidence?.messageOrdinals[data
+                                                .checkpoint!
+                                                .endMessageId] ==
+                                            null
+                                      ? 'agent_ops_checkpoint_count'.tr(
+                                          namedArgs: {
+                                            'count':
+                                                '${data.checkpoint!.messageIds.length}',
+                                          },
+                                        )
                                       : 'agent_ops_checkpoint'.tr(
                                           namedArgs: {
                                             'count':
@@ -394,73 +390,62 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                     fontSize: 12,
                                   ),
                                 ),
+                                if (checking ||
+                                    evidence != null &&
+                                        !evidence.reconciliationDue)
+                                  Text(
+                                    (checking
+                                            ? 'agent_ops_checking_reconciliation'
+                                            : 'agent_ops_no_reconciliation_due')
+                                        .tr(),
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
                                 const SizedBox(height: 12),
                                 Wrap(
                                   spacing: 8,
                                   runSpacing: 8,
                                   children: [
-                                    GlazeActionButton(
-                                      icon: Icons.rule_folder_outlined,
-                                      label: 'agent_ops_run_reconciliation'
-                                          .tr(),
-                                      tone: GlazeActionTone.primary,
-                                      busy: _runningReconciliation,
-                                      onTap: busy
-                                          ? null
-                                          : () => _runReconciliation(
-                                              hasMissingLedger:
-                                                  evidence
-                                                      ?.missingLedgerTarget !=
-                                                  null,
-                                            ),
-                                    ),
-                                    GlazeActionButton(
-                                      icon: Icons.warning_amber_rounded,
-                                      label: 'agent_ops_run_missing_ledger'
-                                          .tr(),
-                                      tone:
-                                          evidence?.missingLedgerTarget == null
-                                          ? GlazeActionTone.neutral
-                                          : GlazeActionTone.destructive,
-                                      busy: _runningLedger,
-                                      onTap: busy
-                                          ? null
-                                          : () => _rerunLedger(
-                                              missingEndpoint: true,
-                                            ),
-                                    ),
-                                    if (evidence?.missingLedgerTarget == null)
+                                    if (_runningReconciliation ||
+                                        (evidence?.reconciliationDue == true &&
+                                            evidence?.missingLedgerTarget ==
+                                                null &&
+                                            evidence?.integrity
+                                                is ReconciliationRunValid))
+                                      GlazeActionButton(
+                                        icon: Icons.rule_folder_outlined,
+                                        label: 'agent_ops_run_reconciliation'
+                                            .tr(),
+                                        tone: GlazeActionTone.primary,
+                                        busy: _runningReconciliation,
+                                        onTap: busy ? null : _runReconciliation,
+                                      ),
+                                    if (evidence?.missingLedgerTarget != null)
+                                      GlazeActionButton(
+                                        icon: Icons.warning_amber_rounded,
+                                        label: 'agent_ops_run_missing_ledger'
+                                            .tr(),
+                                        tone: GlazeActionTone.primary,
+                                        busy: _runningLedger,
+                                        onTap: busy
+                                            ? null
+                                            : () => _rerunLedger(
+                                                missingEndpoint: true,
+                                              ),
+                                      ),
+                                    if (evidence != null &&
+                                        evidence.missingLedgerTarget == null)
                                       GlazeActionButton(
                                         icon: Icons.replay_outlined,
                                         label: 'agent_ops_rerun_ledger'.tr(),
+                                        busy: _runningLedger,
                                         onTap: busy
                                             ? null
                                             : () => _rerunLedger(
                                                 missingEndpoint: false,
                                               ),
                                       ),
-                                    GlazeActionButton(
-                                      icon: Icons.fact_check_outlined,
-                                      label:
-                                          'agent_ops_check_reconciliation_evidence'
-                                              .tr(),
-                                      busy: evidenceState?.isLoading ?? false,
-                                      onTap: evidenceState?.isLoading == true
-                                          ? null
-                                          : () {
-                                              if (_showEvidence) {
-                                                ref.invalidate(
-                                                  reconcilerEvidenceProvider(
-                                                    sessionId,
-                                                  ),
-                                                );
-                                              } else {
-                                                setState(
-                                                  () => _showEvidence = true,
-                                                );
-                                              }
-                                            },
-                                    ),
                                     if (evidence?.regenerationTarget
                                         case final target?)
                                       GlazeActionButton(
@@ -480,12 +465,8 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                       ),
                                   ],
                                 ),
-                                if (evidenceState?.error case final error?)
-                                  Text(
-                                    'agent_ops_reconciler_load_failed'.tr(
-                                      namedArgs: {'error': '$error'},
-                                    ),
-                                  ),
+                                if (evidenceState.error case final error?)
+                                  _ErrorState(error: error, onRetry: _refresh),
                               ],
                             ),
                           ),

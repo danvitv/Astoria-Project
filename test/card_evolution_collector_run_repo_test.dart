@@ -55,7 +55,7 @@ void main() {
     expect(automatic.kind, 'failed');
 
     final reclaimed = await repo.claimFailed(
-      id: claim.row!.id,
+      expected: failed!,
       ownerId: 'owner-2',
       now: 21,
       leaseSeconds: 60,
@@ -66,6 +66,26 @@ void main() {
     expect(reclaimed.row?.status, 'claimed');
     expect(reclaimed.row?.ownerId, 'owner-2');
     expect(reclaimed.row?.failureCode, isNull);
+
+    expect(
+      await repo.markFailed(
+        id: failed.id,
+        ownerId: 'owner-2',
+        now: 22,
+        code: 'httpError',
+        callId: 'call-2',
+      ),
+      isTrue,
+    );
+    final staleRecovery = await repo.claimFailed(
+      expected: failed,
+      ownerId: 'owner-3',
+      now: 23,
+      leaseSeconds: 60,
+      rebuiltInputHash: 'new-input',
+    );
+    expect(staleRecovery.kind, 'busy');
+    expect((await repo.getById(failed.id))?.lastCallId, 'call-2');
   });
 
   test('wrong owner cannot mark a live claim failed', () async {

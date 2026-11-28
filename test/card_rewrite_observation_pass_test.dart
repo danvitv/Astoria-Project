@@ -1714,6 +1714,159 @@ void main() {
     expect(completed?.lastCallId, 'rebuilt-retry-call');
   });
 
+  test('after HTTP 502, rebuilt retry keeps the original valid batch', () async {
+    await fixture.seedReconciliationRun(ordinal: 1);
+    await fixture.seedReconciliationRun(ordinal: 2);
+    final boundary = await fixture.seedReconciliationRun(ordinal: 3);
+    final prompts = <String>[];
+    final contexts = <LlmCaptureContext>[];
+    final service = fixture.service((_, prompt) async {
+      prompts.add(prompt);
+      final capture = contexts.last.withCallIdentity(
+        pipelineRunId: contexts.last.pipelineRunId!,
+        callId: prompts.length == 1 ? 'failed-502' : 'rebuilt-call',
+      );
+      if (prompts.length == 1) {
+        final options = RequestOptions(path: '/chat/completions');
+        await fixture.recordCollectorCapture(capture.withAttempt(1), prompt);
+        return AuxCallOutcome(
+          status: AgentOperationStatus.httpError,
+          lastError: DioException.badResponse(
+            statusCode: 502,
+            requestOptions: options,
+            response: Response(requestOptions: options, statusCode: 502),
+          ),
+          captureContext: capture,
+        );
+      }
+      return AuxCallOutcome(
+        status: AgentOperationStatus.ok,
+        text: fixture.observationNewOutput,
+        captureContext: capture,
+      );
+    }, onCaptureContext: contexts.add);
+    addTearDown(service.dispose);
+
+    expect(
+      (await service.runAfterReconciliation(boundary)).kind,
+      'collectorUnavailable',
+    );
+    final failed = (await fixture.collectorRepo.readSession('session')).single;
+    expect(failed.status, 'failed');
+    expect(failed.failureDetail, contains('502'));
+    expect(failed.lastCallId, 'failed-502');
+
+    // The card changes without invalidating the original chat or Ledger batch.
+    final characters = CharacterRepo(fixture.db);
+    final card = (await characters.getById('character'))!;
+    await characters.put(card.copyWith(description: 'The revised canon.'));
+    await fixture.seedReconciliationRun(
+      ordinal: 4,
+      messages: [
+        ..._messages,
+        {'id': 'later', 'role': 'assistant', 'content': 'NEWER_CHAT_TURN'},
+      ],
+    );
+    expect((await service.retryFailedCollector(failed.id)).kind, 'staleInput');
+    expect(prompts, hasLength(1));
+
+    expect(
+      (await service.rebuildFailedCollector(failed.id)).kind,
+      'collectorCompleted',
+    );
+    expect(prompts, hasLength(2));
+    expect(prompts.last, contains('The revised canon.'));
+    expect(prompts.last, isNot(contains('NEWER_CHAT_TURN')));
+    expect(contexts.last.parentCallId, 'failed-502');
+    final completed = (await fixture.collectorRepo.readSession(
+      'session',
+    )).single;
+    expect(completed.id, failed.id);
+    expect(completed.rangeHash, failed.rangeHash);
+    expect(completed.reconciliationRunId, failed.reconciliationRunId);
+    expect(completed.inputHash, isNot(failed.inputHash));
+    expect(completed.lastCallId, 'rebuilt-call');
+    expect(completed.status, 'completed');
+    expect(
+      (await fixture.captureRepo.exactPromptForCall(
+        callId: 'failed-502',
+        sessionId: 'session',
+        pipelineRunId: failed.id,
+        stage: 'card.collector',
+      ))?.prompt,
+      prompts.first,
+    );
+    expect(
+      await fixture.observationRepo.getActiveObservations('session'),
+      hasLength(1),
+    );
+  });
+
+  test(
+    'rebuilt retry does not call model after original evidence changes',
+    () async {
+      final first = await fixture.seedReconciliationRun(ordinal: 1);
+      final middle = await fixture.seedReconciliationRun(ordinal: 2);
+      final boundary = await fixture.seedReconciliationRun(ordinal: 3);
+      final failed = await fixture.seedFailedCollector(
+        first: first,
+        middle: middle,
+        boundary: boundary,
+        prompt: 'original prompt',
+      );
+      await fixture.db.customStatement(
+        'UPDATE chat_sessions SET messages_json = ? WHERE session_id = ?',
+        [jsonEncode(_messages.skip(1).toList()), 'session'],
+      );
+      final service = fixture.service((_, _) async {
+        fail(
+          'Cannot launch a replacement request with invalid original evidence',
+        );
+      });
+      addTearDown(service.dispose);
+      expect(
+        (await service.rebuildFailedCollector(failed.id)).kind,
+        'collectorEvidenceStale',
+      );
+      expect(await fixture.collectorRepo.getById(failed.id), failed);
+    },
+  );
+
+  test(
+    'rebuilt retry discards output if canon changes during the call',
+    () async {
+      final first = await fixture.seedReconciliationRun(ordinal: 1);
+      final middle = await fixture.seedReconciliationRun(ordinal: 2);
+      final boundary = await fixture.seedReconciliationRun(ordinal: 3);
+      final failed = await fixture.seedFailedCollector(
+        first: first,
+        middle: middle,
+        boundary: boundary,
+        prompt: 'original prompt',
+      );
+      final service = fixture.service((_, _) async {
+        final characters = CharacterRepo(fixture.db);
+        final card = (await characters.getById('character'))!;
+        await characters.put(card.copyWith(description: 'Changed mid-call.'));
+        return _ok(fixture.observationNewOutput);
+      });
+      addTearDown(service.dispose);
+
+      expect(
+        (await service.rebuildFailedCollector(failed.id)).kind,
+        'staleInput',
+      );
+      expect(
+        (await fixture.collectorRepo.getById(failed.id))?.status,
+        'failed',
+      );
+      expect(
+        await fixture.observationRepo.getActiveObservations('session'),
+        isEmpty,
+      );
+    },
+  );
+
   test(
     'manual correction completes failed collector without model call',
     () async {
@@ -1912,28 +2065,16 @@ final class _Fixture {
       rangeHash: batch.rangeHash,
     );
     final row = claim.row!;
-    await captureRepo.record(
-      LlmRequestCapture.build(
-        ChatTransportRequest(
-          endpoint: 'https://rewrite.example',
-          apiKey: 'secret',
-          model: 'model',
-          messages: [
-            {'role': 'user', 'content': prompt},
-          ],
-          maxTokens: 40000,
-          temperature: 0.2,
-          topP: 1,
-          captureContext: LlmCaptureContext(
-            stage: 'card.collector',
-            sessionId: 'session',
-            pipelineRunId: row.id,
-            callId: 'failed-call',
-            relatedArtifactId: row.id,
-            attempt: 1,
-          ),
-        ),
+    await recordCollectorCapture(
+      LlmCaptureContext(
+        stage: 'card.collector',
+        sessionId: 'session',
+        pipelineRunId: row.id,
+        callId: 'failed-call',
+        relatedArtifactId: row.id,
+        attempt: 1,
       ),
+      prompt,
     );
     expect(
       await collectorRepo.markFailed(
@@ -1947,6 +2088,26 @@ final class _Fixture {
     );
     return (await collectorRepo.getById(row.id))!;
   }
+
+  Future<void> recordCollectorCapture(
+    LlmCaptureContext context,
+    String prompt,
+  ) => captureRepo.record(
+    LlmRequestCapture.build(
+      ChatTransportRequest(
+        endpoint: 'https://rewrite.example',
+        apiKey: 'secret',
+        model: 'model',
+        messages: [
+          {'role': 'user', 'content': prompt},
+        ],
+        maxTokens: 40000,
+        temperature: 0.2,
+        topP: 1,
+        captureContext: context,
+      ),
+    ),
+  );
 
   Future<CardEvolutionClaim> seedHistoricalWriterClaim() async {
     final collectorService = service(

@@ -297,6 +297,12 @@ class AutomatedCardEvolutionService {
     String collectorRunId,
   ) => _recoverFailedCollector(collectorRunId);
 
+  /// Starts a fresh model request for the failed collector's original batch,
+  /// using current canon and prompt rules. This is not an exact prompt replay.
+  Future<CardEvolutionFinalizeOutcome> rebuildFailedCollector(
+    String collectorRunId,
+  ) => _recoverFailedCollector(collectorRunId, rebuildPrompt: true);
+
   Future<CardEvolutionFinalizeOutcome> resumeFailedWriter(String claimId) =>
       _recoverWriter(claimId);
 
@@ -399,6 +405,7 @@ class AutomatedCardEvolutionService {
   Future<CardEvolutionFinalizeOutcome> _recoverFailedCollector(
     String collectorRunId, {
     String? manualResponse,
+    bool rebuildPrompt = false,
   }) async {
     if (!_isCurrent()) return const CardEvolutionFinalizeOutcome('cancelled');
     final epochs = Map<String, int>.of(_cancellationEpochs);
@@ -412,11 +419,13 @@ class AutomatedCardEvolutionService {
     if (initial.status != 'failed') {
       return const CardEvolutionFinalizeOutcome('collectorNotFailed');
     }
-    final active = _inFlight[initial.sessionId];
-    if (active != null) return active;
+    if (_inFlight.containsKey(initial.sessionId)) {
+      return const CardEvolutionFinalizeOutcome('busy');
+    }
     final future = _recoverFailedCollectorUnshared(
       initial,
       manualResponse: manualResponse,
+      rebuildPrompt: rebuildPrompt,
       current: current,
     );
     _inFlight[initial.sessionId] = future;
@@ -427,9 +436,11 @@ class AutomatedCardEvolutionService {
     CardEvolutionCollectorRunRow failed, {
     required bool Function() current,
     String? manualResponse,
+    required bool rebuildPrompt,
   }) => _collectorCoordinator.recoverFailedCollectorUnshared(
     failed,
     manualResponse: manualResponse,
+    rebuildPrompt: rebuildPrompt,
     isInvocationCurrent: current,
     continueWriter: (sessionId) =>
         _continueWriterAfterCollectors(sessionId, current: current),

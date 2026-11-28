@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
@@ -101,6 +102,7 @@ void main() {
         }
 
         var snapshot = await service.loadEvidence('due');
+        expect(snapshot.reconciliationDue, isTrue);
         expect(snapshot.missingLedgerTarget?.id, 'a6');
 
         await TrackerSnapshotRepo(db).upsert(
@@ -116,9 +118,31 @@ void main() {
         );
         snapshot = await service.loadEvidence('due');
         expect(snapshot.missingLedgerTarget, isNull);
+        expect(snapshot.reconciliationDue, isTrue);
       },
     );
   }
+
+  test('refreshing history also verifies newly appended runs', () async {
+    await _seedSession(db);
+    final container = ProviderContainer(
+      overrides: [reconcilerViewServiceProvider.overrideWithValue(service)],
+    );
+    addTearDown(container.dispose);
+    final history = reconcilerViewProvider('session');
+    final evidence = reconcilerEvidenceProvider('session');
+    final subscription = container.listen(evidence, (_, _) {});
+    addTearDown(subscription.close);
+    final initial = await container.read(evidence.future);
+    expect(initial.logicalIds, isEmpty);
+    expect(initial.reconciliationDue, isFalse);
+
+    final run = _run();
+    expect(await runRepo.append(run), isA<ReconciliationRunAppended>());
+    container.invalidate(history);
+    final refreshed = await container.read(evidence.future);
+    expect(refreshed.logicalIds, {run.id});
+  });
 
   test(
     'returns reconciliation debug rows without normal Ledger rows',

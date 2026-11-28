@@ -2593,7 +2593,18 @@ class LedgerReconciliationRunRepo {
       if (swipeId != 0 || message['content'] is! String) return null;
       content = message['content'] as String;
     }
-    final agentSwipes = message['agentSwipes'];
+    // The top-level agent swipes belong only to the selected green swipe.
+    // A historical anchor must read the variants saved with its own swipe.
+    final activeSwipe = message['swipeId'] ?? 0;
+    final meta = message['swipesMeta'];
+    final agentSwipes = swipeId == activeSwipe
+        ? message['agentSwipes']
+        : meta is List &&
+              swipeId >= 0 &&
+              swipeId < meta.length &&
+              meta[swipeId] is Map
+        ? (meta[swipeId] as Map)['agentSwipes']
+        : null;
     if (agentSwipes is List && agentSwipes.isNotEmpty) {
       if (agentSwipeId < 0 || agentSwipeId >= agentSwipes.length) return null;
       final agent = agentSwipes[agentSwipeId];
