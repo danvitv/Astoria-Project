@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/app_db.dart';
-import '../../../core/db/repositories/chat_repo.dart';
 import '../../../core/db/repositories/ledger_debug_run_repo.dart';
 import '../../../core/db/repositories/ledger_reconciliation_checkpoint_repo.dart';
 import '../../../core/db/repositories/ledger_reconciliation_run_repo.dart';
@@ -128,22 +127,19 @@ class ReconcilerViewService {
     required LedgerReconciliationRunRepo runRepo,
     required LedgerDebugRunRepo debugRepo,
     required LedgerReconciliationCheckpointRepo checkpointRepo,
-    required ChatRepo chatRepo,
     required TrackerSnapshotRepo snapshotRepo,
-  }) : this._(runRepo, debugRepo, checkpointRepo, chatRepo, snapshotRepo);
+  }) : this._(runRepo, debugRepo, checkpointRepo, snapshotRepo);
 
   const ReconcilerViewService._(
     this._runRepo,
     this._debugRepo,
     this._checkpointRepo,
-    this._chatRepo,
     this._snapshotRepo,
   );
 
   final LedgerReconciliationRunRepo _runRepo;
   final LedgerDebugRunRepo _debugRepo;
   final LedgerReconciliationCheckpointRepo _checkpointRepo;
-  final ChatRepo _chatRepo;
   final TrackerSnapshotRepo _snapshotRepo;
 
   static const initialPageSize = 10;
@@ -188,19 +184,22 @@ class ReconcilerViewService {
       _runRepo.readEffectDetail(key.sessionId, key.id);
 
   Future<ReconcilerEvidenceView> loadEvidence(String sessionId) async {
-    final audit = await _runRepo.readSessionAudit(sessionId);
+    final (:audit, :messages) = await _runRepo.readSessionAuditWithTranscript(
+      sessionId,
+    );
     final checkpoint = await _checkpointRepo.get(sessionId);
-    final session = await _chatRepo.getById(sessionId);
+    final transcript = [
+      for (final message in messages)
+        ChatMessage.fromJson(message as Map<String, dynamic>),
+    ];
     final head = audit.logical.lastOrNull;
     final hasEffect =
         head != null && await _runRepo.hasEffect(sessionId, head.id);
-    final endpoint = session == null
-        ? null
-        : _nextEndpoint(
-            session,
-            checkpoint: checkpoint,
-            previousEndMessageId: head?.endMessageId,
-          );
+    final endpoint = _nextEndpoint(
+      transcript,
+      checkpoint: checkpoint,
+      previousEndMessageId: head?.endMessageId,
+    );
     final endpointSnapshot = endpoint == null
         ? null
         : await _snapshotRepo.getByAnchor(
@@ -213,9 +212,7 @@ class ReconcilerViewService {
       integrity: audit.integrity,
       logicalIds: {for (final row in audit.logical) row.id},
       messageOrdinals: {
-        if (session != null)
-          for (final entry in session.messages.indexed)
-            entry.$2.id: entry.$1 + 1,
+        for (final entry in transcript.indexed) entry.$2.id: entry.$1 + 1,
       },
       missingLedgerTarget: endpointSnapshot?.committed == true
           ? null
@@ -237,11 +234,11 @@ class ReconcilerViewService {
   }
 
   ChatMessage? _nextEndpoint(
-    ChatSession session, {
+    List<ChatMessage> messages, {
     required LedgerReconciliationCheckpoint? checkpoint,
     required String? previousEndMessageId,
   }) {
-    final trigger = session.messages.reversed.where((message) {
+    final trigger = messages.reversed.where((message) {
       return message.role == 'assistant' &&
           !message.isError &&
           !message.isTyping &&
@@ -250,7 +247,7 @@ class ReconcilerViewService {
     }).firstOrNull;
     if (trigger == null) return null;
     final plan = const LedgerReconciliationPlanner().plan(
-      messages: session.messages,
+      messages: messages,
       currentAssistantMessageId: trigger.id,
       checkpoint: checkpoint,
       previousEndMessageId: previousEndMessageId,
@@ -264,7 +261,6 @@ final reconcilerViewServiceProvider = Provider<ReconcilerViewService>((ref) {
     runRepo: ref.watch(ledgerReconciliationRunRepoProvider),
     debugRepo: ref.watch(ledgerDebugRunRepoProvider),
     checkpointRepo: ref.watch(ledgerReconciliationCheckpointRepoProvider),
-    chatRepo: ref.watch(chatRepoProvider),
     snapshotRepo: ref.watch(trackerSnapshotRepoProvider),
   );
 });

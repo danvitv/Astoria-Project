@@ -1,17 +1,17 @@
 import 'dart:convert';
 
+import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
-import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_message_storage_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/ledger_debug_run_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_checkpoint_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_snapshot_repo.dart';
-import 'package:glaze_flutter/core/models/tracker_snapshot.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/core/models/tracker_snapshot.dart';
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:glaze_flutter/features/chat/services/reconciler_view_service.dart';
 
@@ -19,15 +19,16 @@ void main() {
   late AppDatabase db;
   late LedgerReconciliationRunRepo runRepo;
   late ReconcilerViewService service;
+  late _TranscriptQueryProbe probe;
 
   setUp(() {
-    db = AppDatabase.forTesting(NativeDatabase.memory());
+    probe = _TranscriptQueryProbe();
+    db = AppDatabase.forTesting(NativeDatabase.memory().interceptWith(probe));
     runRepo = LedgerReconciliationRunRepo(db);
     service = ReconcilerViewService(
       runRepo: runRepo,
       debugRepo: LedgerDebugRunRepo(db),
       checkpointRepo: LedgerReconciliationCheckpointRepo(db),
-      chatRepo: ChatRepo(db),
       snapshotRepo: TrackerSnapshotRepo(db),
     );
   });
@@ -101,7 +102,9 @@ void main() {
           );
         }
 
+        probe.reads = 0;
         var snapshot = await service.loadEvidence('due');
+        expect(probe.reads, 1);
         expect(snapshot.reconciliationDue, isTrue);
         expect(snapshot.missingLedgerTarget?.id, 'a6');
 
@@ -171,16 +174,12 @@ void main() {
     },
   );
 
-  test('opening never hydrates ChatRepo even with durable commits', () async {
+  test('opening reads no transcript; evidence reads it once', () async {
     await _seedSession(db);
     expect(await runRepo.append(_run()), isA<ReconciliationRunAppended>());
-    final opening = await ReconcilerViewService(
-      runRepo: runRepo,
-      debugRepo: LedgerDebugRunRepo(db),
-      checkpointRepo: LedgerReconciliationCheckpointRepo(db),
-      chatRepo: _NoChatHydration(db),
-      snapshotRepo: TrackerSnapshotRepo(db),
-    ).load('session');
+    probe.reads = 0;
+    final opening = await service.load('session');
+    expect(probe.reads, 0);
     final view = ReconciliationRunView(
       opening.commits.rows.single,
       integrity: opening.integrity,
@@ -188,6 +187,10 @@ void main() {
     expect(opening.chainIsValid, isTrue);
     expect(view.status, ReconciliationRunViewStatus.unchecked);
     expect(view.firstMessageOrdinal, isNull);
+    final evidence = await service.loadEvidence('session');
+    expect(probe.reads, 1);
+    expect(evidence.logicalIds, {_run().id});
+    expect(evidence.messageOrdinals['a2'], 3);
   });
 
   test(
@@ -340,12 +343,24 @@ void main() {
   });
 }
 
-class _NoChatHydration extends ChatRepo {
-  _NoChatHydration(super.db);
-
+class _TranscriptQueryProbe extends QueryInterceptor {
+  int reads = 0;
   @override
-  Future<ChatSession?> getById(String sessionId) async =>
-      throw StateError('Opening read transcript');
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    final sql = statement.toLowerCase();
+    if (sql.contains('messages_json') ||
+        sql.contains('message_json') ||
+        (sql.contains('select *') &&
+            (sql.contains('chat_sessions') ||
+                sql.contains('chat_message_rows')))) {
+      reads++;
+    }
+    return executor.runSelect(statement, args);
+  }
 }
 
 Future<void> _seedSession(AppDatabase db) => db.customStatement(

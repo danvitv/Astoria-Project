@@ -2244,9 +2244,27 @@ class LedgerReconciliationRunRepo {
     return true;
   }
 
-  Future<LedgerReconciliationSessionAudit> readSessionAudit(
-    String sessionId,
-  ) async {
+  Future<LedgerReconciliationSessionAudit> readSessionAudit(String sessionId) =>
+      _readSessionAudit(sessionId);
+
+  /// Reads the exact audit and its transcript from one SQLite snapshot. Agent
+  /// Ops also needs the transcript's ordinals and Ledger cadence; it must not
+  /// fetch a second copy or show a target based on a different revision.
+  Future<({LedgerReconciliationSessionAudit audit, List<Object?> messages})>
+  readSessionAuditWithTranscript(String sessionId) => _db.transaction(() async {
+    final messages =
+        await ChatMessageStorageRepo(
+          _db,
+        ).loadRawMessagesBySessionId(sessionId) ??
+        const <Object?>[];
+    final audit = await _readSessionAudit(sessionId, messages: messages);
+    return (audit: audit, messages: messages);
+  });
+
+  Future<LedgerReconciliationSessionAudit> _readSessionAudit(
+    String sessionId, {
+    List<Object?>? messages,
+  }) async {
     final rows =
         await (_db.select(_db.ledgerReconciliationSuccessfulRuns)
               ..where((r) => r.sessionId.equals(sessionId))
@@ -2278,7 +2296,7 @@ class LedgerReconciliationRunRepo {
     }
     final invalidatedIds = invalidated.map((row) => row.runId).toSet();
     final evidence = _syncSessionId == null
-        ? await _ReconciliationEvidence.load(_db, sessionId)
+        ? await _ReconciliationEvidence.load(_db, sessionId, messages: messages)
         : null;
     final visible = <LedgerReconciliationSuccessfulRunRow>[];
     for (final row in rows) {
@@ -2728,10 +2746,13 @@ final class _ReconciliationEvidence {
 
   static Future<_ReconciliationEvidence> load(
     AppDatabase db,
-    String sessionId,
-  ) async {
+    String sessionId, {
+    List<Object?>? messages,
+  }) async {
     final values = await Future.wait<Object?>([
-      _loadMessages(db, sessionId),
+      messages == null
+          ? _loadMessages(db, sessionId)
+          : Future.value(_indexMessages(messages)),
       (db.select(
         db.lorebookUseManifests,
       )..where((row) => row.sessionId.equals(sessionId))).get(),
@@ -2776,26 +2797,25 @@ final class _ReconciliationEvidence {
     AppDatabase db,
     String sessionId,
   ) async {
-    final session = await (db.select(
-      db.chatSessions,
-    )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
-    final indexed = <String, (int, Map<Object?, Object?>)>{};
-    if (session == null) return indexed;
     try {
       final messages = await ChatMessageStorageRepo(
         db,
       ).loadRawMessagesBySessionId(sessionId);
-      if (messages == null) return indexed;
-      for (final entry in messages.indexed) {
-        final message = entry.$2;
-        if (message is Map && message['id'] is String) {
-          indexed.putIfAbsent(
-            message['id'] as String,
-            () => (entry.$1, message),
-          );
-        }
+      return messages == null ? const {} : _indexMessages(messages);
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Map<String, (int, Map<Object?, Object?>)> _indexMessages(
+    List<Object?> messages,
+  ) {
+    final indexed = <String, (int, Map<Object?, Object?>)>{};
+    for (final (index, message) in messages.indexed) {
+      if (message is Map && message['id'] is String) {
+        indexed.putIfAbsent(message['id'] as String, () => (index, message));
       }
-    } catch (_) {}
+    }
     return indexed;
   }
 

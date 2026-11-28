@@ -36,7 +36,6 @@ void main() {
         runRepo: runs,
         debugRepo: LedgerDebugRunRepo(db),
         checkpointRepo: checkpoints,
-        chatRepo: chats,
         snapshotRepo: snapshots,
       );
       for (final prefix in prefixes) {
