@@ -129,6 +129,10 @@ on one build, not the no-change sync target or a live provider timing.
   probes select only the owner key. The final raw rebuild stays: binary repair
   can write even when no entries are imported, and there is no shared mutation
   fence over SQLite, preferences, and files.
+  Applying a lorebook overlay now reads only the chat owner key. Reconciliation
+  merge no longer fetches the parent chat separately before its transcript
+  read; the transcript loader already checks whether the owner exists. Neither
+  change alters the wire format or accepting-user selection.
 - Then reuse the snapshot between push and pull when a local mutation check
   permits it. Keep these short-term improvements separate from enabling the
   durable index; an untracked source must still be read normally.

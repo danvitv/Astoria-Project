@@ -627,9 +627,11 @@ class SessionLorebookOverlaySyncStore
   ) async {
     await _db.transaction(() async {
       final incoming = await _decodeAndValidate(sessionId, data);
-      final owner = await (_db.select(
-        _db.chatSessions,
-      )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
+      final sessions = _db.chatSessions;
+      final owner = await (_db.selectOnly(sessions)
+            ..addColumns([sessions.sessionId])
+            ..where(sessions.sessionId.equals(sessionId)))
+          .getSingleOrNull();
       if (owner == null) {
         throw StateError(
           'Session lorebook overlays have no owning chat: $sessionId',
@@ -1577,10 +1579,6 @@ class ReconciliationStateSyncStore
 
   Future<Map<String, String?>> _readAcceptingUsers(String sessionId) async {
     final result = <String, String?>{};
-    final session = await (_db.select(
-      _db.chatSessions,
-    )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
-    if (session == null) return result;
     try {
       final messages = await ChatMessageStorageRepo(
         _db,
