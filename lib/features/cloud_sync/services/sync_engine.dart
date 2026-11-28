@@ -1520,11 +1520,9 @@ class SyncEngine {
       case 'reconciliation_state':
         return !await _hasReconciliationState(entry.id);
       case 'session_lorebook_overlays':
-        return await _read(
-              () async =>
-                  _sessionLorebookOverlayStore?.getBySessionId(entry.id),
-            ) ==
-            null;
+        final store = _sessionLorebookOverlayStore;
+        return store == null ||
+            !await _read(() => store.hasBySessionId(entry.id));
       default:
         return false;
     }

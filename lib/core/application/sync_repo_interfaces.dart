@@ -173,6 +173,7 @@ abstract class SyncCharacterKnowledgeStore {
 /// intentionally local unless its complete canon graph can be synchronized.
 abstract class SyncSessionLorebookOverlayStore {
   Future<List<String>> getAllSessionIds();
+  Future<bool> hasBySessionId(String sessionId);
   Future<Map<String, dynamic>?> getBySessionId(String sessionId);
   Future<void> applyBySessionId(String sessionId, Map<String, dynamic> data);
   Future<void> deleteBySessionId(String sessionId);

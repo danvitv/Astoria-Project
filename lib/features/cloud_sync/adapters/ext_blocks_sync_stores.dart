@@ -589,6 +589,18 @@ class SessionLorebookOverlaySyncStore
   final SessionLorebookEmbeddingJobRepo _embeddingJobs;
 
   @override
+  Future<bool> hasBySessionId(String sessionId) async {
+    final table = _db.sessionLorebookEvolutionRows;
+    final row =
+        await (_db.selectOnly(table)
+              ..addColumns([table.chatSessionId])
+              ..where(table.chatSessionId.equals(sessionId))
+              ..limit(1))
+            .getSingleOrNull();
+    return row != null;
+  }
+
+  @override
   Future<List<String>> getAllSessionIds() async {
     final rows = await _db
         .customSelect(

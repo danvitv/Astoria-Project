@@ -593,6 +593,10 @@ class FakeSessionLorebookOverlayStore
   Future<List<String>> getAllSessionIds() async => data.keys.toList()..sort();
 
   @override
+  Future<bool> hasBySessionId(String sessionId) async =>
+      data.containsKey(sessionId);
+
+  @override
   Future<Map<String, dynamic>?> getBySessionId(String sessionId) async {
     reads++;
     return data[sessionId];
