@@ -81,6 +81,7 @@ final imageGenSettingsProvider =
 
 class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
   static const _key = 'gz_imggen_settings';
+  static const _styleSyncKey = 'imageStyleSyncBaseline';
   int _intent = 0;
   late ImageRoutmyCredentialOwner _routmy;
   late ImageOpenRouterCredentialOwner _openrouter;
@@ -205,6 +206,92 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
     if (raw is int) return raw;
     if (raw is String) return int.tryParse(raw) ?? defaultValue;
     return defaultValue;
+  }
+
+  /// A narrow cloud projection. The mixed document never leaves this owner.
+  Future<
+    ({
+      List<ImageStyle> styles,
+      void Function() checkCurrent,
+      Map<String, String> Function(String) baseline,
+      Future<void> Function(List<ImageStyle>, String, Map<String, String>)
+      apply,
+    })
+  >
+  captureStyleSync(bool Function() workflowCurrent) async {
+    final previous = await future;
+    if (!ref.mounted ||
+        !workflowCurrent() ||
+        !identical(state.value, previous)) {
+      throw const CredentialVaultAdmissionDenied();
+    }
+    final source = _naistera.source;
+    final intent = _intent;
+    final lease = source.captureSettings();
+    bool current() => ref.mounted && workflowCurrent() && intent == _intent;
+    void checkCurrent() {
+      if (!current() || !lease.current) {
+        throw const CredentialVaultAdmissionDenied();
+      }
+    }
+
+    final prefs = await source.preferences(lease, current);
+    checkCurrent();
+    final root = ImageRoutmyLegacySource.decode(prefs.get(_key));
+    final baseline = root?[_styleSyncKey];
+    return (
+      styles: previous.styles,
+      checkCurrent: checkCurrent,
+      baseline: (String id) {
+        final hashes =
+            baseline is List && baseline.length == 2 && baseline[0] == id
+            ? baseline[1]
+            : null;
+        return hashes is Map
+            ? <String, String>{
+                for (final entry in hashes.entries)
+                  if (entry.key is String && entry.value is String)
+                    entry.key as String: entry.value as String,
+              }
+            : <String, String>{};
+      },
+      apply:
+          (
+            List<ImageStyle> styles,
+            String id,
+            Map<String, String> hashes,
+          ) async {
+            checkCurrent();
+            final latest = state.value!;
+            final selection = styles.any((s) => s.id == latest.activeStyleId)
+                ? latest.activeStyleId
+                : '';
+            final next = latest.copyWith(
+              styles: styles,
+              activeStyleId: selection,
+            );
+            // Lists replace atomically; the mixed-settings writer recursively
+            // merges maps, which would otherwise retain obsolete style hashes.
+            final saved = [id, hashes];
+            if (_sameSetting(styles, latest.styles) &&
+                selection == latest.activeStyleId &&
+                _sameSetting(saved, baseline)) {
+              return;
+            }
+            await source.saveSettings(
+              {
+                'styles': ImageGenSettingsCodec.toJson(next)['styles'],
+                'activeStyleId': selection,
+                _styleSyncKey: saved,
+              },
+              isCurrent: current,
+              hasNovelAiRecord: _novelai.hasNativeRecord,
+              hasOpenRouterRecord: _openrouter.hasNativeRecord,
+            );
+            if (!current()) throw const CredentialVaultAdmissionDenied();
+            state = AsyncData(_publicModels(next));
+          },
+    );
   }
 
   Future<void> save(

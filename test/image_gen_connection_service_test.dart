@@ -439,6 +439,52 @@ void main() {
       },
     );
     test(
+      'cloud style apply changes only the styles and local selection',
+      () async {
+        final root = document()
+          ..['styles'] = [
+            {'id': 'old', 'name': 'Old', 'value': 'lines'},
+          ]
+          ..['activeStyleId'] = 'old';
+        await prefs.setString(key, jsonEncode(root));
+        final container = ProviderContainer(
+          overrides: [
+            sharedPreferencesProvider.overrideWith((ref) async => prefs),
+            credentialVaultProvider.overrideWithValue(vault),
+            secretRedactionCoordinatorProvider.overrideWithValue(redaction),
+          ],
+        );
+        addTearDown(container.dispose);
+        final notifier = container.read(imageGenSettingsProvider.notifier);
+        final snapshot = await notifier.captureStyleSync(() => true);
+        expect(snapshot.styles.single.id, 'old');
+        const next = [ImageStyle(id: 'new', name: 'New', value: 'soft light')];
+        await snapshot.apply(next, 'cloud', {'new': 'hash'});
+        final saved = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+        expect(saved, {
+          ...root,
+          'styles': [
+            {'id': 'new', 'name': 'New', 'value': 'soft light'},
+          ],
+          'activeStyleId': '',
+          'imageStyleSyncBaseline': [
+            'cloud',
+            {'new': 'hash'},
+          ],
+        });
+        expect(
+          container.read(imageGenSettingsProvider).requireValue.styles,
+          next,
+        );
+        final later = await notifier.captureStyleSync(() => true);
+        expect(later.baseline('cloud'), {'new': 'hash'});
+        await later.apply([], 'cloud', {});
+        final cleared = await notifier.captureStyleSync(() => true);
+        expect(cleared.baseline('cloud'), isEmpty);
+      },
+    );
+
+    test(
       'plain native settings reject key patches and deep-detach queued input',
       () async {
         final container = ProviderContainer(

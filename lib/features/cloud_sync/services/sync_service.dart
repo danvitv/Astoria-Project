@@ -65,6 +65,8 @@ class SyncService {
   final Future<void> Function(Map<String, Set<String>>)?
   _reconcileMemoryConsolidationJobs;
   final Future<String> Function(String)? _diagnosticDownload;
+  final Future<void> Function(CloudAdapter, bool, bool Function())?
+  syncImageStyles;
   // Trusted constructor seam; production defaults to the actual provider below.
   final CloudAdapter Function(SyncProvider)? _selectAdapter;
   final ReconciliationPageCache? _reconciliationPageCache;
@@ -266,6 +268,7 @@ class SyncService {
     Future<void> Function(Map<String, Set<String>>)?
     reconcileMemoryConsolidationJobs,
     Future<String> Function(String)? diagnosticDownload,
+    this.syncImageStyles,
     CloudAdapter Function(SyncProvider)? selectAdapter,
     ReconciliationPageCache? reconciliationPageCache,
     DropboxAuth? dropboxAuth,
@@ -464,6 +467,12 @@ class SyncService {
             includeApiKeys: includeApiKeys,
           );
           _checkWorkflow();
+          await syncImageStyles?.call(
+            _adapter,
+            true,
+            capturePublicationGuard(),
+          );
+          _checkWorkflow();
           _lastSyncTime = DateTime.now().millisecondsSinceEpoch;
           final prefs = await SharedPreferences.getInstance();
           _checkWorkflow();
@@ -508,6 +517,12 @@ class SyncService {
                 _conflicts.add(c);
               }
             },
+          );
+          _checkWorkflow();
+          await syncImageStyles?.call(
+            _adapter,
+            false,
+            capturePublicationGuard(),
           );
           _checkWorkflow();
           if (_conflicts.isNotEmpty) {

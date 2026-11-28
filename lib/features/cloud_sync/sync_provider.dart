@@ -21,11 +21,13 @@ import '../../core/state/character_folder_provider.dart'
     show characterFolderRepoProvider;
 import '../../core/state/lorebook_provider.dart' show saveLorebookActivations;
 import '../../shared/theme/theme_preset_storage.dart';
+import '../image_gen/image_gen_provider.dart';
 import 'adapters/ext_blocks_sync_stores.dart';
 import 'adapters/reconciliation_manifest_index.dart';
 import 'services/sync_conflict.dart';
 import 'services/sync_engine.dart';
 import 'services/sync_service.dart';
+import 'services/image_style_sync.dart';
 import 'services/reconciliation_page_cache.dart';
 import 'sync_config.dart';
 import 'sync_models.dart';
@@ -95,6 +97,22 @@ final syncServiceProvider = FutureProvider<SyncService>((ref) async {
     embeddingRepo: ref.watch(embeddingRepoProvider),
     imageStorage: imageStorage,
     themePresetRepo: themeStorage,
+    syncImageStyles: (adapter, push, workflowCurrent) async {
+      bool current() => !disposed && workflowCurrent();
+      if (!current()) throw const CredentialVaultAdmissionDenied();
+      final snapshot = await ref
+          .read(imageGenSettingsProvider.notifier)
+          .captureStyleSync(current);
+      await ImageStyleSync.run(
+        adapter: adapter,
+        push: push,
+        local: snapshot.styles,
+        readBaseline: snapshot.baseline,
+        apply: snapshot.apply,
+        checkCurrent: snapshot.checkCurrent,
+        isPublic: (text) => redaction.redactor.isKnownSecretFree(text),
+      );
+    },
     extensionPresetRepo: ExtensionPresetSyncStore(
       ref.watch(extensionPresetsRepoProvider),
     ),
