@@ -262,6 +262,17 @@ Pagination bounds the number of returned rows, not the chain audit or the
 snapshot ordinal calculation. No before/after claim; legacy, later pages,
 expanded details, manual Collector cadence and physical devices were not measured.
 
+**Paired Reconciler follow-up:** on a new file-backed fixture with 10,000
+row-backed messages and 120 commits (22,564,864 bytes), the first page plus
+evidence took **314 ms → 193 ms** median (eight alternating pairs after warm-up;
+ranges 284–382 ms and 185–202 ms). Both paths returned the expected page size,
+logical commit count, message ordinals and Ledger endpoint. The control used
+the old two-transcript service flow with the current repository, not a separate
+build of the previous revision. Compare the two numbers from this fixture,
+not against the 283 ms from the earlier fixture. No UI or device measurement.
+The next change also limits the audit's lorebook manifest read to variation
+identity and hash; the timing above does not include that change.
+
 ## Exit criteria
 
 - Each Agent Ops screen opens with the latest 10 items per list and reads nothing

@@ -2749,26 +2749,39 @@ final class _ReconciliationEvidence {
     String sessionId, {
     List<Object?>? messages,
   }) async {
+    final manifestTable = db.lorebookUseManifests;
     final values = await Future.wait<Object?>([
       messages == null
           ? _loadMessages(db, sessionId)
           : Future.value(_indexMessages(messages)),
-      (db.select(
-        db.lorebookUseManifests,
-      )..where((row) => row.sessionId.equals(sessionId))).get(),
+      (db.selectOnly(manifestTable)
+            ..addColumns([
+              manifestTable.messageId,
+              manifestTable.swipeId,
+              manifestTable.agentSwipeId,
+              manifestTable.manifestHash,
+            ])
+            ..where(manifestTable.sessionId.equals(sessionId)))
+          .get(),
       (db.select(
         db.lorebookUseAcceptanceRecords,
       )..where((row) => row.sessionId.equals(sessionId))).get(),
     ]);
     final indexedMessages =
         values[0] as Map<String, (int, Map<Object?, Object?>)>;
-    final manifests = values[1] as List<LorebookUseManifestRow>;
+    final manifests = values[1] as List<TypedResult>;
     final acceptances = values[2] as List<LorebookUseAcceptanceRecordRow>;
     return _ReconciliationEvidence(
       messages: indexedMessages,
       manifests: {
         for (final row in manifests)
-          (row.messageId, row.swipeId, row.agentSwipeId): row.manifestHash,
+          (
+            row.read(manifestTable.messageId)!,
+            row.read(manifestTable.swipeId)!,
+            row.read(manifestTable.agentSwipeId)!,
+          ): row.read(
+            manifestTable.manifestHash,
+          )!,
       },
       acceptances: {
         for (final row in acceptances)

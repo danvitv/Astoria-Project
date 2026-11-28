@@ -178,6 +178,7 @@ void main() {
     await _seedSession(db);
     expect(await runRepo.append(_run()), isA<ReconciliationRunAppended>());
     probe.reads = 0;
+    probe.manifestReads.clear();
     final opening = await service.load('session');
     expect(probe.reads, 0);
     final view = ReconciliationRunView(
@@ -189,6 +190,10 @@ void main() {
     expect(view.firstMessageOrdinal, isNull);
     final evidence = await service.loadEvidence('session');
     expect(probe.reads, 1);
+    expect(probe.manifestReads, hasLength(1));
+    expect(probe.manifestReads.single, contains('manifest_hash'));
+    expect(probe.manifestReads.single, isNot(contains('manifest_json')));
+    expect(probe.manifestReads.single, isNot(contains('select *')));
     expect(evidence.logicalIds, {_run().id});
     expect(evidence.messageOrdinals['a2'], 3);
   });
@@ -345,6 +350,7 @@ void main() {
 
 class _TranscriptQueryProbe extends QueryInterceptor {
   int reads = 0;
+  final manifestReads = <String>[];
   @override
   Future<List<Map<String, Object?>>> runSelect(
     QueryExecutor executor,
@@ -352,6 +358,7 @@ class _TranscriptQueryProbe extends QueryInterceptor {
     List<Object?> args,
   ) {
     final sql = statement.toLowerCase();
+    if (sql.contains('lorebook_use_manifests')) manifestReads.add(sql);
     if (sql.contains('messages_json') ||
         sql.contains('message_json') ||
         (sql.contains('select *') &&
