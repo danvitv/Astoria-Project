@@ -49,10 +49,11 @@ import 'prompt/prompt_build_stale_exception.dart';
 export 'prompt/studio_session_state_compiler.dart'
     show kCompileStudioSessionStateForTest;
 
-// Until prompt preparation stops materializing the transcript, the DB source
-// path adds reads. Keep it opt-in for parity and latency rehearsals.
+// The ordinary Send can verify recall candidates against SQLite without
+// changing the full transcript held by the open chat.
 const _indexedRecallDbReads = bool.fromEnvironment(
   'ASTORIA_INDEXED_RECALL_DB_READS',
+  defaultValue: true,
 );
 
 class PromptPayloadBuilder {

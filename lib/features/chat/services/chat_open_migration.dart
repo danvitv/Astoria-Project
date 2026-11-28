@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
@@ -23,13 +22,12 @@ const chatOpenLedgerMigrationEnabled = bool.fromEnvironment(
 );
 const chatOpenManifestStorageEnabled = lorebookEntrySnapshotsEnabled;
 
-// Automatic file compaction is off on Android until the abort seen during the
-// rebuild on a phone (25.11.2026) is understood. `ASTORIA_DB_COMPACTION=true`
-// or `=false` overrides the platform default for a diagnostic build.
-const _compactionOverride = bool.fromEnvironment('ASTORIA_DB_COMPACTION');
-const _compactionForced = bool.hasEnvironment('ASTORIA_DB_COMPACTION');
-bool get chatOpenCompactionEnabled =>
-    _compactionForced ? _compactionOverride : !Platform.isAndroid;
+// Enabled on Android for manual rollout; disable with
+// `ASTORIA_DB_COMPACTION=false` if the previously observed rebuild abort recurs.
+const chatOpenCompactionEnabled = bool.fromEnvironment(
+  'ASTORIA_DB_COMPACTION',
+  defaultValue: true,
+);
 
 typedef ChatOpenMigrationRunner =
     Future<ChatMessageMigrationStatus> Function(
