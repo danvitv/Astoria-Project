@@ -417,6 +417,271 @@ void main() {
     },
   );
 
+  test('fresh regen reads only the first active row key', () async {
+    const target = ChatMessage(
+      id: 'reply',
+      role: 'assistant',
+      content: 'first reply',
+      isHidden: true,
+      imageHidden: true,
+    );
+    final duplicate = target.copyWith(content: 'later reply');
+    final session = _session().copyWith(
+      messages: [
+        _session().messages.first,
+        target,
+        for (var i = 0; i < 256; i++)
+          ChatMessage(id: 'm$i', role: 'user', content: 'Message $i'),
+        duplicate,
+      ],
+    );
+    await chats.insertIfAbsent(session);
+    final storage = ChatMessageStorageRepo(db);
+    final state = (await storage.stateFor(session.id))!;
+    await db
+        .into(db.chatMessageRows)
+        .insert(
+          ChatMessageRowsCompanion.insert(
+            sessionId: session.id,
+            storageGeneration: state.activeGeneration + 1,
+            positionKey: 1,
+            messageId: target.id,
+            role: target.role,
+            messageJson: '{}',
+          ),
+        );
+    final base = (await chats.getById(session.id))!;
+    final originalRows = await _rows(db, session.id);
+    await (db.update(db.chatSessions)
+          ..where((row) => row.sessionId.equals(session.id)))
+        .write(const ChatSessionsCompanion(draft: Value('fresh draft')));
+    final replacement = target.copyWith(
+      content: 'variation',
+      swipes: [target.content, 'variation'],
+      swipeId: 1,
+      isHidden: false,
+      imageHidden: false,
+    );
+    final expected = [...base.messages];
+    expected[1] = replacement.copyWith(isHidden: true, imageHidden: true);
+    probe.selects.clear();
+    probe.parents.clear();
+    final committed = await chats.commitGenerationResult(
+      baseSession: base,
+      generatedSession: base.copyWith(
+        updatedAt: 10,
+        messages: [replacement, duplicate],
+      ),
+      regenTargetId: target.id,
+      beforeWrite: (before, after) async {
+        expect(before.messages, base.messages);
+        expect(before.draft, 'fresh draft');
+        expect(after.messages, expected);
+      },
+    );
+
+    expect(probe.selects, hasLength(1));
+    final sql = probe.selects.single.toLowerCase();
+    expect(sql, contains('select row_id'));
+    expect(sql, contains('storage_generation = ?'));
+    expect(sql, contains('order by position_key asc limit 1'));
+    expect(sql, isNot(contains('message_json')));
+    expect(probe.parents, hasLength(2));
+    expect(
+      probe.parents.every(
+        (sql) => !sql.contains('messages_json') && !sql.contains('*'),
+      ),
+      isTrue,
+    );
+    expect(committed?.draft, 'fresh draft');
+    expect(committed?.messages, expected);
+    expect(await chats.isCurrentRowBackedTranscript(committed!), isTrue);
+    expect(committed, await chats.getById(session.id));
+    expect(
+      await storage.stateFor(session.id),
+      state.copyWith(revision: state.revision + 1),
+    );
+    final rows = await _rows(db, session.id);
+    final changedIndex = originalRows.indexWhere(
+      (row) =>
+          row.storageGeneration == state.activeGeneration &&
+          row.messageId == target.id,
+    );
+    expect(rows, [
+      for (var i = 0; i < originalRows.length; i++)
+        if (i == changedIndex)
+          originalRows[i].copyWith(
+            messageJson: jsonEncode(expected[1].toJson()),
+            updatedAt: 10,
+          )
+        else
+          originalRows[i],
+    ]);
+  });
+
+  for (final changeAnchor in [false, true]) {
+    test(
+      'stale regen reloads latest rows (anchor changed=$changeAnchor)',
+      () async {
+        final session = _session();
+        await chats.insertIfAbsent(session);
+        final base = (await chats.getById(session.id))!;
+        final storage = ChatMessageStorageRepo(db);
+        final state = (await storage.stateFor(session.id))!;
+        final rows = await _rows(db, session.id);
+        final first = base.messages.first;
+        final latestFirst = first.copyWith(
+          content: changeAnchor ? 'different anchor' : first.content,
+          isHidden: true,
+          imageHidden: true,
+        );
+        final latestSecond = base.messages.last.copyWith(
+          reasoning: 'latest reasoning',
+        );
+        // Simulate writes seen by the source clock but not the storage revision.
+        for (final (row, message) in [
+          (rows.first, latestFirst),
+          (rows.last, latestSecond),
+        ]) {
+          await (db.update(
+            db.chatMessageRows,
+          )..where((t) => t.rowId.equals(row.rowId))).write(
+            ChatMessageRowsCompanion(
+              messageJson: Value(jsonEncode(message.toJson())),
+            ),
+          );
+        }
+        expect(await storage.stateFor(session.id), state);
+        probe.selects.clear();
+        final replacement = first.copyWith(content: 'variation');
+        var beforeWriteCalled = false;
+        final committed = await chats.commitGenerationResult(
+          baseSession: base,
+          generatedSession: base.copyWith(
+            messages: [replacement, base.messages.last],
+          ),
+          regenTargetId: first.id,
+          beforeWrite: (before, after) async {
+            beforeWriteCalled = true;
+            expect(
+              jsonEncode(before.messages),
+              jsonEncode([latestFirst, latestSecond]),
+            );
+          },
+        );
+        expect(probe.selects, hasLength(1));
+        expect(probe.selects.single.toLowerCase(), isNot(contains('limit')));
+        expect(beforeWriteCalled, !changeAnchor);
+        if (changeAnchor) {
+          expect(committed, isNull);
+          expect(
+            jsonEncode((await chats.getById(session.id))?.messages),
+            jsonEncode([latestFirst, latestSecond]),
+          );
+        } else {
+          expect(
+            jsonEncode(committed?.messages),
+            jsonEncode([
+              replacement.copyWith(isHidden: true, imageHidden: true),
+              latestSecond,
+            ]),
+          );
+          expect(
+            jsonEncode(committed),
+            jsonEncode(await chats.getById(session.id)),
+          );
+        }
+      },
+    );
+  }
+
+  for (final proven in [true, false]) {
+    test(
+      'regen rolls back a transcript change in beforeWrite (proven: $proven)',
+      () async {
+        final session = _session();
+        await chats.insertIfAbsent(session);
+        final base = (await chats.getById(session.id))!;
+        final rows = await _rows(db, session.id);
+        final replacement = base.messages.first.copyWith(content: 'variation');
+        probe.selects.clear();
+        final committed = await chats.commitGenerationResult(
+          baseSession: proven
+              ? base
+              : base.copyWith(messages: [...base.messages]),
+          generatedSession: base.copyWith(
+            messages: [replacement, base.messages.last],
+          ),
+          regenTargetId: replacement.id,
+          beforeWrite: (_, _) async {
+            await (db.update(db.chatSessions)
+                  ..where((row) => row.sessionId.equals(session.id)))
+                .write(const ChatSessionsCompanion(sessionIndex: Value(88)));
+            await (db.update(
+              db.chatMessageRows,
+            )..where((row) => row.rowId.equals(rows.last.rowId))).write(
+              ChatMessageRowsCompanion(
+                messageJson: Value(
+                  jsonEncode(
+                    base.messages.last
+                        .copyWith(content: 'concurrent side effect')
+                        .toJson(),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+
+        expect(committed, isNull);
+        expect(probe.selects, hasLength(proven ? 1 : 2));
+        for (final sql in probe.selects) {
+          expect(sql.toLowerCase(), isNot(contains('limit')));
+        }
+        expect(await _rows(db, session.id), rows);
+        expect(jsonEncode(await chats.getById(session.id)), jsonEncode(base));
+        expect(await chats.isCurrentRowBackedTranscript(base), isTrue);
+      },
+    );
+  }
+
+  test(
+    'unproven regen writes to an identical row reinserted by beforeWrite',
+    () async {
+      final session = _session();
+      await chats.insertIfAbsent(session);
+      final base = (await chats.getById(session.id))!;
+      final rows = await _rows(db, session.id);
+      final old = rows.first;
+      final newId = rows.last.rowId + 100;
+      final replacement = base.messages.first.copyWith(
+        content: 'new variation',
+      );
+      final committed = await chats.commitGenerationResult(
+        baseSession: base.copyWith(messages: [...base.messages]),
+        generatedSession: base.copyWith(
+          messages: [replacement, base.messages.last],
+        ),
+        regenTargetId: replacement.id,
+        beforeWrite: (_, _) async {
+          await (db.delete(
+            db.chatMessageRows,
+          )..where((row) => row.rowId.equals(old.rowId))).go();
+          await db.into(db.chatMessageRows).insert(old.copyWith(rowId: newId));
+        },
+      );
+      expect(committed?.messages.first.content, replacement.content);
+      expect(await chats.isCurrentRowBackedTranscript(committed!), isTrue);
+      expect(
+        jsonEncode(await chats.getById(session.id)),
+        jsonEncode(committed),
+      );
+      final persisted = await _rows(db, session.id);
+      expect(persisted.first.rowId, newId);
+      expect(persisted.last, rows.last);
+    },
+  );
+
   test(
     'an old Send cannot append to a recreated session with the same id',
     () async {

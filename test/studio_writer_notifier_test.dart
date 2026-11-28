@@ -21,6 +21,7 @@ import 'package:glaze_flutter/features/chat/chat_generation_service.dart';
 import 'package:glaze_flutter/features/chat/chat_provider.dart';
 import 'package:glaze_flutter/features/chat/chat_session_service.dart';
 import 'package:glaze_flutter/features/chat/chat_state.dart';
+import 'package:glaze_flutter/features/chat/image_recovery_service.dart';
 import 'package:glaze_flutter/features/chat/services/studio_writer_pending.dart';
 import 'package:glaze_flutter/features/chat/state/generation_phase_provider.dart';
 
@@ -154,6 +155,7 @@ void main() {
 
   Future<ChatNotifier> setUpChat({
     Future<void> Function()? loadApiConfigs,
+    bool rowBacked = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -189,7 +191,18 @@ void main() {
     await container
         .read(characterRepoProvider)
         .put(const Character(id: 'c1', name: 'Alice'));
-    await container.read(chatRepoProvider).put(_session);
+    final repo = container.read(chatRepoProvider);
+    if (rowBacked) {
+      // Store the normalized transcript so opening it doesn't require a fixup
+      // write (which deliberately yields an unproven snapshot).
+      await repo.insertIfAbsent(
+        ImageRecoveryService.fixupSwipesWithImageResults(
+          _session.copyWith(id: 'c1_0'),
+        ),
+      );
+    } else {
+      await repo.put(_session);
+    }
     await container.read(chatProvider('c1').future);
     service =
         container.read(chatGenerationServiceProvider)
@@ -198,8 +211,9 @@ void main() {
   }
 
   test('Writer-only error keeps the outer and durable target intact', () async {
-    final notifier = await setUpChat();
-    final before = (await container.read(chatRepoProvider).getById('s1'))!;
+    final notifier = await setUpChat(rowBacked: true);
+    final repo = container.read(chatRepoProvider);
+    final before = (await repo.getById('c1_0'))!;
     final run = notifier.regenerateLastAssistant(
       studioFinalOnly: true,
       expectedMessageId: _target.id,
@@ -210,6 +224,8 @@ void main() {
     expect(request.targetId, _target.id);
     expect(request.prompt.messages, [before.messages.first]);
     _expectSameSession(request.saved, before);
+    expect(await repo.isCurrentRowBackedTranscript(request.saved!), isTrue);
+    expect(await repo.isCurrentRowBackedTranscript(request.prompt), isFalse);
     expect(request.saved!.messages.last.swipeId, _target.swipeId);
     expect(request.saved!.messages.last.swipes, _target.swipes);
     expect(request.guidance, _guidance);
@@ -236,10 +252,7 @@ void main() {
       container.read(generationPhaseProvider('c1')),
       GenerationPhase.writer,
     );
-    _expectSameSession(
-      await container.read(chatRepoProvider).getById('s1'),
-      before,
-    );
+    _expectSameSession(await repo.getById(before.id), before);
 
     service.result.complete(
       _unwantedResult(error: 'Controlled Writer failure'),
@@ -250,10 +263,7 @@ void main() {
     expect(settled.isGenerating, isFalse);
     expect(settled.regenTargetId, isNull);
     expect(settled.error, 'Controlled Writer failure');
-    _expectSameSession(
-      await container.read(chatRepoProvider).getById('s1'),
-      before,
-    );
+    _expectSameSession(await repo.getById(before.id), before);
   });
 
   test('Stop rejects late Writer text and a late state callback', () async {

@@ -1309,10 +1309,7 @@ ORDER BY $orderBy
     final eligible = _ownsTransaction;
     try {
       return await _db.transaction(() async {
-        final candidate =
-            regenTargetId == null &&
-                eligible &&
-                baseSession.id == generatedSession.id
+        final candidate = eligible && baseSession.id == generatedSession.id
             ? _sendStorage[baseSession.messages]
             : null;
         final proof =
@@ -1333,13 +1330,21 @@ ORDER BY $orderBy
                   .getSingleOrNull();
         if (row == null) return null;
 
-        final storage = direct == null ? await _messageStorage.load(row) : null;
+        var storage = direct == null ? await _messageStorage.load(row) : null;
         final rowBacked = direct != null || storage!.isRowBacked;
+        final storageBeforeHook = direct?.state ?? storage?.state;
+        final sourceBeforeHook =
+            direct?.sourceVersion ??
+            (storageBeforeHook != null && beforeWrite != null
+                ? await _messageStorage.sourceVersionFor(generatedSession.id)
+                : null);
         final latest = _toModel(
           row,
           messages: storage?.materialized ?? baseSession.messages,
         );
-        if (proof != null && direct == null) {
+        // Only append requires an unchanged prefix on fallback. Regeneration
+        // still merges onto the latest transcript if its first anchor matches.
+        if (regenTargetId == null && proof != null && direct == null) {
           final version = await _messageStorage.sourceVersionFor(latest.id);
           if (version?.incarnation != proof.sourceVersion.incarnation ||
               latest.characterId != baseSession.characterId ||
@@ -1353,6 +1358,7 @@ ORDER BY $orderBy
         final messages = List<ChatMessage>.from(latest.messages);
         if (canCommit != null && !canCommit(latest)) return null;
         ChatMessage? committed;
+        ChatMessage? replaced;
         if (regenTargetId != null) {
           final baseIndex = baseSession.messages.indexWhere(
             (message) => message.id == regenTargetId,
@@ -1369,6 +1375,7 @@ ORDER BY $orderBy
           final base = baseSession.messages[baseIndex];
           final current = messages[latestIndex];
           if (!_sameGenerationAnchor(base, current)) return null;
+          replaced = current;
           committed = generatedSession.messages[generatedIndex].copyWith(
             isHidden: current.isHidden,
             imageHidden: current.imageHidden,
@@ -1410,28 +1417,49 @@ ORDER BY $orderBy
         if (canCommit != null && !canCommit(latest)) {
           throw const _GenerationCommitRetired();
         }
-        String? messagesJson;
-        ChatMessageStorageStateRow? directNext;
-        if (direct != null) {
-          if (!await _isSendProofCurrent(direct)) {
-            // Canon reconciliation can rebind the character without changing
-            // messages. Admit that only after proving the exact same prefix.
-            final version = await _messageStorage.sourceVersionFor(updated.id);
+        if (storageBeforeHook != null && beforeWrite != null) {
+          final version = await _messageStorage.sourceVersionFor(updated.id);
+          final state = await _messageStorage.stateFor(updated.id);
+          if (state != storageBeforeHook ||
+              version?.incarnation != sourceBeforeHook?.incarnation) {
+            throw const _GenerationCommitRetired();
+          }
+          // Canon reconciliation can rebind the character without modifying
+          // history. A source-clock change is safe only after verifying that.
+          if (version != sourceBeforeHook) {
             final checked = await _messageStorage.load(row);
-            final checkedMessages = checked.materialized;
-            if (version?.incarnation != direct.sourceVersion.incarnation ||
-                checked.state != direct.state ||
-                !_sameSerializedTranscript(checkedMessages, latest.messages)) {
+            if (!_sameSerializedTranscript(
+              checked.materialized,
+              latest.messages,
+            )) {
               throw const _GenerationCommitRetired();
             }
+            // Identical content may have been reinserted under new row IDs.
+            storage = checked;
           }
-          directNext = await _messageStorage.appendToCurrent(
-            state: direct.state,
-            message: committed,
-            updatedAt: generatedSession.updatedAt,
-          );
         }
-        if (rowBacked && directNext == null) {
+        String? messagesJson;
+        var wroteDirect = false;
+        if (direct != null) {
+          if (replaced != null) {
+            await _messageStorage.replaceFirstInCurrent(
+              state: direct.state,
+              previous: replaced,
+              replacement: committed,
+              updatedAt: generatedSession.updatedAt,
+            );
+            wroteDirect = true;
+          } else {
+            wroteDirect =
+                await _messageStorage.appendToCurrent(
+                  state: direct.state,
+                  message: committed,
+                  updatedAt: generatedSession.updatedAt,
+                ) !=
+                null;
+          }
+        }
+        if (rowBacked && !wroteDirect) {
           await _messageStorage.replaceMessages(
             sessionId: generatedSession.id,
             before: storage ?? await _messageStorage.load(row),

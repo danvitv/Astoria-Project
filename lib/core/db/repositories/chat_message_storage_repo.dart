@@ -155,6 +155,42 @@ final class ChatMessageStorageRepo {
     return next;
   }
 
+  /// Replaces the first occurrence in a proven current transcript. The caller
+  /// owns the transaction and has verified [state] and the full source version
+  /// (including after any side effects). [previous] comes from that transcript.
+  Future<void> replaceFirstInCurrent({
+    required ChatMessageStorageStateRow state,
+    required ChatMessage previous,
+    required ChatMessage replacement,
+    required int updatedAt,
+  }) async {
+    // Match replaceMessages' no-op semantics. The current proof means only the
+    // winning row's key, not its message payload, needs to come from SQLite.
+    if (previous == replacement) return;
+
+    final table = _db.chatMessageRows;
+    final first = await _db
+        .customSelect(
+          '''SELECT row_id FROM chat_message_rows INDEXED BY idx_chat_message_rows_message_id
+        WHERE session_id = ? AND storage_generation = ? AND message_id = ?
+        ORDER BY position_key ASC LIMIT 1''',
+          variables: [
+            Variable.withString(state.sessionId),
+            Variable.withInt(state.activeGeneration),
+            Variable.withString(previous.id),
+          ],
+          readsFrom: {table},
+        )
+        .getSingleOrNull();
+    if (first == null) throw StateError('Chat message row changed');
+    final changed =
+        await (_db.update(table)
+              ..where((t) => t.rowId.equals(first.read<int>('row_id'))))
+            .write(_messageUpdate(replacement, updatedAt));
+    if (changed != 1) throw StateError('Chat message row changed');
+    await _advanceRevision(state);
+  }
+
   /// Mutates the last occurrence of [messageId] in the active generation.
   /// The caller owns the transaction that read [state] and updates the parent
   /// session. No-op replacements succeed without advancing the revision.
@@ -556,10 +592,12 @@ final class ChatMessageStorageRepo {
     if (oldMiddle.length == newMiddle.length) {
       for (var index = 0; index < oldMiddle.length; index++) {
         if (oldMiddle[index].message == newMiddle[index]) continue;
-        await (_db.update(
-              _db.chatMessageRows,
-            )..where((table) => table.rowId.equals(oldMiddle[index].row.rowId)))
-            .write(_messageUpdate(newMiddle[index], updatedAt));
+        final changed =
+            await (_db.update(_db.chatMessageRows)..where(
+                  (table) => table.rowId.equals(oldMiddle[index].row.rowId),
+                ))
+                .write(_messageUpdate(newMiddle[index], updatedAt));
+        if (changed != 1) throw StateError('Chat message row changed');
       }
     } else {
       final keys = _allocateKeys(

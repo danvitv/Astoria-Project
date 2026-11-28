@@ -228,6 +228,8 @@ class GenerationPipeline {
       }
 
       final durableSession = await _commitGenerationResult(
+        // Regeneration's prompt omits the target. Keep the untouched saved
+        // transcript (and its row-storage proof) as the commit base.
         baseSession: saveSession ?? session,
         generatedSession: result.session!,
         regenTargetId: regenTargetId,
