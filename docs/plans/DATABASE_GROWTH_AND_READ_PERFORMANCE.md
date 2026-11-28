@@ -242,6 +242,26 @@ the screen opens.
   decision from section 4; and keep this off the files the chat-storage agent is
   editing.
 
+### Agent Ops measurement — 2026-11-28
+
+Windows, native SQLite 3.53.1, synthetic row-backed database (25,726,976 bytes,
+10,000 messages). Eight samples on one open connection with fresh providers
+and a fresh snapshot pager. Median service reads, not UI rendering times:
+
+| Read | Median | Observed range |
+|---|---:|---:|
+| Reconciler first page: 10 of 120 commits, full chain audit in batches of 20 | 19.6 ms | 18.6–45.1 ms |
+| Reconciler first page plus automatic evidence: 120 logical commits, 10,000 message ordinals | 283.1 ms | 268.1–335.4 ms |
+| Collector: 10 of 40 runs, 10 of 240 observations, off-page blocker still visible | 2.7 ms | 2.1–8.9 ms |
+| Card Rewriter: claims, proposals, diagnostic summaries and overlay count | 4.6 ms | 4.2–15.8 ms |
+| Snapshots: 10 of 500, with exact anchor positions | 40.9 ms | 39.7–43.3 ms |
+
+`quick_check` passed. The main measured cost is the evidence read subscribed
+to by the Reconciler tab; the first page does not wait for it to render.
+Pagination bounds the number of returned rows, not the chain audit or the
+snapshot ordinal calculation. No before/after claim; legacy, later pages,
+expanded details, manual Collector cadence and physical devices were not measured.
+
 ## Exit criteria
 
 - Each Agent Ops screen opens with the latest 10 items per list and reads nothing
