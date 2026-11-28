@@ -108,7 +108,7 @@ class _AgenticOperationsLogDialogState
                         )
                 : const SizedBox.shrink(),
             _visited.contains(3)
-                ? const AgenticSnapshotsTab()
+                ? AgenticSnapshotsTab(active: _activeIndex == 3)
                 : const SizedBox.shrink(),
           ];
 

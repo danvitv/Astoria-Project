@@ -587,13 +587,16 @@ class FakeSessionLorebookOverlayStore
     implements SyncSessionLorebookOverlayStore {
   final Map<String, Map<String, dynamic>> data = {};
   Future<void> Function(String sessionId)? beforeApply;
+  int reads = 0;
 
   @override
   Future<List<String>> getAllSessionIds() async => data.keys.toList()..sort();
 
   @override
-  Future<Map<String, dynamic>?> getBySessionId(String sessionId) async =>
-      data[sessionId];
+  Future<Map<String, dynamic>?> getBySessionId(String sessionId) async {
+    reads++;
+    return data[sessionId];
+  }
 
   @override
   Future<void> applyBySessionId(
@@ -1584,6 +1587,92 @@ void main() {
       expect(overlays.data[sessionId], payload);
     },
   );
+
+  for (final pending in [false, true]) {
+    test(
+      '${pending ? 'pending pull' : 'pull'} skips an extra read of current overlays',
+      () async {
+        const sessionId = 'current-overlay-session';
+        final overlays = FakeSessionLorebookOverlayStore();
+        final world = SyncWorld(sessionLorebookOverlayStore: overlays);
+        await world.chats.put(makeChat(sessionId));
+        const payload = <String, dynamic>{
+          '__sessionLorebookOverlays': true,
+          'schemaVersion': 1,
+          'sessionId': sessionId,
+          'overlays': <dynamic>[],
+        };
+        overlays.data[sessionId] = payload;
+        await world.engine.pushEntities(onProgress: (_) {});
+        overlays.reads = 0;
+        world.cloud.downloadCalls.clear();
+        if (pending) {
+          await world.engine.applyPendingPull(onProgress: (_) {});
+        } else {
+          await world.engine.pullEntities(
+            onProgress: (_) {},
+            onConflict: (conflict) => fail('Unexpected conflict: $conflict'),
+          );
+        }
+
+        // Both manifest builds still read live data. Comparison itself does not
+        // need a third payload read solely to check whether the row exists.
+        expect(overlays.reads, 2);
+        expect(overlays.data[sessionId], payload);
+        expect(world.cloud.downloadCalls, [cloudPath('manifest', 'manifest')]);
+      },
+    );
+  }
+
+  test('nothing-to-pull finalization sees a late edit and deletion', () async {
+    const keptId = 'edited-overlay-session';
+    const removedId = 'removed-overlay-session';
+    final overlays = FakeSessionLorebookOverlayStore();
+    final world = SyncWorld(sessionLorebookOverlayStore: overlays);
+    for (final id in [keptId, removedId]) {
+      await world.chats.put(makeChat(id));
+      overlays.data[id] = {
+        '__sessionLorebookOverlays': true,
+        'schemaVersion': 1,
+        'sessionId': id,
+        'overlays': <dynamic>[],
+      };
+    }
+    await world.engine.pushEntities(onProgress: (_) {});
+    final edited = {
+      ...overlays.data[keptId]!,
+      'overlays': [
+        {'content': 'local edit'},
+      ],
+    };
+    final prefs = await SharedPreferences.getInstance();
+    world.manifestProvider.beforeBuild = (applyAcceptedHashes) async {
+      if (applyAcceptedHashes) return;
+      overlays.data[keptId] = edited;
+      overlays.data.remove(removedId);
+      await prefs.setString(
+        'gz_sync_deleted_entries',
+        jsonEncode([
+          {'type': 'session_lorebook_overlays', 'id': removedId},
+        ]),
+      );
+    };
+
+    await world.engine.pullEntities(
+      onProgress: (_) {},
+      onConflict: (conflict) => fail('Unexpected conflict: $conflict'),
+    );
+
+    final finalManifest = await world.manifestProvider.readLocalManifest();
+    final keptKey = entryKey('session_lorebook_overlays', keptId);
+    final removedKey = entryKey('session_lorebook_overlays', removedId);
+    expect(
+      finalManifest.entries[keptKey]!.hash,
+      SyncSerialization.computeSyncHash(edited),
+    );
+    expect(finalManifest.entries[removedKey]!.deleted, isTrue);
+    expect(finalManifest.acceptedLocalHashes, isNot(contains(keptKey)));
+  });
 
   test('push-first unions cloud and local rewrite history', () async {
     const sessionId = 'rewrite-union-session';

@@ -43,6 +43,21 @@ final class TrackerSnapshotPager {
   _SnapshotKey? _last;
   bool _busy = false;
 
+  /// Invalidation only: don't hydrate snapshot payloads or a chat transcript
+  /// just to discover that the open page may be stale. Chat and storage-table
+  /// writes also cover trigger-driven history revisions and backend switches.
+  Stream<void> get changes => _repo.db
+      .tableUpdates(
+        TableUpdateQuery.onAllTables([
+          _repo.db.trackerSnapshots,
+          _repo.db.chatSessions,
+          _repo.db.chatMessageRows,
+          _repo.db.chatMessageStorageRows,
+          _repo.db.historySourceGenerations,
+        ]),
+      )
+      .map<void>((_) {});
+
   Future<_HistoryVersion?> _readVersion() async {
     final source = await _repo.db
         .customSelect(
@@ -64,13 +79,16 @@ final class TrackerSnapshotPager {
     );
   }
 
-  Future<TrackerSnapshotPage> next({bool refresh = false}) async {
+  Future<TrackerSnapshotPage> next({
+    bool refresh = false,
+    int visibleCount = 0,
+  }) async {
     if (_busy) throw StateError('Snapshot page already in flight');
     _busy = true;
     try {
       for (var attempt = 0; ; attempt++) {
         try {
-          return await _readPage(refresh: refresh);
+          return await _readPage(refresh: refresh, visibleCount: visibleCount);
         } on _SnapshotSourceChanged {
           if (attempt >= 1) rethrow;
         }
@@ -80,7 +98,10 @@ final class TrackerSnapshotPager {
     }
   }
 
-  Future<TrackerSnapshotPage> _readPage({required bool refresh}) async {
+  Future<TrackerSnapshotPage> _readPage({
+    required bool refresh,
+    required int visibleCount,
+  }) async {
     final db = _repo.db;
     final version = await _readVersion();
     var legacyMap = _version == version ? _legacyMap : null;
@@ -109,7 +130,7 @@ final class TrackerSnapshotPager {
     return db.transaction(() async {
       if (await _readVersion() != version) throw _SnapshotSourceChanged();
       if (version == null) {
-        final restarted = _version != null && !refresh;
+        final restarted = _version != null && (!refresh || visibleCount > 0);
         _version = null;
         _last = null;
         _legacyMap = null;
@@ -119,7 +140,10 @@ final class TrackerSnapshotPager {
           restarted: restarted,
         );
       }
-      final restarted = !refresh && _version != null && _version != version;
+      final restarted =
+          (!refresh || visibleCount > 0) &&
+          _version != null &&
+          _version != version;
       final cursor = refresh || _version != version ? null : _last;
 
       final positions = version.generation == null
@@ -145,7 +169,13 @@ final class TrackerSnapshotPager {
             )
           ) WHERE message_id <> '' GROUP BY message_id
           ''';
-      final limit = cursor == null ? 10 : 20;
+      // Keep the already requested window on a snapshot-only refresh. A
+      // history change invalidates the anchor order and restarts at page one.
+      final limit = cursor != null
+          ? 20
+          : refresh && _version == version && visibleCount > 10
+          ? visibleCount
+          : 10;
       final rows = await db
           .customSelect(
             '''

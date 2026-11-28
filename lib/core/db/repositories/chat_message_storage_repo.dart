@@ -151,6 +151,63 @@ final class ChatMessageStorageRepo {
             updatedAt: updatedAt,
           ),
         );
+    await _advanceRevision(state, messageCount: next.messageCount);
+    return next;
+  }
+
+  /// Mutates the last occurrence of [messageId] in the active generation.
+  /// The caller owns the transaction that read [state] and updates the parent
+  /// session. No-op replacements succeed without advancing the revision.
+  Future<bool> mutateLastById({
+    required ChatMessageStorageStateRow state,
+    required String messageId,
+    required int updatedAt,
+    required ChatMessage? Function(ChatMessage message) mutate,
+  }) async {
+    // Force the ID lookup before ordering. Without it, SQLite can walk the
+    // whole position index for a missing ID or a message far from the tail.
+    // Select just the key there, then fetch the winning payload by row ID.
+    final table = _db.chatMessageRows;
+    final result = await _db
+        .customSelect(
+          '''SELECT * FROM chat_message_rows WHERE row_id = (
+        SELECT row_id FROM chat_message_rows INDEXED BY idx_chat_message_rows_message_id
+        WHERE session_id = ? AND storage_generation = ? AND message_id = ?
+        ORDER BY position_key DESC LIMIT 1
+      )''',
+          variables: [
+            Variable.withString(state.sessionId),
+            Variable.withInt(state.activeGeneration),
+            Variable.withString(messageId),
+          ],
+          readsFrom: {table},
+        )
+        .getSingleOrNull();
+    if (result == null) return false;
+    final stored = _decodeOrderedRows(state.sessionId, [
+      table.map(result.data),
+    ]).single;
+    final updated = mutate(stored.message);
+    if (updated == null) return false;
+    // Nested swipe values do not implement value equality.
+    if (updated == stored.message ||
+        jsonEncode(updated.toJson()) == jsonEncode(stored.message.toJson())) {
+      return true;
+    }
+
+    final changed =
+        await (_db.update(table)
+              ..where((t) => t.rowId.equals(stored.row.rowId)))
+            .write(_messageUpdate(updated, updatedAt));
+    if (changed != 1) throw StateError('Chat message row changed');
+    await _advanceRevision(state);
+    return true;
+  }
+
+  Future<void> _advanceRevision(
+    ChatMessageStorageStateRow state, {
+    int? messageCount,
+  }) async {
     final changed =
         await (_db.update(_db.chatMessageStorageRows)..where(
               (t) =>
@@ -161,12 +218,13 @@ final class ChatMessageStorageRepo {
             ))
             .write(
               ChatMessageStorageRowsCompanion(
-                revision: Value(next.revision),
-                messageCount: Value(next.messageCount),
+                revision: Value(state.revision + 1),
+                messageCount: messageCount == null
+                    ? const Value.absent()
+                    : Value(messageCount),
               ),
             );
     if (changed != 1) throw StateError('Chat message revision changed');
-    return next;
   }
 
   static const maxReadPage = 128;

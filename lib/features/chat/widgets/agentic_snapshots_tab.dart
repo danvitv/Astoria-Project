@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,7 +15,9 @@ import 'agentic_operations_log_dialog.dart' show AgenticSessionScope;
 import 'manual_ledger_clock_sheet.dart';
 
 class AgenticSnapshotsTab extends ConsumerStatefulWidget {
-  const AgenticSnapshotsTab({super.key});
+  const AgenticSnapshotsTab({super.key, this.active = true});
+
+  final bool active;
 
   @override
   ConsumerState<AgenticSnapshotsTab> createState() =>
@@ -23,9 +27,12 @@ class AgenticSnapshotsTab extends ConsumerStatefulWidget {
 class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
   List<TrackerSnapshotListItem> _snapshots = [];
   TrackerSnapshotPager? _pager;
+  StreamSubscription<void>? _changes;
+  bool _refreshPending = false;
   bool _loading = false;
   bool _failed = false;
   bool _retryRefresh = false;
+  bool _retryKeepWindow = false;
   bool _restarted = false;
   int _remaining = 0;
 
@@ -34,18 +41,44 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
     super.didChangeDependencies();
     final sessionId = _sessionIdOf(context);
     if (_pager?.sessionId == sessionId) return;
+    unawaited(_changes?.cancel());
     _pager = sessionId == null
         ? null
         : ref.read(agenticSnapshotsServiceProvider).openPager(sessionId);
     _snapshots = [];
     _loading = false;
+    _refreshPending = false;
     _failed = false;
     _restarted = false;
     _remaining = 0;
-    _load(refresh: true);
+    final pager = _pager;
+    _changes = pager?.changes.listen((_) {
+      if (!mounted || !identical(pager, _pager)) return;
+      _refreshPending = true;
+      _flushPendingRefresh();
+    });
+    unawaited(_load(refresh: true));
   }
 
-  Future<void> _load({bool refresh = false}) async {
+  @override
+  void didUpdateWidget(covariant AgenticSnapshotsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.active && widget.active) _flushPendingRefresh();
+  }
+
+  void _flushPendingRefresh() {
+    if (!widget.active || _loading || !_refreshPending) return;
+    _refreshPending = false;
+    unawaited(_load(refresh: true, keepWindow: true));
+  }
+
+  @override
+  void dispose() {
+    unawaited(_changes?.cancel());
+    super.dispose();
+  }
+
+  Future<void> _load({bool refresh = false, bool keepWindow = false}) async {
     final pager = _pager;
     if (pager == null || _loading) return;
     setState(() {
@@ -53,7 +86,10 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
       _failed = false;
     });
     try {
-      final page = await pager.next(refresh: refresh);
+      final page = await pager.next(
+        refresh: refresh,
+        visibleCount: keepWindow ? _snapshots.length : 0,
+      );
       if (!mounted || !identical(pager, _pager)) return;
       setState(() {
         _snapshots = refresh || page.restarted
@@ -67,10 +103,12 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
       setState(() {
         _failed = true;
         _retryRefresh = refresh;
+        _retryKeepWindow = keepWindow;
       });
     } finally {
       if (mounted && identical(pager, _pager)) {
         setState(() => _loading = false);
+        _flushPendingRefresh();
       }
     }
   }
@@ -136,7 +174,8 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
         if (_restarted) Text('agent_ops_snapshot_restarted'.tr()),
         if (_failed)
           TextButton(
-            onPressed: () => _load(refresh: _retryRefresh),
+            onPressed: () =>
+                _load(refresh: _retryRefresh, keepWindow: _retryKeepWindow),
             child: Text('btn_retry'.tr()),
           ),
         Expanded(

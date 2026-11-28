@@ -873,12 +873,15 @@ class ReconciliationStateSyncStore
   }
 
   @override
-  Future<bool> hasBySessionId(String sessionId) async =>
-      await (_db.select(_db.ledgerReconciliationSuccessfulRuns)
-            ..where((row) => row.sessionId.equals(sessionId))
-            ..limit(1))
-          .getSingleOrNull() !=
-      null;
+  Future<bool> hasBySessionId(String sessionId) async {
+    final runs = _db.ledgerReconciliationSuccessfulRuns;
+    // Presence checks don't need to read the stored run/checkpoint payload.
+    final query = _db.selectOnly(runs)
+      ..addColumns([runs.sessionId])
+      ..where(runs.sessionId.equals(sessionId))
+      ..limit(1);
+    return await query.getSingleOrNull() != null;
+  }
 
   @override
   Future<ReconciliationFingerprint?> fingerprintBySessionId(String sessionId) =>

@@ -784,21 +784,13 @@ class SyncEngine {
         continue;
       }
 
-      if (!previousManifest.needsReconciliationRestore(cloudEntry.key) &&
-          _isAlreadyCurrentOrAccepted(
-            cloudEntry,
-            localEntry,
-            previouslyAccepted,
-            ignorePreviouslyAccepted:
-                (cloudEntry.type == 'reconciliation_state' ||
-                    cloudEntry.type == 'session_lorebook_overlays') &&
-                (await _read(
-                      () => _manifestBuilder.isDeleted('chat', cloudEntry.id),
-                    ) ||
-                    (previousManifest.acceptedLocalHashes[cloudEntry.key] !=
-                            '' &&
-                        await _dependentStateMissing(cloudEntry))),
-          )) {
+      final isCurrentOrAccepted = await _isAlreadyCurrentOrAccepted(
+        cloudEntry,
+        localEntry,
+        previousManifest,
+      );
+      _checkCurrent();
+      if (isCurrentOrAccepted) {
         if (!cloudEntry.deleted) {
           await _repairMissingBinaryAssets(cloudEntry);
         }
@@ -974,21 +966,13 @@ class SyncEngine {
         }
         continue;
       }
-      if (!previousManifest.needsReconciliationRestore(cloudEntry.key) &&
-          _isAlreadyCurrentOrAccepted(
-            cloudEntry,
-            localEntry,
-            previouslyAccepted,
-            ignorePreviouslyAccepted:
-                (cloudEntry.type == 'reconciliation_state' ||
-                    cloudEntry.type == 'session_lorebook_overlays') &&
-                (await _read(
-                      () => _manifestBuilder.isDeleted('chat', cloudEntry.id),
-                    ) ||
-                    (previousManifest.acceptedLocalHashes[cloudEntry.key] !=
-                            '' &&
-                        await _dependentStateMissing(cloudEntry))),
-          )) {
+      final isCurrentOrAccepted = await _isAlreadyCurrentOrAccepted(
+        cloudEntry,
+        localEntry,
+        previousManifest,
+      );
+      _checkCurrent();
+      if (isCurrentOrAccepted) {
         if (!cloudEntry.deleted) {
           await _repairMissingBinaryAssets(cloudEntry);
         }
@@ -1320,6 +1304,9 @@ class SyncEngine {
   }) async {
     _checkCurrent();
     onPhase?.call('Rebuilding local sync manifest...');
+    // Even with no entries to apply, binary repair and concurrent local edits
+    // can change the inputs. The comparison manifest also substitutes accepted
+    // cloud hashes and cannot serve as the raw finalization snapshot.
     final rebuilt = await _read(
       () => _manifestBuilder.buildLocalManifest(
         cloudManifest: cloudManifest,
@@ -1497,21 +1484,35 @@ class SyncEngine {
     }
   }
 
-  bool _isAlreadyCurrentOrAccepted(
+  Future<bool> _isAlreadyCurrentOrAccepted(
     SyncManifestEntry cloudEntry,
     SyncManifestEntry? localEntry,
-    SyncManifestEntry? previouslyAccepted, {
-    bool ignorePreviouslyAccepted = false,
-  }) {
+    SyncManifest previousManifest,
+  ) async {
+    if (previousManifest.needsReconciliationRestore(cloudEntry.key)) {
+      return false;
+    }
     if (cloudEntry.hash == localEntry?.hash &&
         cloudEntry.deleted == localEntry?.deleted) {
       return true;
     }
-    return !ignorePreviouslyAccepted &&
-        (cloudEntry.type == 'reconciliation_state' ||
-            cloudEntry.type == 'session_lorebook_overlays') &&
-        cloudEntry.hash == previouslyAccepted?.hash &&
-        cloudEntry.deleted == previouslyAccepted?.deleted;
+    if (cloudEntry.type != 'reconciliation_state' &&
+        cloudEntry.type != 'session_lorebook_overlays') {
+      return false;
+    }
+    final previouslyAccepted = previousManifest.entries[cloudEntry.key];
+    if (cloudEntry.hash != previouslyAccepted?.hash ||
+        cloudEntry.deleted != previouslyAccepted?.deleted) {
+      return false;
+    }
+    // Only a match against the old baseline needs a live deletion/presence
+    // check. An exact match above doesn't use either result, and probing large
+    // overlays can otherwise serialize them again just to check for null.
+    if (await _read(() => _manifestBuilder.isDeleted('chat', cloudEntry.id))) {
+      return false;
+    }
+    return previousManifest.acceptedLocalHashes[cloudEntry.key] == '' ||
+        !await _dependentStateMissing(cloudEntry);
   }
 
   Future<bool> _dependentStateMissing(SyncManifestEntry entry) async {

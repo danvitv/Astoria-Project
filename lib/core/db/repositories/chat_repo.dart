@@ -1639,7 +1639,29 @@ ORDER BY $orderBy
     required String sessionId,
     required String messageId,
     required ChatMessage? Function(ChatMessage message) mutate,
-  }) async {
+  }) => _db.transaction(() async {
+    final storage = await _messageStorage.stateFor(sessionId);
+    if (storage != null) {
+      final parent = _db.chatSessions;
+      final row =
+          await (_db.selectOnly(parent)
+                ..addColumns([parent.updatedAt])
+                ..where(parent.sessionId.equals(sessionId)))
+              .getSingleOrNull();
+      if (row == null) return false;
+      final updatedAt = normalizeTimestampSeconds(row.read(parent.updatedAt)!);
+      final found = await _messageStorage.mutateLastById(
+        state: storage,
+        messageId: messageId,
+        updatedAt: updatedAt,
+        mutate: mutate,
+      );
+      if (!found) return false;
+      await (_db.update(parent)..where((t) => t.sessionId.equals(sessionId)))
+          .write(ChatSessionsCompanion(updatedAt: Value(updatedAt)));
+      return true;
+    }
+
     var changed = false;
     final result = await _mutateSession(
       sessionId: sessionId,
@@ -1657,7 +1679,7 @@ ORDER BY $orderBy
       },
     );
     return changed && result != null;
-  }
+  });
 
   /// Atomically updates a single message's content and appends a new swipe.
   ///

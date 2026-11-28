@@ -479,6 +479,162 @@ void main() {
   });
 
   test(
+    'cleaner swipe mutations read one active row and match legacy',
+    () async {
+      final session = _session().copyWith(
+        updatedAt: 1700000000,
+        draft: 'keep draft',
+        sessionVars: {'sessionName': 'keep title'},
+        messages: [
+          ..._session().messages,
+          for (var i = 0; i < 256; i++)
+            ChatMessage(id: 'm$i', role: 'user', content: 'Unrelated $i'),
+        ],
+      );
+      final legacy = session.copyWith(id: 'legacy');
+      await chats.insertIfAbsent(session);
+      await chats.put(legacy);
+      final storage = ChatMessageStorageRepo(db);
+      final initial = (await storage.stateFor(session.id))!;
+      // A newer position in inactive storage must not win the ID lookup.
+      await db
+          .into(db.chatMessageRows)
+          .insert(
+            ChatMessageRowsCompanion.insert(
+              sessionId: session.id,
+              storageGeneration: initial.activeGeneration + 1,
+              positionKey: 999999,
+              messageId: '',
+              role: 'assistant',
+              messageJson: '{}',
+            ),
+          );
+      final original = await _rows(db, session.id);
+      final operations =
+          <
+            ({
+              Future<bool> Function(String sessionId) run,
+              bool succeeds,
+              bool changes,
+            })
+          >[
+            (
+              run: (id) => chats.appendAgentSwipe(
+                sessionId: id,
+                messageId: '',
+                content: '',
+                kind: 'cleaned',
+              ),
+              succeeds: true,
+              changes: true,
+            ),
+            for (final changed in [true, false])
+              (
+                run: (id) => chats.updateAgentSwipeContent(
+                  sessionId: id,
+                  messageId: '',
+                  agentSwipeId: 1,
+                  content: 'Cleaned',
+                  genTime: '2s',
+                  tokens: 8,
+                ),
+                succeeds: true,
+                changes: changed,
+              ),
+            for (final found in [true, false])
+              (
+                run: (id) => chats.removeAgentSwipe(
+                  sessionId: id,
+                  messageId: '',
+                  agentSwipeId: 1,
+                ),
+                succeeds: found,
+                changes: found,
+              ),
+            (
+              run: (id) => chats.appendCleanerSwipe(
+                sessionId: id,
+                messageId: 'missing',
+                cleanedText: 'Never written',
+              ),
+              succeeds: false,
+              changes: false,
+            ),
+          ];
+
+      var revision = initial.revision;
+      var source = (await storage.sourceVersionFor(session.id))!;
+      for (final op in operations) {
+        probe.selects.clear();
+        probe.parents.clear();
+        expect(await op.run(session.id), op.succeeds);
+        final select = probe.selects.single.toLowerCase();
+        expect(select, contains('indexed by idx_chat_message_rows_message_id'));
+        expect(select, contains('order by position_key desc limit 1'));
+        final parentSelect = probe.parents.single.toLowerCase();
+        expect(parentSelect, isNot(contains('messages_json')));
+        expect(parentSelect, isNot(contains('*')));
+
+        expect(await op.run(legacy.id), op.succeeds);
+        expect(
+          jsonDecode(jsonEncode((await chats.getById(session.id))!.toJson())),
+          jsonDecode(
+            jsonEncode(
+              (await chats.getById(
+                legacy.id,
+              ))!.copyWith(id: session.id).toJson(),
+            ),
+          ),
+        );
+        final state = (await storage.stateFor(session.id))!;
+        if (op.changes) revision++;
+        expect(state.revision, revision);
+        expect(state.messageCount, initial.messageCount);
+        expect(state.activeGeneration, initial.activeGeneration);
+        final nextSource = (await storage.sourceVersionFor(session.id))!;
+        expect(nextSource.incarnation, source.incarnation);
+        expect(nextSource.revision, source.revision + (op.changes ? 1 : 0));
+        source = nextSource;
+      }
+
+      final after = await _rows(db, session.id);
+      expect(after[1].rowId, original[1].rowId);
+      expect(after[1].messageJson, isNot(original[1].messageJson));
+      expect(after..removeAt(1), original..removeAt(1));
+    },
+  );
+
+  test('swipe failure rolls back the row and source revision', () async {
+    final session = _session();
+    await chats.insertIfAbsent(session);
+    final storage = ChatMessageStorageRepo(db);
+    final state = await storage.stateFor(session.id);
+    final source = await storage.sourceVersionFor(session.id);
+    final rows = await _rows(db, session.id);
+    // The target row was already updated by the time the revision CAS runs.
+    await db.customStatement('''
+      CREATE TRIGGER fail_swipe_revision BEFORE UPDATE OF revision
+      ON chat_message_storage_rows BEGIN
+        SELECT RAISE(ABORT, 'forced swipe revision failure');
+      END
+    ''');
+
+    await expectLater(
+      chats.appendCleanerSwipe(
+        sessionId: session.id,
+        messageId: '',
+        cleanedText: 'Must roll back',
+      ),
+      throwsA(
+        predicate((Object e) => '$e'.contains('forced swipe revision failure')),
+      ),
+    );
+    expect(await _rows(db, session.id), rows);
+    expect(await storage.stateFor(session.id), state);
+    expect(await storage.sourceVersionFor(session.id), source);
+  });
+
+  test(
     'backup projection materializes rows into the legacy chat payload',
     () async {
       final session = _session();

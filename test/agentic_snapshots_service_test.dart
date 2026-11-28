@@ -223,6 +223,8 @@ void main() {
       await add('dup');
       await add('missing');
       await add('');
+      // Count reads by the pager, not by the migration that prepared the DB.
+      probe.legacyReads = 0;
       final pager = service.openPager(id);
       final first = await pager.next();
       expect(first.items.length, 10);
@@ -249,13 +251,23 @@ void main() {
       expect(byId['dup']!.endMessageNumber, isNull);
       expect(byId['missing']!.anchor, SnapshotAnchorStatus.missing);
 
+      final invalidated = pager.changes.first;
+      await add('m26', swipe: 2);
+      await invalidated;
+      final refreshed = await pager.next(refresh: true, visibleCount: 29);
+      expect(refreshed.restarted, isFalse);
+      expect(refreshed.items.length, 29);
+      expect(refreshed.items.first.snapshot.swipeId, 2);
+      expect(refreshed.remaining, 2);
+      expect(probe.legacyReads, rowBacked ? 0 : 1);
+
       await chatRepo.put(session.copyWith(messages: messages.skip(1).toList()));
-      final restarted = await pager.next();
+      final restarted = await pager.next(refresh: true, visibleCount: 29);
       expect(restarted.restarted, isTrue);
       expect(restarted.items.length, 10);
-      expect(restarted.items.first.snapshot.swipeId, 1);
+      expect(restarted.items.first.snapshot.swipeId, 2);
       expect(restarted.items.first.endMessageNumber, 25);
-      expect(restarted.remaining, 20);
+      expect(restarted.remaining, 21);
       expect(probe.legacyReads, rowBacked ? 0 : 2);
     });
   }
