@@ -39,25 +39,32 @@ class ChatEmbedStage {
 
   Future<void> run({
     required String sessionId,
-    required List<ChatMessage> messages,
     required int genId,
+    ChatSession? committedSend,
   }) async {
     try {
       if (!ctx.ref.mounted || !ctx.abortHandler.isCurrentGen(genId)) return;
+      final config = ctx.ref.read(embeddingConfigProvider);
+      if (config.endpoint.isEmpty) return;
       final mutations = ctx.ref.read(chatSourceMutationRegistryProvider);
+      final repo = ctx.ref.read(chatRepoProvider);
       final checkpoint = mutations.sessionCheckpoint(sessionId);
       bool shouldAbort() =>
           !ctx.ref.mounted ||
           !ctx.abortHandler.isCurrentGen(genId) ||
           mutations.isSessionPending(sessionId) ||
-          mutations.sessionCheckpoint(sessionId) != checkpoint;
+          mutations.sessionCheckpoint(sessionId) != checkpoint ||
+          !identical(ctx.ref.read(chatRepoProvider), repo);
       if (shouldAbort()) return;
-      final config = ctx.ref.read(embeddingConfigProvider);
-      if (config.endpoint.isEmpty) return;
-      // The coordinator's message snapshot can predate a completed deletion
-      // while this task waits for background admission. Load a fresh durable
-      // source under the checkpoint instead of reviving that old snapshot.
-      final durable = await ctx.ref.read(chatRepoProvider).getById(sessionId);
+      // The background lease may start after a deletion or edit has settled.
+      // Reuse the committed Send only if its transcript still matches SQLite;
+      // the in-process checkpoint alone cannot detect a mutation before entry.
+      final canReuse =
+          committedSend != null &&
+          committedSend.id == sessionId &&
+          await repo.isCurrentRowBackedTranscript(committedSend);
+      if (shouldAbort()) return;
+      final durable = canReuse ? committedSend : await repo.getById(sessionId);
       if (shouldAbort() || durable == null) return;
       await ctx.ref
           .read(chatMessageEmbeddingServiceProvider)

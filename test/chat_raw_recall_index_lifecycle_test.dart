@@ -1,5 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:drift/drift.dart'
+    show
+        ApplyInterceptor,
+        BooleanExpressionOperators,
+        QueryExecutor,
+        QueryInterceptor,
+        Value;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +28,27 @@ import 'package:glaze_flutter/features/chat/services/stages/stage_context.dart';
 
 final _messageServiceProvider = Provider(ChatMessageService.new);
 const _config = EmbeddingConfig(endpoint: 'test');
+
+class _TranscriptReads extends QueryInterceptor {
+  bool enabled = false;
+  int count = 0;
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    if (enabled &&
+        RegExp(
+          r'\bFROM\s+"?chat_message_rows\b',
+          caseSensitive: false,
+        ).hasMatch(statement)) {
+      count++;
+    }
+    return executor.runSelect(statement, args);
+  }
+}
 
 final _stageProvider = Provider((ref) {
   const state = AsyncData(ChatState());
@@ -73,9 +102,11 @@ void main() {
   late ChatSession session;
   late _EmbeddingService embedder;
   late ChatMessageEmbeddingService indexer;
+  late _TranscriptReads reads;
 
   setUp(() async {
-    db = AppDatabase.forTesting(NativeDatabase.memory());
+    reads = _TranscriptReads();
+    db = AppDatabase.forTesting(NativeDatabase.memory().interceptWith(reads));
     container = ProviderContainer(
       overrides: [appDbProvider.overrideWithValue(db)],
     );
@@ -111,6 +142,23 @@ void main() {
         messages: messages,
         config: _config,
       );
+
+  Future<void> runEmbeddingStage({ChatSession? committedSend}) async {
+    final stageContainer = ProviderContainer(
+      overrides: [
+        appDbProvider.overrideWithValue(db),
+        chatMessageEmbeddingServiceProvider.overrideWithValue(indexer),
+        embeddingConfigProvider.overrideWithValue(_config),
+      ],
+    );
+    addTearDown(stageContainer.dispose);
+    final harness = stageContainer.read(_stageProvider);
+    await harness.stage.run(
+      sessionId: session.id,
+      committedSend: committedSend,
+      genId: harness.genId,
+    );
+  }
 
   test(
     'suffix deletion keeps untouched historical rows byte-for-byte',
@@ -165,25 +213,12 @@ void main() {
       await index(session.messages);
       final repo = container.read(embeddingRepoProvider);
       final before = await repo.getByEntryId('s1_0');
-      final oldMessages = session.messages;
       await container.read(_messageServiceProvider).deleteMessages(session, {
         for (var i = 9; i < 15; i++) i,
       });
-      final stageContainer = ProviderContainer(
-        overrides: [
-          appDbProvider.overrideWithValue(db),
-          chatMessageEmbeddingServiceProvider.overrideWithValue(indexer),
-          embeddingConfigProvider.overrideWithValue(_config),
-        ],
-      );
-      addTearDown(stageContainer.dispose);
-      final harness = stageContainer.read(_stageProvider);
       embedder.calls = 0;
-      await harness.stage.run(
-        sessionId: 's1',
-        messages: oldMessages,
-        genId: harness.genId,
-      );
+      // A legacy/UI copy cannot acquire a row-backed proof.
+      await runEmbeddingStage(committedSend: session);
 
       expect(embedder.calls, 0);
       expect(await repo.getByEntryId('s1_0'), before);
@@ -191,6 +226,70 @@ void main() {
       expect(await repo.getByEntryId('s1_2'), isNull);
     },
   );
+
+  for (final editBeforeAdmission in [false, true]) {
+    test(
+      'row-backed Send embedding ${editBeforeAdmission ? 'reloads after a same-count edit' : 'reuses a proven transcript without reading rows'}',
+      () async {
+        final chats = container.read(chatRepoProvider);
+        session = session.copyWith(
+          id: 's2',
+          messages: session.messages.take(8).toList(),
+        );
+        await chats.insertIfAbsent(session);
+        final opened = (await chats.getById(session.id))!;
+        final sent = (await chats.appendUserMessageAndClearDraft(
+          sessionId: session.id,
+          baseSession: opened,
+          message: const ChatMessage(id: 'user', role: 'user', content: 'sent'),
+          updatedAt: 2,
+        ))!;
+        final committed = (await chats.commitGenerationResult(
+          baseSession: sent,
+          generatedSession: sent.copyWith(
+            messages: [
+              ...sent.messages,
+              const ChatMessage(
+                id: 'reply',
+                role: 'assistant',
+                content: 'reply',
+              ),
+            ],
+            updatedAt: 3,
+          ),
+          regenTargetId: null,
+        ))!;
+        var expected = committed;
+        if (editBeforeAdmission) {
+          // This direct row write changes the source clock without advancing
+          // the storage state or sending a local mutation signal.
+          final edited = committed.messages.first.copyWith(content: 'edited');
+          await (db.update(db.chatMessageRows)..where(
+                (t) =>
+                    t.sessionId.equals(session.id) & t.messageId.equals('m0'),
+              ))
+              .write(
+                ChatMessageRowsCompanion(
+                  messageJson: Value(jsonEncode(edited.toJson())),
+                ),
+              );
+          expected = (await chats.getById(session.id))!;
+          expect(expected.messages.length, committed.messages.length);
+          expect(expected.messages.first.content, 'edited');
+        }
+        reads.enabled = true;
+        await runEmbeddingStage(committedSend: committed);
+        expect(reads.count, editBeforeAdmission ? 1 : 0);
+        expect(embedder.calls, 2);
+
+        // Both paths must index the exact same chunks as a fresh pass over the
+        // expected durable transcript (no changed chunk would need re-embedding).
+        embedder.calls = 0;
+        await index(expected.messages);
+        expect(embedder.calls, 0);
+      },
+    );
+  }
 
   for (final blue in [false, true]) {
     test(

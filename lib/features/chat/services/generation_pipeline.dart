@@ -410,6 +410,14 @@ class GenerationPipeline {
         notifService: notifService,
         completedMessageId: completedMessageId,
         isRegeneration: regenTargetId != null,
+        committedSend:
+            !studioTurnConfig.enabled &&
+                saveSession == null &&
+                regenTargetId == null &&
+                !studioFinalOnly &&
+                session.messages.lastOrNull?.role == 'user'
+            ? durableSession
+            : null,
         studioTurnConfig: studioTurnConfig,
       );
       // Post-gen finished — clear isPostGenRunning (unless a newer

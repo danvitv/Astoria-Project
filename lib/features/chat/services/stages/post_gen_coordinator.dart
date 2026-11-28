@@ -147,6 +147,7 @@ class PostGenCoordinator {
     required GenerationNotificationService notifService,
     required String completedMessageId,
     bool isRegeneration = false,
+    ChatSession? committedSend,
     StudioTurnConfigSnapshot? studioTurnConfig,
   }) async {
     if (!ctx.ref.mounted || !ctx.abortHandler.isCurrentGen(genId)) return;
@@ -183,8 +184,8 @@ class PostGenCoordinator {
     _runInBackground(
       () => embedStage.run(
         sessionId: sessionId,
-        messages: result.session!.messages,
         genId: genId,
+        committedSend: committedSend,
       ),
       'chat embedding',
       notifService,

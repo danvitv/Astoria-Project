@@ -118,6 +118,20 @@ class ChatRepo implements SyncChatStore, SyncChatCreationStore {
   );
   bool usesDatabase(AppDatabase database) => identical(_db, database);
 
+  /// Checks an immutable transcript returned by this database without reading
+  /// any message bodies. False includes legacy, unproven and stale snapshots.
+  Future<bool> isCurrentRowBackedTranscript(ChatSession session) async {
+    final messages = session.messages;
+    final proof = _sendStorage[messages];
+    if (proof == null ||
+        !identical(proof.db, _db) ||
+        proof.state.sessionId != session.id ||
+        proof.state.messageCount != messages.length) {
+      return false;
+    }
+    return _db.transaction(() => _isSendProofCurrent(proof));
+  }
+
   /// Read-only native maintenance projection; not a chat/UI hydration path.
   Future<ChatNativeMaintenanceSource?> readNativeMaintenanceSource(
     String sessionId,
