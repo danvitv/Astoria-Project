@@ -5,10 +5,12 @@ import 'prompt/bounded_prompt_history.dart';
 
 const boundedOrdinarySendPromptEnabled = bool.fromEnvironment(
   'ASTORIA_BOUNDED_ORDINARY_SEND_PROMPT',
+  defaultValue: true,
 );
 
 const cursorOrdinarySendPromptEnabled = bool.fromEnvironment(
   'ASTORIA_CURSOR_ORDINARY_SEND_PROMPT',
+  defaultValue: true,
 );
 
 /// Runs buildPrompt in a persistent background isolate.
