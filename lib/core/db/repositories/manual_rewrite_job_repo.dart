@@ -820,14 +820,13 @@ class ManualRewriteJobRepo {
     final snapshot = _decodeSnapshot(snapshotJson);
     if (snapshot == null) return 'invalid';
     if (snapshot case LorebookRewriteOperationSnapshot lore) {
-      final overlays = await _lorebookEvolutionRepo.getByTargets(
+      final current = await _lorebookEvolutionRepo.getEffectiveContent(
         sessionId: job.chatSessionId,
-        targets: [(lore.lorebookId, lore.entryId)],
+        lorebookId: lore.lorebookId,
+        entryId: lore.entryId,
       );
-      final current =
-          overlays['${lore.lorebookId}\u0000${lore.entryId}']?.content ??
-          lore.baseContent;
-      if (CardCanonicalizer.scalarSha256(current) != lore.expectedContentHash) {
+      if (current == null ||
+          CardCanonicalizer.scalarSha256(current) != lore.expectedContentHash) {
         return 'invalid';
       }
       return _validLorebookPatches(current, lore.patches) ? 'valid' : 'invalid';

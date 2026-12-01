@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../models/character.dart';
+import '../../models/lorebook.dart';
 import '../../models/tracker.dart';
 import '../../services/card_rewriter/card_evolution_cadence.dart';
 import '../../services/card_rewriter/card_rewrite_operation_parser.dart';
@@ -20,6 +21,7 @@ import 'chat_message_storage_repo.dart';
 import 'card_evolution_collector_run_repo.dart';
 import 'character_knowledge_fact_repo.dart';
 import 'ledger_reconciliation_run_repo.dart';
+import 'lorebook_repo.dart';
 import 'manual_rewrite_job_repo.dart';
 import 'session_lorebook_evolution_repo.dart';
 
@@ -1011,7 +1013,7 @@ class CardEvolutionRepo {
   Future<CardEvolutionObservationSnapshot?> buildObservationSnapshot(
     String sessionId,
   ) => db.transaction(() async {
-    final selected = (await _selectInput(sessionId)).json;
+    final selected = (await _selectInput(sessionId, forWriter: false)).json;
     if (selected == null) return null;
     final session = await (db.select(
       db.chatSessions,
@@ -1036,6 +1038,7 @@ class CardEvolutionRepo {
     final selected = (await _selectInput(
       run.sessionId,
       reconciliationRun: run,
+      forWriter: false,
     )).json;
     if (selected == null) return null;
     final session = await (db.select(
@@ -1063,6 +1066,7 @@ class CardEvolutionRepo {
     final selected = (await _selectInput(
       sessionId,
       reconciliationRunIds: [for (final run in runs) run.id],
+      forWriter: false,
     )).json;
     if (selected == null) return null;
     final session = await (db.select(
@@ -1146,6 +1150,7 @@ class CardEvolutionRepo {
     String sessionId, {
     LedgerReconciliationSuccessfulRunRow? reconciliationRun,
     List<String> reconciliationRunIds = const [],
+    bool forWriter = true,
   }) async {
     try {
       final session = await (db.select(
@@ -1300,6 +1305,7 @@ class CardEvolutionRepo {
       final lorebookEntries = await _selectInjectedLorebookEntries(
         sessionId: sessionId,
         history: history,
+        forWriter: forWriter,
       );
       if (lorebookEntries == null) {
         return const CardEvolutionSelection.failed(
@@ -1730,6 +1736,7 @@ class CardEvolutionRepo {
   Future<List<Object?>?> _selectInjectedLorebookEntries({
     required String sessionId,
     required List<Object?> history,
+    required bool forWriter,
   }) async {
     final selected = <String, ExactLorebookManifestEntry>{};
     for (final item in history) {
@@ -1752,8 +1759,9 @@ class CardEvolutionRepo {
         final manifest = ExactLorebookManifest.decodeDurable({
           ...Map<String, dynamic>.from(
             jsonDecode(
-              await LorebookManifestStorage(db).logicalManifestJson(row),
-            ) as Map,
+                  await LorebookManifestStorage(db).logicalManifestJson(row),
+                )
+                as Map,
           ),
           'canonicalHash': row.manifestHash,
         });
@@ -1771,11 +1779,25 @@ class CardEvolutionRepo {
       ],
     );
     final result = <Object?>[];
+    final books = LorebookRepo(db);
+    final liveBooks = <String, Future<Lorebook?>>{};
     var totalCharacters = 0;
     for (final entry in selected.values) {
       final overlay = overlays['${entry.lorebookId}\u0000${entry.entryId}'];
-      final baseContent = overlay?.baseContent ?? entry.rawContent;
-      final content = overlay?.content ?? entry.rawContent;
+      // A manifest establishes eligibility, not the current write base.
+      final baseContent =
+          overlay?.baseContent ??
+          (forWriter
+              ? LorebookRepo.uniqueEntryContent(
+                  await liveBooks.putIfAbsent(
+                    entry.lorebookId,
+                    () => books.getById(entry.lorebookId),
+                  ),
+                  entry.entryId,
+                )
+              : entry.rawContent);
+      if (baseContent == null) continue;
+      final content = overlay?.content ?? baseContent;
       // The base is materialized only when session evolution diverged from
       // the source entry. Without an overlay base and content are identical,
       // and echoing both would double the shared writer context for every

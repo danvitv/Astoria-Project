@@ -96,7 +96,6 @@ void main() {
           sessionId: 's',
           lorebookId: 'book',
           entryId: 'miyako',
-          baseContent: _base,
           expectedContentHash: CardCanonicalizer.scalarSha256(_base),
           patches: [
             LorebookAnchoredPatch(

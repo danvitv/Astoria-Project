@@ -442,7 +442,6 @@ class ManualRewriteApplyRepo {
                 sessionId: job.chatSessionId,
                 lorebookId: lore.lorebookId,
                 entryId: lore.entryId,
-                baseContent: lore.baseContent,
                 expectedContentHash: lore.expectedContentHash,
                 patches: lore.patches,
               );

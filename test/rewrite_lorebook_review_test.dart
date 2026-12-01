@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/manual_rewrite_job_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/session_lorebook_evolution_repo.dart';
+import 'package:glaze_flutter/core/models/lorebook.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/card_rewriter_contracts.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/features/card_rewrite/rewrite_review_provider.dart';
@@ -19,6 +20,11 @@ const _session = 'operation-session';
 const _base = 'Original shared lore content.';
 const _current = 'Session-local lore content.\nAlready evolved once.';
 const _proposed = 'Session-local lore content.\nEvolved again.';
+const _sharedBook = Lorebook(
+  id: 'book',
+  name: 'Book',
+  entries: [LorebookEntry(id: 'entry-047', content: _base)],
+);
 
 LorebookRewriteOperationSnapshot _snapshot({
   String entryId = 'entry-047',
@@ -183,6 +189,9 @@ void main() {
         overrides: [
           sessionLorebookEvolutionRepoProvider.overrideWithValue(repo),
           manualRewriteJobRepoProvider.overrideWithValue(decisions),
+          rewriteSharedLorebookProvider(
+            'book',
+          ).overrideWith((_) => Stream.value(_sharedBook)),
         ],
       );
       addTearDown(repo.changes.close);
@@ -230,6 +239,7 @@ void main() {
       expect(await approveAll(), 0);
 
       repo.changes.add([]);
+      await container.read(rewriteSharedLorebookProvider('book').future);
       await Future<void>.delayed(Duration.zero);
       await container.pump();
       final absent = container.read(rewriteLorebookReviewProvider(view));
@@ -244,7 +254,7 @@ void main() {
   );
 
   test(
-    'refresh/error never reuse old validity; absent overlay uses saved base',
+    'refresh/error never reuse old validity; absent overlay uses live base',
     () async {
       final view = _view(_snapshot(content: _base));
       final source = rewriteSessionLorebookOverlaysProvider(_session);
@@ -255,6 +265,9 @@ void main() {
         overrides: [
           sessionLorebookEvolutionRepoProvider.overrideWithValue(repo),
           manualRewriteJobRepoProvider.overrideWithValue(decisions),
+          rewriteSharedLorebookProvider(
+            'book',
+          ).overrideWith((_) => Stream.value(_sharedBook)),
         ],
       );
       addTearDown(container.dispose);
@@ -302,6 +315,7 @@ void main() {
       expect(decisions.decisions, isEmpty);
 
       repo.changes.add([]);
+      await container.read(rewriteSharedLorebookProvider('book').future);
       await Future<void>.delayed(Duration.zero);
       await container.pump();
       final fallback = container.read(rewriteLorebookReviewProvider(view));

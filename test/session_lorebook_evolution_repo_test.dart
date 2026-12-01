@@ -1,6 +1,7 @@
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/db/repositories/lorebook_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/session_lorebook_evolution_repo.dart';
 import 'package:glaze_flutter/core/models/lorebook.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/card_rewriter_contracts.dart';
@@ -16,9 +17,10 @@ void main() {
     entries: [LorebookEntry(id: 'district', content: source)],
   );
 
-  setUp(() {
+  setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     repo = SessionLorebookEvolutionRepo(db);
+    await LorebookRepo(db).put(book);
   });
   tearDown(() => db.close());
 
@@ -36,7 +38,6 @@ void main() {
         sessionId: 'session-a',
         lorebookId: 'book',
         entryId: 'district',
-        baseContent: source,
         expectedContentHash: CardCanonicalizer.scalarSha256(source),
         patches: patches(),
       ),
@@ -52,7 +53,10 @@ void main() {
       lorebooks: const [book],
     );
 
-    expect(current.single.entries.single.content, 'The district is dangerous but lively.');
+    expect(
+      current.single.entries.single.content,
+      'The district is dangerous but lively.',
+    );
     expect(fresh.single.entries.single.content, source);
     expect(book.entries.single.content, source);
   });
@@ -63,7 +67,6 @@ void main() {
         sessionId: 'session-a',
         lorebookId: 'book',
         entryId: 'district',
-        baseContent: source,
         expectedContentHash: CardCanonicalizer.scalarSha256(source),
         patches: patches(),
       ),
@@ -75,7 +78,6 @@ void main() {
         sessionId: 'session-a',
         lorebookId: 'book',
         entryId: 'district',
-        baseContent: source,
         expectedContentHash: CardCanonicalizer.scalarSha256(source),
         patches: patches(),
       ),
@@ -88,7 +90,6 @@ void main() {
       sessionId: 'session-a',
       lorebookId: 'book',
       entryId: 'district',
-      baseContent: source,
       expectedContentHash: CardCanonicalizer.scalarSha256(source),
       patches: patches(),
     );
@@ -102,6 +103,9 @@ void main() {
       sessionId: 'session-branch',
       lorebooks: const [book],
     );
-    expect(branch.single.entries.single.content, 'The district is dangerous but lively.');
+    expect(
+      branch.single.entries.single.content,
+      'The district is dangerous but lively.',
+    );
   });
 }

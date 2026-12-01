@@ -428,7 +428,7 @@ final class LorebookRewriteOperationSnapshot extends RewriteOperationSnapshot {
   final String lorebookId;
   final String entryId;
 
-  /// Immutable source content from the exact injected-entry manifest.
+  /// Shared content at proposal creation, or an existing overlay's original base.
   final String baseContent;
   final String expectedContentHash;
   final List<LorebookAnchoredPatch> patches;

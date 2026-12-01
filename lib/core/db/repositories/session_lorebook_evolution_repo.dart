@@ -7,6 +7,7 @@ import 'session_lorebook_revision_repo.dart';
 import '../../services/card_rewriter/card_rewriter_contracts.dart';
 import '../../utils/time_helpers.dart';
 import '../app_db.dart';
+import 'lorebook_repo.dart';
 
 final class SessionLorebookMutation {
   const SessionLorebookMutation({
@@ -205,13 +206,29 @@ class SessionLorebookEvolutionRepo {
     }
   }
 
+  Future<String?> getEffectiveContent({
+    required String sessionId,
+    required String lorebookId,
+    required String entryId,
+  }) async {
+    final overlay = await getByTarget(
+      sessionId: sessionId,
+      lorebookId: lorebookId,
+      entryId: entryId,
+    );
+    return overlay?.content ??
+        LorebookRepo.uniqueEntryContent(
+          await LorebookRepo(db).getById(lorebookId),
+          entryId,
+        );
+  }
+
   /// Applies an exact-once patch batch to current session content. The caller
-  /// owns the surrounding transaction and supplies immutable source evidence.
+  /// owns the surrounding transaction.
   Future<bool> applyPatchesInTransaction({
     required String sessionId,
     required String lorebookId,
     required String entryId,
-    required String baseContent,
     required String expectedContentHash,
     required List<LorebookAnchoredPatch> patches,
   }) async =>
@@ -219,7 +236,6 @@ class SessionLorebookEvolutionRepo {
         sessionId: sessionId,
         lorebookId: lorebookId,
         entryId: entryId,
-        baseContent: baseContent,
         expectedContentHash: expectedContentHash,
         patches: patches,
       ) !=
@@ -229,7 +245,6 @@ class SessionLorebookEvolutionRepo {
     required String sessionId,
     required String lorebookId,
     required String entryId,
-    required String baseContent,
     required String expectedContentHash,
     required List<LorebookAnchoredPatch> patches,
   }) async {
@@ -247,8 +262,16 @@ class SessionLorebookEvolutionRepo {
                   row.entryId.equals(entryId),
             ))
             .getSingleOrNull();
+    final baseContent =
+        existing?.baseContent ??
+        LorebookRepo.uniqueEntryContent(
+          await LorebookRepo(db).getById(lorebookId),
+          entryId,
+        );
+    if (baseContent == null) return null;
     var next = existing?.content ?? baseContent;
-    if (CardCanonicalizer.scalarSha256(next) != expectedContentHash) {
+    if (CardCanonicalizer.scalarSha256(next) != expectedContentHash ||
+        (existing != null && existing.contentHash != expectedContentHash)) {
       return null;
     }
     final seenAnchors = <String>{};

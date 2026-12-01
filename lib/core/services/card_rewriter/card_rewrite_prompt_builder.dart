@@ -308,7 +308,7 @@ abstract final class CardRewriterPromptBuilder {
   }
 
   static String buildLorebookEvolution({required String instruction}) {
-    return '''You are the Astoria lorebook rewriter. The shared read-only context below contains the character card, recent chat, Ledger facts, and exact lorebook entries actually injected into that chat.
+    return '''You are the Astoria lorebook rewriter. The shared read-only context below contains the character card, recent chat, Ledger facts, and current text for lorebook entries identified by past chat injections. Past injections identify eligible entries; use the supplied current content for patch anchors.
 
 # Writable targets
 Only the supplied lorebookId/entryId pairs are writable. Do not create, delete, move, rename, or change keys/settings. Do not output card patches. The shared context includes the current card and the card writer's proposed operations. Avoid only card-lorebook duplication: do not patch an entry with a fact already represented in the current card or proposed card operations. Chat history and Ledger are evidence, not alternate durable targets; do not omit a supported lorebook patch merely because Ledger already records the fact.

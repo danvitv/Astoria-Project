@@ -26,6 +26,16 @@ class LorebookRepo implements SyncLorebookStore {
     return row != null ? _toModel(row) : null;
   }
 
+  Stream<Lorebook?> watchById(String id) =>
+      (_db.select(_db.lorebooks)..where((row) => row.lorebookId.equals(id)))
+          .watchSingleOrNull()
+          .map((row) => row == null ? null : _toModel(row));
+
+  static String? uniqueEntryContent(Lorebook? book, String entryId) {
+    final entries = book?.entries.where((entry) => entry.id == entryId);
+    return entries?.length == 1 ? entries!.single.content : null;
+  }
+
   @override
   Future<void> put(Lorebook lorebook) async {
     await _db

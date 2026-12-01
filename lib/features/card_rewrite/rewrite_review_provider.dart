@@ -4,10 +4,12 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/db/app_db.dart';
+import '../../core/db/repositories/lorebook_repo.dart';
 import '../../core/db/repositories/manual_rewrite_apply_repo.dart';
 import '../../core/db/repositories/card_evolution_repo.dart';
 import '../../core/db/repositories/manual_rewrite_job_repo.dart';
 import '../../core/models/character.dart';
+import '../../core/models/lorebook.dart';
 import '../../core/services/card_rewriter/card_rewriter_contracts.dart';
 import '../../core/services/card_rewriter/effective_canon_assembler.dart';
 import '../../core/services/card_rewriter/effective_canon_read_repository.dart';
@@ -55,6 +57,11 @@ enum RewriteLorebookSourceStatus {
   historical,
 }
 
+final rewriteSharedLorebookProvider = StreamProvider.autoDispose
+    .family<Lorebook?, String>((ref, lorebookId) {
+      return ref.watch(lorebookRepoProvider).watchById(lorebookId);
+    });
+
 class RewriteLorebookReview {
   const RewriteLorebookReview({
     required this.status,
@@ -70,7 +77,7 @@ class RewriteLorebookReview {
 }
 
 /// Mirrors guarded lorebook apply: the operation's session overlay wins;
-/// only a confirmed absent overlay falls back to its immutable base content.
+/// only a confirmed absent overlay falls back to the live shared entry.
 /// Loading/error values (including retained previous data) are never current.
 final rewriteLorebookReviewProvider = Provider.autoDispose
     .family<RewriteLorebookReview, ManualRewriteOperationView>((ref, view) {
@@ -99,13 +106,34 @@ final rewriteLorebookReviewProvider = Provider.autoDispose
           status: RewriteLorebookSourceStatus.unavailable,
         );
       }
-      var content = snapshot.baseContent;
+      String? content;
       for (final row in rows) {
         if (row.chatSessionId == view.operation.chatSessionId &&
             row.lorebookId == snapshot.lorebookId &&
             row.entryId == snapshot.entryId) {
           content = row.content;
           break;
+        }
+      }
+      if (content == null) {
+        final book = ref.watch(
+          rewriteSharedLorebookProvider(snapshot.lorebookId),
+        );
+        if (book.isLoading) {
+          return const RewriteLorebookReview(
+            status: RewriteLorebookSourceStatus.loading,
+          );
+        }
+        if (!book.hasError) {
+          content = LorebookRepo.uniqueEntryContent(
+            book.asData?.value,
+            snapshot.entryId,
+          );
+        }
+        if (content == null) {
+          return const RewriteLorebookReview(
+            status: RewriteLorebookSourceStatus.unavailable,
+          );
         }
       }
       final violations = advisoryLorebookViolations(snapshot, content);

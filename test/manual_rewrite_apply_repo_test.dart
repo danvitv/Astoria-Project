@@ -11,9 +11,11 @@ import 'package:glaze_flutter/core/db/repositories/character_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/character_revision_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/character_session_baseline_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/manual_rewrite_apply_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/lorebook_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_repo.dart';
 import 'package:glaze_flutter/core/llm/prompt/ledger_tracker_loader.dart';
 import 'package:glaze_flutter/core/models/character.dart';
+import 'package:glaze_flutter/core/models/lorebook.dart';
 import 'package:glaze_flutter/core/models/tracker.dart';
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/card_rewriter_contracts.dart';
@@ -236,6 +238,15 @@ void main() {
   Future<void> addApprovedLorebookOperation({
     String expectedContent = 'The district is dangerous.',
   }) async {
+    await LorebookRepo(db).put(
+      const Lorebook(
+        id: 'book',
+        name: 'Book',
+        entries: [
+          LorebookEntry(id: 'district', content: 'The district is dangerous.'),
+        ],
+      ),
+    );
     final snapshot = RewriteOperationSnapshotCodec.encode(
       LorebookRewriteOperationSnapshot(
         lorebookId: 'book',
@@ -561,9 +572,11 @@ void main() {
       final session = await db.select(db.chatSessions).getSingle();
       final messages = jsonDecode(session.messagesJson) as List<dynamic>;
       (messages.first as Map<String, dynamic>)['extraImagePaths'] = [1];
-      await db.update(db.chatSessions).write(
-        ChatSessionsCompanion(messagesJson: Value(jsonEncode(messages))),
-      );
+      await db
+          .update(db.chatSessions)
+          .write(
+            ChatSessionsCompanion(messagesJson: Value(jsonEncode(messages))),
+          );
 
       final outcome = await ManualRewriteApplyRepo(db: db, canonReader: reader)
           .applyApproved(
@@ -782,9 +795,15 @@ void main() {
     expect(embeddingJob.expectedContentHash, overlay.contentHash);
   });
 
-  test('stale lorebook operation rolls card writes back atomically', () async {
+  test('a shared lore edit after approval rolls card writes back', () async {
     final stamp = await seed();
-    await addApprovedLorebookOperation(expectedContent: 'concurrent content');
+    await addApprovedLorebookOperation();
+    final books = LorebookRepo(db);
+    final book = (await books.getById('book'))!;
+    const changed = 'The district is dangerous. New shared detail.';
+    await books.put(
+      book.copyWith(entries: [book.entries.single.copyWith(content: changed)]),
+    );
 
     final outcome = await ManualRewriteApplyRepo(db: db, canonReader: reader)
         .applyApproved(
@@ -795,6 +814,7 @@ void main() {
 
     expect(outcome.kind, 'blocked');
     expect(outcome.reason, 'staleLorebookEntry');
+    expect((await books.getById('book'))!.entries.single.content, changed);
     expect((await characters.getById('c'))!.description, 'old text');
     expect(await revisions.getForCharacter('c'), hasLength(1));
     expect(await db.select(db.sessionLorebookEvolutionRows).get(), isEmpty);

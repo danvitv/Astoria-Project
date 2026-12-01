@@ -16,6 +16,8 @@ import 'package:glaze_flutter/core/db/repositories/character_revision_repo.dart'
 import 'package:glaze_flutter/core/db/repositories/character_session_baseline_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/ledger_raw_tracker_state_reader.dart';
 import 'package:glaze_flutter/core/db/repositories/lorebook_use_manifest_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/lorebook_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/manual_rewrite_apply_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/manual_rewrite_job_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_snapshot_repo.dart';
 import 'package:glaze_flutter/core/llm/aux_llm_client.dart';
@@ -595,6 +597,76 @@ void main() {
         .get();
     expect(debug.map((row) => row.stage), containsAll(['card', 'lorebook']));
   });
+
+  test(
+    'old injection evidence patches current shared lore without losing edits',
+    () async {
+      await _seedManifest(fixture.db, 'a1', 'entry one');
+      final books = LorebookRepo(fixture.db);
+      final book = (await books.getById('book-a1'))!;
+      const current = 'entry one. Fresh shared detail.';
+      await books.put(
+        book.copyWith(
+          entries: [book.entries.single.copyWith(content: current)],
+        ),
+      );
+
+      final observation = (await fixture.repo.buildObservationSnapshot(
+        'session',
+      ))!;
+      expect(
+        (jsonDecode(observation.selectedInputJson)['injectedLorebookEntries']
+                as List)
+            .single['content'],
+        'entry one',
+      );
+
+      final result = await fixture
+          .service((_, prompt) async {
+            if (!prompt.contains('Astoria lorebook rewriter')) {
+              return _ok('{"operations":[]}');
+            }
+            expect(prompt, contains('"content":"$current"'));
+            final output = jsonDecode(fixture.lorebookBatchOutput) as Map;
+            final op = (output['operations'] as List).single as Map;
+            op['baseContent'] = current;
+            op['expectedContentHash'] = CardCanonicalizer.scalarSha256(current);
+            return _ok(jsonEncode(output));
+          })
+          .runOneBatch('session');
+      expect(result.kind, 'persisted');
+      final jobs = fixture.repo.jobRepo;
+      final jobId = result.job!.id;
+      final view = (await jobs.getJobSnapshot(jobId))!.operations.single;
+      expect(view.operation.validationStatus, 'valid');
+      expect(
+        (await jobs.setDecision(
+          operationId: view.operation.id,
+          expectedCurrentRevision: view.operation.currentRevision,
+          expectedDecision: 'pending',
+          decision: 'approved',
+        )).isUpdated,
+        isTrue,
+      );
+      final job = (await jobs.getJobSnapshot(jobId))!.job;
+      final applied =
+          await ManualRewriteApplyRepo(
+            db: fixture.db,
+            canonReader: fixture.repo.canonReader,
+          ).applyApproved(
+            jobId: jobId,
+            expectedCanonStamp: job.canonStamp,
+            expectedJobVersion: job.version,
+          );
+      expect(applied.kind, 'applied', reason: applied.reason);
+      final overlay = await fixture.db
+          .select(fixture.db.sessionLorebookEvolutionRows)
+          .getSingle();
+      expect(overlay.baseContent, current);
+      expect(overlay.content, 'entry one updated. Fresh shared detail.');
+      expect((await books.getById('book-a1'))!.entries.single.content, current);
+    },
+  );
 
   test(
     'lore-only card target gets one repair then a pending lore job',
@@ -1441,6 +1513,19 @@ Future<void> _seedManifestEntries(
       presetSnapshotHash: 'preset',
     ),
     providerMessagesHash: 'prompt-$messageId',
+  );
+  await LorebookRepo(db).put(
+    Lorebook(
+      id: 'book-$messageId',
+      name: 'Book',
+      entries: [
+        for (var index = 0; index < contents.length; index++)
+          LorebookEntry(
+            id: 'entry-$messageId-$index',
+            content: contents[index],
+          ),
+      ],
+    ),
   );
   final identity = LorebookUseGenerationIdentity(
     sessionId: 'session',
