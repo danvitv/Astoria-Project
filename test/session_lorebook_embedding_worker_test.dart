@@ -92,7 +92,6 @@ void main() {
       sessionId: 'session',
       lorebookId: 'book',
       entryId: 'entry',
-      baseContent: 'base content',
       expectedContentHash: expected,
       patches: [
         LorebookAnchoredPatch(
