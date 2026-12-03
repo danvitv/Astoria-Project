@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:glaze_flutter/core/db/repositories/embedding_repo.dart';
 import 'package:glaze_flutter/core/llm/embedding_service.dart';
 import 'package:glaze_flutter/core/llm/memory_draft_planner.dart';
 import 'package:glaze_flutter/core/llm/memory_injection_service.dart';
+import 'package:glaze_flutter/core/llm/prompt_worker.dart';
 import 'package:glaze_flutter/core/llm/transport/llm_capture_context.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/state/chat_source_mutation_provider.dart';
@@ -26,6 +28,17 @@ import 'package:glaze_flutter/features/support_assistant/widgets/support_memory_
 import 'memory_setup_native_fixture.dart';
 
 void main() {
+  late Directory workerDirectory;
+  late PromptWorker worker;
+  setUpAll(() async {
+    workerDirectory = await Directory.systemTemp.createTemp('memory-ui-worker-');
+    addTearDown(() => workerDirectory.delete());
+    worker = await PromptWorker.createForTesting(
+      appSupportPath: workerDirectory.path,
+    );
+    addTearDown(worker.dispose);
+  });
+
   memorySetupTest(
     'five native questions paint exact separate plan; only explicit native confirm commits',
     (tester, f) async {
@@ -368,6 +381,7 @@ void main() {
           c.read(memoryCatalogRepoProvider),
           _NoEmbedding(),
           () => const MemoryGlobalSettings(),
+          promptWorker: worker,
         );
         Future<MemoryInjectionResult> retrieve() => injection.buildInjection(
           sessionId: DomainLoopFixture.session,
