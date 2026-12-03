@@ -27,12 +27,13 @@ import 'package:sqlite3/sqlite3.dart' as sqlite;
 
 import '../core/native_provider_fixture.dart' show NativeProviderFakeStorage;
 import '../core/native_provider_transport_fixture.dart' show nativeTransportRow;
+import '../db/database_restore/restore_test_environment.dart';
 import 'helpers/support_native_input_fixture.dart' show NativeInputCipher;
 
 /// Fresh synthetic FILE source, exact supplied SQLite handle owned by the real
 /// AppDatabase.openedNative executor. No memory fixture can confer file authority.
 final class BackupLoopNative {
-  static const approvedRoot = r'C:\Users\Даниил\AppData\Local\Temp\opencode';
+  static final approvedRoot = restoreTestScratchPath;
   static const key = 'SYNTHETIC_BACKUP_LOOP_NATIVE_🔐_кириллица';
   static const private = 'SYNTHETIC_BACKUP_LOOP_PRIVATE_BODY';
   static const rowSecret = 'SYNTHETIC_BACKUP_LOOP_ROW_CREDENTIAL';
@@ -84,7 +85,13 @@ final class BackupLoopNative {
     databaseReady = true;
     expect(db.nativeDataSourceIdentity, isNull);
     await db.customSelect('SELECT 1').get();
-    expect(db.allTables.length, 64);
+    final actualTables = await db
+        .customSelect("SELECT name FROM sqlite_schema WHERE type='table'")
+        .get();
+    expect(
+      actualTables.map((row) => row.read<String>('name')),
+      containsAll(db.allTables.map((table) => table.actualTableName)),
+    );
     expect(
       db.nativeDataSourceIdentity?.belongsTo(db),
       memory ? isNull : isTrue,
@@ -283,6 +290,13 @@ final class BackupLoopNative {
 /// File/socket tripwires precede source initialization. Only this unique subtree
 /// is admitted. Native SQLite/Windows FFI is not claimed to be a universal sandbox.
 final class BackupLoopIo extends IOOverrides {
+  BackupLoopIo() {
+    // Resolve before this override becomes active; directory access inside it
+    // must stay restricted to the test-owned child.
+    approvedRoot = BackupLoopNative.approvedRoot;
+  }
+
+  late final String approvedRoot;
   static final _windows = p.Context(style: p.Style.windows);
   static const _prefix = 'model-backup-loop-';
   String? _originalDirectory;
@@ -323,9 +337,7 @@ final class BackupLoopIo extends IOOverrides {
     _capture = capture;
     _bootstrapArmed = true;
     try {
-      final returned = await Directory(
-        BackupLoopNative.approvedRoot,
-      ).createTemp(_prefix);
+      final returned = await Directory(approvedRoot).createTemp(_prefix);
       final owned = _ownedDirectory;
       if (owned == null ||
           !identical(returned, owned) ||
@@ -357,7 +369,7 @@ final class BackupLoopIo extends IOOverrides {
   @override
   Directory createDirectory(String path) {
     final canonical = canonicalPath(path);
-    final approved = canonicalPath(BackupLoopNative.approvedRoot)!;
+    final approved = canonicalPath(approvedRoot)!;
     if (_bootstrapArmed &&
         _ownedDirectory == null &&
         canonical != null &&

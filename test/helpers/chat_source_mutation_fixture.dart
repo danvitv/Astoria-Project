@@ -163,6 +163,9 @@ final class GameSourceFixture {
   Future<void> seed(ChatSession session) async {
     await container.read(chatRepoProvider).put(session);
     harness.state = ChatState(session: session);
+    // The authoritative put emits its own begin/settle pair. Exclude setup
+    // events from assertions without changing the live registry.
+    events.clear();
   }
 
   bool pending(String messageId, {String sessionId = 'game'}) =>

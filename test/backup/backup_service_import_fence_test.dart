@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/services/backup/backup_cancel.dart';
+import 'package:glaze_flutter/core/services/backup/backup_exporter.dart';
 import 'package:glaze_flutter/core/services/backup_service.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -87,7 +88,7 @@ void main() {
     },
   );
 
-  for (final version in [1, 14]) {
+  for (final version in [1, BackupExporter.schemaVersion + 1]) {
     test('child manifest validation failure settles schema $version', () async {
       final path = await f.zip(schemaVersion: version);
       final initial = f.revisions.revision;

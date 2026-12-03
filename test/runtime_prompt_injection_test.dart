@@ -140,16 +140,20 @@ void main() {
   });
 
   test('deferred memory injection can inject source-linked excerpts', () {
-    final content = [
-      'The bridge scene opened with rain and silence.',
-      'Sable promised Ren she would hide the ritual map until the debt was paid.',
-      'They argued about lanterns and horses for several minutes.',
-    ].join('\n\n');
+    const setup = 'The bridge scene opened with rain and silence.';
+    const anchor =
+        'Sable promised Ren she would hide the ritual map until the debt was paid.';
+    const outcome = 'Ren agreed to wait for Sable at the bridge.';
+    final content = '$setup\n\n$anchor\n\n$outcome';
     final entry = MemoryEntry(
       id: 'm1',
       title: 'Bridge memory',
       content: content,
       keys: const ['ritual map', 'debt'],
+      keyParagraphs: const {
+        'ritual map': [1],
+        'debt': [1],
+      },
       status: 'active',
     );
     final selection = MemorySelector.select(
@@ -202,7 +206,8 @@ void main() {
       (message) => message.blockId == 'memory',
     );
     expect(memoryMessage.content, contains('Memory: Bridge memory'));
-    expect(memoryMessage.content, contains('ritual map'));
+    expect(memoryMessage.content, contains('$anchor\n\n$outcome'));
+    expect(memoryMessage.content, isNot(contains(setup)));
     expect(
       memoryMessage.content,
       contains('Excerpted from a larger Memory Book entry'),
@@ -531,10 +536,13 @@ void main() {
   );
 
   test('deferred memory chunk-first never injects full entries', () {
+    const anchor = 'Ren found the needle.';
+    const outcome = 'Sable repaired the sail.';
     final content = [
-      'setup filler words words words',
-      'needle clue should be the only injected chunk',
-      'tail filler words words words',
+      'Unrelated setup.',
+      anchor,
+      outcome,
+      'Unrelated tail.',
     ].join('\n\n');
     final entry = MemoryEntry(
       id: 'm1',
@@ -583,7 +591,7 @@ void main() {
         memorySelection: selection,
         memoryInjectionTarget: 'hard_block',
         memoryPackingMode: 'chunk_first',
-        memoryExcerptTokensPerChunk: 8,
+        memoryExcerptTokensPerChunk: 16,
         memoryExcerptChunksPerEntry: 1,
       ),
     );
@@ -591,13 +599,14 @@ void main() {
     final memoryMessage = result.messages.firstWhere(
       (message) => message.blockId == 'memory',
     );
-    expect(memoryMessage.content, contains('needle clue'));
-    expect(memoryMessage.content, isNot(contains('setup filler')));
-    expect(memoryMessage.content, isNot(contains('tail filler')));
+    // One anchor window includes the immediately following source chunk.
+    expect(memoryMessage.content, contains('$anchor\n\n$outcome'));
+    expect(memoryMessage.content, isNot(contains('Unrelated setup.')));
+    expect(memoryMessage.content, isNot(contains('Unrelated tail.')));
     final diagnostics = result.memoryCoverage['diagnostics'] as Map;
     final candidate = (diagnostics['candidates'] as List).single as Map;
     expect(candidate['injectionType'], 'excerpt');
-    expect(candidate['excerptChunkIndexes'], [1]);
+    expect(candidate['excerptChunkIndexes'], [1, 2]);
   });
 
   test('lorebook badge includes keyword and vector macro injections', () {

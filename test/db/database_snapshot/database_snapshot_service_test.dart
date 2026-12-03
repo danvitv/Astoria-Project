@@ -40,6 +40,58 @@ void main() {
         service.runtimeRestoreStatus,
         DatabaseSnapshotStatus.unsupportedRestore,
       );
+      expect(await File(f.sourcePath).readAsBytes(), originalMain);
+      expect(await File('${f.sourcePath}-wal').readAsBytes(), originalWal);
+      expect(await f.partials(), isEmpty);
+      final verification = service.verifyHandle(
+        result.handle!,
+        control: DatabaseSnapshotControl(isCurrent: () => true),
+      );
+      // A second caller cannot reposition/read the held pin during its yield.
+      final nested = await service.verifyHandle(
+        result.handle!,
+        control: DatabaseSnapshotControl(isCurrent: () => true),
+      );
+      expect(nested.status, DatabaseSnapshotStatus.unavailable);
+      final verified = await verification;
+      expect(verified.status, DatabaseSnapshotStatus.verified);
+      // Repeat on the retained pin: its native file pointer must reset to zero.
+      final repeated = await service.verifyHandle(
+        result.handle!,
+        control: DatabaseSnapshotControl(isCurrent: () => true),
+      );
+      expect(repeated.status, DatabaseSnapshotStatus.verified);
+      final cancelled = DatabaseSnapshotControl(isCurrent: () => true)
+        ..cancel();
+      expect(
+        (await service.verifyHandle(result.handle!, control: cancelled)).status,
+        DatabaseSnapshotStatus.cancelled,
+      );
+      expect(
+        (await service.verifyHandle(
+          result.handle!,
+          control: DatabaseSnapshotControl(isCurrent: () => false),
+        )).status,
+        DatabaseSnapshotStatus.stale,
+      );
+      expect(await File(f.sourcePath).readAsBytes(), originalMain);
+      expect(await File('${f.sourcePath}-wal').readAsBytes(), originalWal);
+      final disposedWhileHashing = service.verifyHandle(
+        result.handle!,
+        control: DatabaseSnapshotControl(isCurrent: () => true),
+      );
+      service.dispose();
+      expect((await disposedWhileHashing).status, DatabaseSnapshotStatus.stale);
+      expect(
+        (await service.verifyHandle(
+          result.handle!,
+          control: DatabaseSnapshotControl(isCurrent: () => true),
+        )).status,
+        DatabaseSnapshotStatus.unavailable,
+      );
+      // Rehash uses the retained pin; ordinary readers must wait for close.
+      await service.close();
+      expect(await File(f.destinationPath).length(), result.byteCount);
       final copy = sqlite3.open(f.destinationPath, mode: OpenMode.readOnly);
       try {
         expect(f.schema(copy), schema);
@@ -82,58 +134,6 @@ void main() {
       } finally {
         copy.close();
       }
-      expect(await File(f.sourcePath).readAsBytes(), originalMain);
-      expect(await File('${f.sourcePath}-wal').readAsBytes(), originalWal);
-      expect(await f.partials(), isEmpty);
-      final originalSnapshot = await File(f.destinationPath).readAsBytes();
-      final verification = service.verifyHandle(
-        result.handle!,
-        control: DatabaseSnapshotControl(isCurrent: () => true),
-      );
-      // A second caller cannot reposition/read the held pin during its yield.
-      final nested = await service.verifyHandle(
-        result.handle!,
-        control: DatabaseSnapshotControl(isCurrent: () => true),
-      );
-      expect(nested.status, DatabaseSnapshotStatus.unavailable);
-      final verified = await verification;
-      expect(verified.status, DatabaseSnapshotStatus.verified);
-      // Repeat on the retained pin: its native file pointer must reset to zero.
-      final repeated = await service.verifyHandle(
-        result.handle!,
-        control: DatabaseSnapshotControl(isCurrent: () => true),
-      );
-      expect(repeated.status, DatabaseSnapshotStatus.verified);
-      final cancelled = DatabaseSnapshotControl(isCurrent: () => true)
-        ..cancel();
-      expect(
-        (await service.verifyHandle(result.handle!, control: cancelled)).status,
-        DatabaseSnapshotStatus.cancelled,
-      );
-      expect(
-        (await service.verifyHandle(
-          result.handle!,
-          control: DatabaseSnapshotControl(isCurrent: () => false),
-        )).status,
-        DatabaseSnapshotStatus.stale,
-      );
-      expect(await File(f.destinationPath).readAsBytes(), originalSnapshot);
-      expect(await File(f.sourcePath).readAsBytes(), originalMain);
-      expect(await File('${f.sourcePath}-wal').readAsBytes(), originalWal);
-      final disposedWhileHashing = service.verifyHandle(
-        result.handle!,
-        control: DatabaseSnapshotControl(isCurrent: () => true),
-      );
-      service.dispose();
-      expect((await disposedWhileHashing).status, DatabaseSnapshotStatus.stale);
-      expect(
-        (await service.verifyHandle(
-          result.handle!,
-          control: DatabaseSnapshotControl(isCurrent: () => true),
-        )).status,
-        DatabaseSnapshotStatus.unavailable,
-      );
-      expect(await File(f.destinationPath).readAsBytes(), originalSnapshot);
     },
   );
 
@@ -153,7 +153,7 @@ void main() {
     );
     f.expectStatus(result, DatabaseSnapshotStatus.verified);
     // Release the Windows publication pin before SQLite opens the output.
-    service.dispose();
+    await service.close();
     final copy = sqlite3.open(f.destinationPath, mode: OpenMode.readOnly);
     try {
       expect(f.schema(copy), expected);
@@ -240,6 +240,7 @@ void main() {
         ),
       );
       expect(result.status, DatabaseSnapshotStatus.verified);
+      await f.service!.close();
       final copy = sqlite3.open(f.destinationPath, mode: OpenMode.readOnly);
       try {
         expect(

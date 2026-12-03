@@ -4,12 +4,15 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
-import 'package:glaze_flutter/core/models/api_config.dart';
 import 'package:glaze_flutter/core/llm/embedding_request_gate.dart';
+import 'package:glaze_flutter/core/models/api_config.dart';
+import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/state/lorebook_embedding_provider.dart';
 import 'package:glaze_flutter/features/settings/api_list_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'credentials/fake_credential_storage.dart';
 
 void main() {
   group('resolveEmbeddingConfig', () {
@@ -213,7 +216,10 @@ void main() {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       addTearDown(db.close);
       final container = ProviderContainer(
-        overrides: [appDbProvider.overrideWithValue(db)],
+        overrides: [
+          appDbProvider.overrideWithValue(db),
+          credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
+        ],
       );
       addTearDown(container.dispose);
       for (final config in configs) {

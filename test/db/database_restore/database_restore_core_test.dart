@@ -7,6 +7,7 @@ import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'database_restore_core_fixture.dart';
+import 'restore_test_environment.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -132,7 +133,7 @@ void main() {
         expect(f.archives().length, 1);
         final accepted = result.accepted!;
         final app = accepted.database;
-        expect(app.allTables.length, 61);
+        expect(app.allTables.length, restoreTestTableCount);
         expect(app.nativeDataSourceIdentity, isNotNull);
         expect(
           await ChatRepo(

@@ -133,7 +133,7 @@ void main() {
       final before = await f.snapshot();
       f.hook = (event) async {
         if (event.startsWith(
-          'update:UPDATE "characters" SET variant_group_id',
+          'update:UPDATE OR ABORT "characters" SET variant_group_id',
         )) {
           f.current = false;
         }
@@ -152,7 +152,9 @@ void main() {
     ))!;
     final before = await f.snapshot();
     f.hook = (event) async {
-      if (event.startsWith('update:UPDATE "characters" SET variant_group_id')) {
+      if (event.startsWith(
+        'update:UPDATE OR ABORT "characters" SET variant_group_id',
+      )) {
         f.hook = (next) async {
           if (next.startsWith('decrypt-before:')) {
             throw StateError(MaintenanceFixture.canary);
@@ -234,6 +236,39 @@ void main() {
         "DELETE FROM characters WHERE char_id = 'unrelated'; END",
       );
       final before = await f.snapshot();
+      expect(await f.repo.apply(plan: plan, isCurrent: f.isCurrent), isNull);
+      expect(await f.snapshot(), before);
+    },
+  );
+
+  maintenanceTest(
+    'same-name replacement of the shipped trigger refuses preview and apply',
+    (f) async {
+      const target = DatabaseMaintenanceTarget.characterGroup('legacy');
+      final plan = (await f.prepare(target))!;
+      await f.db.customStatement('DROP TRIGGER history_character_update');
+      await f.db.customStatement(
+        'CREATE TRIGGER history_character_update '
+        'AFTER UPDATE ON characters BEGIN SELECT 1; END',
+      );
+      final before = await f.snapshot();
+      expect(await f.prepare(target), isNull);
+      expect(await f.repo.apply(plan: plan, isCurrent: f.isCurrent), isNull);
+      expect(await f.snapshot(), before);
+    },
+  );
+
+  maintenanceTest(
+    'temporary trigger on history invalidation refuses preview and apply',
+    (f) async {
+      const target = DatabaseMaintenanceTarget.characterGroup('legacy');
+      final plan = (await f.prepare(target))!;
+      await f.db.customStatement(
+        'CREATE TEMP TRIGGER synthetic_history_update '
+        'AFTER UPDATE ON main.history_source_generations BEGIN SELECT 1; END',
+      );
+      final before = await f.snapshot();
+      expect(await f.prepare(target), isNull);
       expect(await f.repo.apply(plan: plan, isCurrent: f.isCurrent), isNull);
       expect(await f.snapshot(), before);
     },

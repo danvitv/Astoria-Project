@@ -8,6 +8,7 @@ import 'package:glaze_flutter/core/db/repositories/database_restore_repo.dart';
 import 'package:glaze_flutter/core/support/support_payload_cipher.dart';
 import 'package:glaze_flutter/core/utils/platform_paths.dart';
 
+import '../db/database_restore/restore_test_environment.dart';
 import 'startup_memory_keys.dart';
 
 void main() {
@@ -34,9 +35,7 @@ void main() {
   test(
     'Startup real second guard is busy before target root or key exists',
     () async {
-      final anchor = Directory(
-        r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-      ).createTempSync('startup-keyless-');
+      final anchor = restoreTestScratchRoot.createTempSync('startup-keyless-');
       final paths = resolveWindowsStartupPaths({'APPDATA': anchor.path});
       NativeDatabaseStartupOwner? startup;
       try {
@@ -115,9 +114,7 @@ void main() {
     'Startup marker before or after acquisition blocks normal admission',
     () {
       for (final markerBeforeAcquisition in [true, false]) {
-        final anchor = Directory(
-          r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-        ).createTempSync('startup-marker-');
+        final anchor = restoreTestScratchRoot.createTempSync('startup-marker-');
         final paths = resolveWindowsStartupPaths({'APPDATA': anchor.path});
         paths.target.parent.createSync();
         final marker = File(
@@ -168,7 +165,8 @@ void main() {
         } finally {
           startup?.closeForTesting();
           if (marker.existsSync()) marker.deleteSync();
-          File('${anchor.path}\\.astoria-restore-startup.lock').deleteSync();
+          final lock = File('${anchor.path}\\.astoria-restore-startup.lock');
+          if (lock.existsSync()) lock.deleteSync();
           paths.target.parent.deleteSync();
           anchor.deleteSync();
         }
@@ -180,9 +178,9 @@ void main() {
   test(
     'Startup inspection failure is not an observed restore marker',
     () {
-      final anchor = Directory(
-        r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-      ).createTempSync('startup-inspection-');
+      final anchor = restoreTestScratchRoot.createTempSync(
+        'startup-inspection-',
+      );
       final paths = resolveWindowsStartupPaths({'APPDATA': anchor.path});
       final malformedParent = File(paths.target.parent.path);
       NativeDatabaseStartupOwner? startup;
@@ -217,7 +215,8 @@ void main() {
         startup?.closeForTesting();
         if (malformedParent.existsSync()) malformedParent.deleteSync();
         if (paths.target.parent.existsSync()) paths.target.parent.deleteSync();
-        File('${anchor.path}\\.astoria-restore-startup.lock').deleteSync();
+        final lock = File('${anchor.path}\\.astoria-restore-startup.lock');
+        if (lock.existsSync()) lock.deleteSync();
         anchor.deleteSync();
       }
     },

@@ -1,6 +1,7 @@
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/models/character.dart';
@@ -45,7 +46,9 @@ class _ThrowingGenerationService extends ChatGenerationService {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('continuation exception settles generation and allows retry', () async {
+    SharedPreferences.setMockInitialValues({});
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     late _ThrowingGenerationService generationService;
     final container = ProviderContainer(

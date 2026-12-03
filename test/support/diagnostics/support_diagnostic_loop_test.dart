@@ -304,13 +304,16 @@ void main() {
         text: 'Explain the saved connection metadata',
       );
       final finished = await f.finish(tester);
-      expect(finished.status, 'complete');
+      // Neutral runs with the full catalog use the read-only Source4 fallback.
+      // Provider prose must not add a connection tool that was never posted.
+      expect(finished.status, 'error');
+      expect(f.wire, hasLength(1));
+      expect(
+        jsonEncode(f.wire.single['tools']),
+        isNot(contains('astoria_connection_read')),
+      );
       expect(finished.body, isNot(contains('Нативные наблюдения')));
       expect(system(f), isNot(contains('Built-in diagnostic workflow')));
-      expect(
-        (toolResults(f).single['data'] as Map).containsKey('diagnosticReview'),
-        isFalse,
-      );
       f.noEgress();
     },
   );

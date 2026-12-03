@@ -66,6 +66,7 @@ void main() {
       expect(revisions.revision, initial + 1);
       expect(revisions.isStable, isFalse);
       final repo = container.read(apiConfigRepoProvider);
+      expect(storage.operations, isEmpty);
       final write = repo.put(const ApiConfig(id: 'nested-config'));
       expect(revisions.revision, initial + 2);
       await Future.wait([import, write]);
@@ -78,7 +79,9 @@ void main() {
         container.read(connectionRevisionRegistryProvider),
         same(revisions),
       );
-      expect(storage.operations, isEmpty);
+      // The ordinary API write checks for an absent native record and marker.
+      // The concurrent import and the repo reads add no vault operations.
+      expect(storage.operations, ['read', 'read', 'read']);
     },
   );
 
@@ -119,7 +122,10 @@ void main() {
       final changedZip = await archive('changed', changed);
       final support = await seedImportFenceSupport(f.db);
       final localBefore = await importFenceSupportSnapshot(f.db);
+      expect(storage.operations, isEmpty);
       await repo.put(original);
+      expect(storage.operations, ['read', 'read', 'read']);
+      final setupOperations = List<String>.of(storage.operations);
       var settingsReads = 0;
       final resolver = SupportRecipientResolver(
         apiRepo: repo,
@@ -155,6 +161,7 @@ void main() {
         );
         expect(settingsReads, reads);
         await pending;
+        expect(storage.operations, setupOperations);
         expect(revisions.isStable, isTrue);
         final current =
             await resolver.resolve('local-support') as SupportResolvedRecipient;
@@ -178,7 +185,7 @@ void main() {
         (await support.getMessageById('local-message'))?.body,
         'STATIC_LOCAL_ENCRYPTED_BODY_318549',
       );
-      expect(storage.operations, isEmpty);
+      expect(storage.operations, setupOperations);
     },
   );
 

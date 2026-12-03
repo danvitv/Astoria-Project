@@ -6,11 +6,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/api_config_repo.dart';
 import 'package:glaze_flutter/core/llm/transport/native_tool_types.dart';
+import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_app_action.dart';
 import 'package:glaze_flutter/features/support_assistant/services/app_control/support_app_action_registry.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_app_control_secondary_provider.dart';
+
+import '../../../credentials/fake_credential_storage.dart';
 
 const secondaryPrivateCanary = 'OWNED_SECONDARY_PRIVATE_CANARY';
 
@@ -29,11 +32,12 @@ final class SecondaryFixture {
     Future<SharedPreferences>? preferencesReady,
   }) async {
     SharedPreferences.setMockInitialValues(initial);
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await TrackedSharedPreferences.getInstance();
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final container = ProviderContainer(
       overrides: [
         appDbProvider.overrideWithValue(db),
+        credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
         sharedPreferencesProvider.overrideWith((ref) {
           if (preferencesReady != null) return preferencesReady;
           return prefs;

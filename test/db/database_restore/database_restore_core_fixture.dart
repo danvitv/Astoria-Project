@@ -14,6 +14,8 @@ import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/core/support/support_payload_cipher.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'restore_test_environment.dart';
+
 // Reuse only the already-proved fixture WAL retention control, not its port
 // tests, image, lease implementation, acceptance callback or rollback fixture.
 import 'sqlite_native_abi_probe.dart';
@@ -36,8 +38,7 @@ final class RestoreCoreFixture {
   static const canary = 'CORE_SYNTHETIC_PRIVATE_PAYLOAD';
 
   Future<void> create() async {
-    final approved = Directory(r'C:\Users\Даниил\AppData\Local\Temp\opencode');
-    directory = approved.createTempSync('database-restore-core-');
+    directory = restoreTestScratchRoot.createTempSync('database-restore-core-');
     target = File('${directory.path}\\target.db');
     candidate = File('${directory.path}\\candidate.db');
     cipher = SupportPayloadCipher(
@@ -93,8 +94,8 @@ final class RestoreCoreFixture {
       }
       app = AppDatabase.openedNative(db, closeUnderlyingOnClose: false);
       await ChatRepo(app).countByCharacterId(characterId);
-      expect(app.schemaVersion, 137);
-      expect(app.allTables.length, 61);
+      expect(app.schemaVersion, restoreTestSchemaVersion);
+      expect(app.allTables.length, restoreTestTableCount);
       expect(db.select('PRAGMA application_id').single.values.single, 0);
       final support = SupportRepo(app, cipher);
       await support.createSession(

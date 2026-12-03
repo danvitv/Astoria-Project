@@ -30,6 +30,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 
 import '../../../credentials/fake_credential_storage.dart';
+import '../../../db/database_restore/restore_test_environment.dart';
 import '../../helpers/support_text_context_fixture.dart'
     show TextContextControlledCipher;
 import '../app_control_fixture.dart' show AppControlSettingsNotifier;
@@ -42,7 +43,6 @@ export 'package:glaze_flutter/core/llm/transport/native_tool_types.dart';
 /// Actual production provider, native SQLite source owner, native UI and snapshot
 /// service. Only the OS dialog and vault storage are synthetic. NOT EXECUTED.
 final class BackupNativeFixture {
-  static const approvedRoot = r'C:\Users\Даниил\AppData\Local\Temp\opencode';
   static const private = 'SYNTHETIC_BACKUP_PRIVATE_CANARY';
   final redactor = SecretRedactor(knownSecrets: const [private]);
   final storage = FakeCredentialStorage();
@@ -79,7 +79,7 @@ final class BackupNativeFixture {
   List<int> sourceBefore = [], walBefore = [];
 
   Future<void> initialize() async {
-    directory = await Directory(approvedRoot).createTemp('backup-control-');
+    directory = await restoreTestScratchRoot.createTemp('backup-control-');
     created = true;
     sourcePath = p.join(directory.path, 'original.db');
     destinationPath = p.join(directory.path, 'local-backup.db');
@@ -94,8 +94,8 @@ final class BackupNativeFixture {
     await db.customSelect('SELECT 1').get();
     expect(
       db.allTables.length,
-      64,
-    ); // Schema 138 adds three local derived tables.
+      restoreTestTableCount,
+    );
     expect(db.nativeDataSourceIdentity!.belongsTo(db), isTrue);
     final cipher = SupportPayloadCipher(
       vault: CredentialVault(

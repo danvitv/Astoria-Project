@@ -19,6 +19,9 @@ import 'package:glaze_flutter/core/models/ledger_prompt_injection_mode.dart';
 import 'package:glaze_flutter/core/models/ledger_prompt_injection_policy.dart';
 import 'package:glaze_flutter/core/state/active_studio_preset_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
+
+import 'credentials/fake_credential_storage.dart';
 import 'package:glaze_flutter/core/state/studio_turn_config_resolver.dart';
 import 'package:glaze_flutter/features/settings/api_list_provider.dart';
 
@@ -203,7 +206,10 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final container = ProviderContainer(
-        overrides: [appDbProvider.overrideWithValue(db)],
+        overrides: [
+          appDbProvider.overrideWithValue(db),
+          credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
+        ],
       );
       addTearDown(container.dispose);
       addTearDown(db.close);

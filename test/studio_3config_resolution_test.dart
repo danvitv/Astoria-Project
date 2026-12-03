@@ -14,9 +14,13 @@ import 'package:glaze_flutter/core/models/pipeline_settings.dart';
 import 'package:glaze_flutter/core/models/studio_agent_settings.dart';
 import 'package:glaze_flutter/core/models/studio_config.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
+import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
 import 'package:glaze_flutter/core/state/memory_agent_providers.dart';
 import 'package:glaze_flutter/features/settings/api_list_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'credentials/fake_credential_storage.dart';
 
 AppDatabase _testDb() => AppDatabase.forTesting(NativeDatabase.memory());
 
@@ -354,9 +358,13 @@ void main() {
         final db = _testDb();
         addTearDown(db.close);
         final container = ProviderContainer(
-          overrides: [appDbProvider.overrideWithValue(db)],
+          overrides: [
+            appDbProvider.overrideWithValue(db),
+            credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
+          ],
         );
         addTearDown(container.dispose);
+        await container.read(sharedPreferencesProvider.future);
 
         final active = ApiConfig(
           id: 'active',
@@ -415,9 +423,13 @@ void main() {
         final db = _testDb();
         addTearDown(db.close);
         final container = ProviderContainer(
-          overrides: [appDbProvider.overrideWithValue(db)],
+          overrides: [
+            appDbProvider.overrideWithValue(db),
+            credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
+          ],
         );
         addTearDown(container.dispose);
+        await container.read(sharedPreferencesProvider.future);
 
         final active = ApiConfig(
           id: 'active',

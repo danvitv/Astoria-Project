@@ -18,7 +18,7 @@ extension _RestoreCases on _RestoreFixture {
       reason: 'Actual owning ChatRepo query accepts restored table',
     );
     final version = await wrapper.db.customSelect('PRAGMA user_version').get();
-    expect(version.single.data.values.single, 137);
+    expect(version.single.data.values.single, restoreTestSchemaVersion);
     final schema = await wrapper.db
         .customSelect("SELECT name FROM sqlite_schema WHERE type='table'")
         .get();
@@ -89,7 +89,7 @@ extension _RestoreCases on _RestoreFixture {
     good.requireRegistration(registered);
     final badCandidate = newDurableCopy('locked-candidate.db');
     fullCopy(candidate!, badCandidate);
-    // All 61 tables, current version and valid native pages remain intact.
+    // All registered tables, current version and valid native pages remain intact.
     // Only this own synthetic encrypted envelope is physically made malformed.
     badCandidate.db.execute(
       'UPDATE support_sessions SET title_ciphertext=? '

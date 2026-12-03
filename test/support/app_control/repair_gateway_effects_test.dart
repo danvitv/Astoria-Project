@@ -67,7 +67,7 @@ void main() {
       expect(f.container.read(repairGatewayNativeStateProvider), 2);
       expect(
         f.confirmation.requests.last.observation,
-        isA<SessionRepairReceipt>(),
+        isA<SessionRepairUndoObservation>(),
       );
       f.safe(undo);
       final replay = await f.call('astoria_session_repair_undo', {

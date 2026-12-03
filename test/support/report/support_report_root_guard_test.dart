@@ -31,7 +31,7 @@ void main() {
                 () => other.execute('BEGIN IMMEDIATE'),
                 throwsA(isA<sqlite.SqliteException>()),
               );
-              expect(snapshot.tableCount, 64);
+              expect(snapshot.tableCount, fixture.database.allTables.length);
             },
           );
           scope.check(fixture.database);

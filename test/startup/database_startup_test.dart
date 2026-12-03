@@ -20,6 +20,8 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:glaze_flutter/features/database_recovery/database_recovery_controller.dart';
 import 'package:glaze_flutter/features/database_recovery/database_recovery_screen.dart';
 
+import '../db/database_restore/restore_test_environment.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -256,9 +258,8 @@ void main() {
   );
 }
 
-Directory _anchor() => Directory(
-  r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-).createTempSync('d2-process-startup-');
+Directory _anchor() =>
+    restoreTestScratchRoot.createTempSync('d2-process-startup-');
 
 void _expectBusy(Directory anchor, File target) => expect(
   () => NativeDatabaseStartupOwner.acquire(

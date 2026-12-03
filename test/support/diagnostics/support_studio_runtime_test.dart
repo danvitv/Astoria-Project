@@ -717,8 +717,13 @@ void main() {
           try {
             expect(await repo.newestForSession(_session), isEmpty);
             final events = await repo.newestCallEventsForSession(_session);
-            expect(events, hasLength(1));
-            final event = events.single;
+            final facts = events.where((event) {
+              final payload = jsonDecode(event.payloadJson);
+              return payload is Map &&
+                  payload.containsKey('studioCallFactsVersion');
+            });
+            expect(facts, hasLength(1));
+            final event = facts.single;
             expect(event.callId, request.captureContext!.callId);
             expect(event.attempt, request.captureContext!.attempt);
             expect(event.pipelineRunId, request.captureContext!.pipelineRunId);
@@ -727,7 +732,7 @@ void main() {
             expect(event.error, isNull);
             final persisted =
                 jsonDecode(event.payloadJson) as Map<String, Object?>;
-            expect(persisted['studioCallFactsVersion'], 1);
+            expect(persisted['studioCallFactsVersion'], 3);
             final built =
                 persisted['constructedRequest'] as Map<String, Object?>;
             expect(built['messageCount'], request.messages.length);

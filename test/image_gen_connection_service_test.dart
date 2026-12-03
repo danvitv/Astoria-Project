@@ -1620,7 +1620,7 @@ void main() {
         final loaded = await c.read(imageGenSettingsProvider.future);
         expect(loaded.openrouter.apiKey, isEmpty);
         expect(loaded.routmyApiKey, isEmpty);
-        expect(loaded.naisteraApiKey, 'SYNTHETIC_UNCHANGED_NAISTERA');
+        expect(loaded.naisteraApiKey, isEmpty);
         await c
             .read(imageGenSettingsProvider.notifier)
             .save(
@@ -1636,6 +1636,7 @@ void main() {
         });
         expect(saved['futurePrivateRoot'], {'keep': true});
         expect(saved['routmyApiKey'], 'SYNTHETIC_OTHER_IMAGE_KEY');
+        expect(saved['naisteraApiKey'], 'SYNTHETIC_UNCHANGED_NAISTERA');
         final original = prefs.getString(key);
         await expectLater(
           c
@@ -3107,7 +3108,7 @@ void main() {
     );
 
     test(
-      'settings provider strips only rout.my and preserves JSON on ordinary save',
+      'settings provider hides native keys and preserves JSON on ordinary save',
       () async {
         final container = ProviderContainer(
           overrides: [
@@ -3119,7 +3120,7 @@ void main() {
         addTearDown(container.dispose);
         final loaded = await container.read(imageGenSettingsProvider.future);
         expect(loaded.routmyApiKey, isEmpty);
-        expect(loaded.naisteraApiKey, 'SYNTHETIC_OTHER_PROVIDER');
+        expect(loaded.naisteraApiKey, isEmpty);
         await container
             .read(imageGenSettingsProvider.notifier)
             .save(loaded.copyWith(enabled: true));

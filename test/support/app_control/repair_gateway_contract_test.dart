@@ -13,6 +13,7 @@ void main() {
     () {
       final container = ProviderContainer(
         overrides: [
+          supportAppRepairNativePortProvider.overrideWithValue(null),
           appDbProvider.overrideWith(
             (ref) => throw StateError('Default DB tripwire'),
           ),

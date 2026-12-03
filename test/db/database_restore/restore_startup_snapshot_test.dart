@@ -24,6 +24,11 @@ void main() {
     (f) async {
       final s = RestoreStartupFixture(f);
       try {
+        expect(
+          s.startup.normalOpeningBlockReason,
+          isNull,
+          reason: 'Initial startup inspection of a fresh target must pass',
+        );
         final owner = s.owner();
         final repo = DatabaseRestoreRepo(owner: owner);
         final proposal = await repo.prepare();

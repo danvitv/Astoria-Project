@@ -13,6 +13,18 @@ void main() {
   maintenanceTest('group: narrow write, encrypted originals and exact Undo', (
     f,
   ) async {
+    await f.db.customStatement(
+      'INSERT INTO chat_sessions '
+      '(session_id, character_id, session_index, messages_json) '
+      'VALUES (?, ?, 0, ?), (?, ?, 0, ?)',
+      ['legacy-chat', 'legacy', '[]', 'unrelated-chat', 'unrelated', '[]'],
+    );
+    Future<Map<String, int>> revisions() async => {
+      for (final row in await f.db.select(f.db.historySourceGenerations).get())
+        row.sessionId: row.revision,
+    };
+
+    expect(await revisions(), {'legacy-chat': 1, 'unrelated-chat': 1});
     final unrelated = await f.character('unrelated');
     final before = await f.snapshot();
     final plan = (await f.prepare(
@@ -30,6 +42,7 @@ void main() {
     expect(applied.outcome, DatabaseMaintenanceMutationOutcome.applied);
     expect((await f.character('legacy'))['variant_group_id'], 'legacy');
     expect(await f.character('unrelated'), unrelated);
+    expect(await revisions(), {'legacy-chat': 2, 'unrelated-chat': 1});
     final raw = (await f.db.select(f.db.supportMutationJournal).get()).single;
     expect(raw.status, 'applied');
     expect(raw.beforeCiphertext, isNot(contains('groupId')));
@@ -48,6 +61,7 @@ void main() {
     expect(undone.outcome, DatabaseMaintenanceMutationOutcome.undone);
     expect((await f.character('legacy'))['variant_group_id'], '');
     expect(await f.character('unrelated'), unrelated);
+    expect(await revisions(), {'legacy-chat': 3, 'unrelated-chat': 1});
     expect(await f.repo.undo(receipt: applied, isCurrent: f.isCurrent), isNull);
     expect(
       await f.repo.apply(plan: plan, isCurrent: f.isCurrent),

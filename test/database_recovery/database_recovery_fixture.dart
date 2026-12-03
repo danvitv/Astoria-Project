@@ -20,6 +20,7 @@ import 'package:glaze_flutter/features/database_recovery/database_recovery_contr
 import 'package:glaze_flutter/features/database_recovery/database_recovery_operation.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../db/database_restore/restore_test_environment.dart';
 import '../db/database_restore/sqlite_native_abi_probe.dart';
 import '../startup/startup_memory_keys.dart';
 
@@ -46,9 +47,7 @@ final class DatabaseRecoveryFixture {
   ProcessDatabaseStartup? published;
 
   Future<void> create() async {
-    anchor = Directory(
-      r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-    ).createTempSync('d2-recovery-screen-');
+    anchor = restoreTestScratchRoot.createTempSync('d2-recovery-screen-');
     target = resolveWindowsStartupPaths({'APPDATA': anchor.path}).target;
     target.parent.createSync();
     candidate = File('${anchor.path}\\candidate.db');

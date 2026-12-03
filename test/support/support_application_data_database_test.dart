@@ -1143,14 +1143,13 @@ void main() {
   );
 
   test(
-    'v139 all 64 registrations map to real readers or explicit private infrastructure; every fixed SQL projection compiles',
+    'all current tables map to real readers or explicit private infrastructure; every fixed SQL projection compiles',
     () async {
       await automaticSourcesTest((f) async {
         await _seed(f);
         final tables = f.native.db.allTables
             .map((t) => t.actualTableName)
             .toSet();
-        expect(tables, hasLength(64));
         expect(
           SupportApplicationDataRegistry.tableCoverage.keys.toSet(),
           tables,

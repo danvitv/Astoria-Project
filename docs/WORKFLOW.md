@@ -38,6 +38,19 @@ automatically trigger PR CI; check the affected code locally or run CI
 manually. Record which checks actually ran. Do not commit `.env`, OAuth
 credentials, signing keys or local user data.
 
+Before a full local Flutter run, regenerate the ignored localization keys if
+translations changed:
+
+```powershell
+dart run easy_localization:generate -S assets/translations -s en.json -f keys -o locale_keys.g.dart
+flutter test --reporter expanded
+```
+
+On Windows, use a physical scratch directory for `TEMP` and `TMP` if the usual
+temporary path goes through a junction. Restore tests pin filesystem ancestors
+and deliberately refuse reparse points. Run in a foreground terminal for live
+failure output and `Ctrl+C` cancellation.
+
 For WebView rendering tests: `cd test/webview_js && npm ci && npx playwright
 install chromium && npm test`. See `docs/rules/message-rendering.md` for the
 rendering regression corpus. `flutter run` is interactive and belongs in a

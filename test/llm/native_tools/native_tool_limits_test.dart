@@ -11,7 +11,7 @@ void main() {
     final result = await h
         .session(
           config: h.native.core.row.copyWith(
-            maxTokens: NativeToolLimits.maxOutputTokens + 1,
+            maxTokens: NativeToolLimits.maxRequestedOutputTokens + 1,
           ),
         )
         .start();

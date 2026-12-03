@@ -11,6 +11,8 @@ import 'package:glaze_flutter/core/llm/studio_turn_config_snapshot.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
+import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/features/chat/abort_handler.dart';
 import 'package:glaze_flutter/features/chat/chat_state.dart';
 import 'package:glaze_flutter/features/chat/services/stages/cleaner_stage.dart';
@@ -18,6 +20,8 @@ import 'package:glaze_flutter/features/chat/services/stages/ext_blocks_stage.dar
 import 'package:glaze_flutter/features/chat/services/stages/ledger_stage.dart';
 import 'package:glaze_flutter/features/chat/services/stages/stage_context.dart';
 import 'package:glaze_flutter/features/chat/state/post_cleaner_state_provider.dart';
+
+import 'credentials/fake_credential_storage.dart';
 
 class _RecordingExtBlocksStage extends ExtBlocksStage {
   _RecordingExtBlocksStage(super.ctx);
@@ -77,11 +81,15 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final container = ProviderContainer(
-        overrides: [appDbProvider.overrideWithValue(db)],
+        overrides: [
+          appDbProvider.overrideWithValue(db),
+          credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
+        ],
       );
       addTearDown(container.dispose);
       addTearDown(db.close);
 
+      await container.read(sharedPreferencesProvider.future);
       await container
           .read(pipelineSettingsProvider.notifier)
           .save(

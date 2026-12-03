@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:glaze_flutter/core/models/preset.dart';
@@ -45,16 +46,29 @@ void main() {
       final gate = Completer<SharedPreferences>();
       fixture = await SecondaryFixture.create(preferencesReady: gate.future);
       final registry = fixture.registry();
-      final result = await registry.execute(
-        secondaryCall('astoria_secondary_profiles_read', {'domain': 'image'}),
-        fixture.context(),
-      );
-      expect(result.content['code'], 'unavailable');
-      expect(result.content['effect'], 'none');
-      gate.complete(fixture.prefs);
+      Future<void> expectUnavailable() async {
+        final result = await registry.execute(
+          secondaryCall('astoria_secondary_profiles_read', {'domain': 'image'}),
+          fixture.context(),
+        );
+        expect(result.content['code'], 'unavailable');
+        expect(result.content['effect'], 'none');
+      }
+
+      try {
+        await expectUnavailable();
+        expect(fixture.container.exists(imageGenSettingsProvider), false);
+        expect(
+          fixture.container.read(imageGenSettingsProvider).isLoading,
+          true,
+        );
+        await expectUnavailable();
+      } finally {
+        gate.complete(fixture.prefs);
+        await fixture.container.read(imageGenSettingsProvider.future);
+      }
       await fixture.container.read(globalRegexProvider.future);
       await fixture.container.read(studioRegexProvider.future);
-      await fixture.container.read(imageGenSettingsProvider.future);
     },
   );
 

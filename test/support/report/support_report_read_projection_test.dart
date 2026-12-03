@@ -51,8 +51,8 @@ void main() {
           originalRoot: scope,
           isCurrent: () => true,
           read: (snapshot) async {
-            expect(snapshot.schema, 139);
-            expect(snapshot.tableCount, 64);
+            expect(snapshot.schema, db.schemaVersion);
+            expect(snapshot.tableCount, db.allTables.length);
             final raw = jsonEncode([snapshot.captures, snapshot.events]);
             for (final canary in [
               'CANARY',

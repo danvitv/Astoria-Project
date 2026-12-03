@@ -55,7 +55,8 @@ void main() {
       expect(registry.revision, before + 3);
       await deletion;
       expect(registry.isStable, isTrue);
-      expect(storage.operations, isEmpty);
+      expect(storage.operations, everyElement('read'));
+      expect(storage.values, isEmpty);
     },
   );
 }

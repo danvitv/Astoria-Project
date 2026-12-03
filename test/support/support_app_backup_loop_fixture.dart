@@ -24,6 +24,8 @@ import 'package:glaze_flutter/features/chat/state/chat_native_owner_registry.dar
 import 'package:glaze_flutter/features/extensions/providers/extension_presets_provider.dart';
 import 'package:glaze_flutter/features/memory/state/memory_active_drafts_provider.dart';
 import 'package:glaze_flutter/features/memory/state/memory_book_revision_provider.dart';
+import 'package:glaze_flutter/features/memory/state/memory_native_entry_owner.dart';
+import 'package:glaze_flutter/features/card_rewrite/rewrite_native_owner.dart';
 import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/support_assistant_screen.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_app_control_provider.dart';
@@ -249,6 +251,8 @@ final class BackupLoopFixture {
       supportAppRepairNativePortProvider,
       supportAppNativeRepairPortProvider,
       chatNativeOwnerRegistryProvider,
+      memoryNativeEntryOwnerRegistryProvider,
+      rewriteNativeReviewOwnerRegistryProvider,
       characterRepoProvider,
       chatRepoProvider,
       personaRepoProvider,

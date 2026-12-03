@@ -16,6 +16,7 @@ import 'package:glaze_flutter/core/support/support_payload_cipher.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:sqlite3/unstable/ffi_bindings.dart' as nsql;
 
+import 'restore_test_environment.dart';
 import 'sqlite_native_abi_probe.dart';
 
 part 'sqlite_restore_port_cases.dart';
@@ -50,9 +51,7 @@ void restorePortTest(String name, String mode, RestorePortCase kind) {
       await HttpOverrides.runZoned(
         () async {
           final fixture = _RestoreFixture(
-            approvedTempRoot: Directory(
-              r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-            ),
+            approvedTempRoot: restoreTestScratchRoot,
             mode: mode,
           );
           Object? first;
@@ -129,10 +128,7 @@ final class _RestoreFixture {
   }
 
   Future<void> create() async {
-    expect(
-      approvedTempRoot.path == r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-      true,
-    );
+    expect(approvedTempRoot.path, restoreTestScratchPath);
     _abi = SqliteRestoreTestAbi();
     _directory = approvedTempRoot.createTempSync('sqlite-restore-port-');
     cipher = SupportPayloadCipher(
@@ -145,7 +141,11 @@ final class _RestoreFixture {
     candidatePath = path('candidate.db');
     registered = await seed(targetPath, mode, 'original');
     final candidateTables = await seed(candidatePath, 'DELETE', 'candidate');
-    expect(registered.length, 61, reason: 'Actual compiled registration');
+    expect(
+      registered.length,
+      restoreTestTableCount,
+      reason: 'Actual compiled registration',
+    );
     expect(registered.difference(candidateTables).isEmpty, true);
     candidate = open(candidatePath, OpenMode.readOnly);
     _LogicalImage.capture(candidate!.db).requireRegistration(registered);
@@ -169,7 +169,7 @@ final class _RestoreFixture {
     final wrapper = wrap(owner);
     // Real opening creates the compiled schema, never default/background DB.
     await ChatRepo(wrapper.db).countByCharacterId(characterId);
-    expect(wrapper.db.schemaVersion, 137);
+    expect(wrapper.db.schemaVersion, restoreTestSchemaVersion);
     final tables = wrapper.db.allTables.map((t) => t.actualTableName).toSet();
     final support = SupportRepo(wrapper.db, cipher);
     await support.createSession(

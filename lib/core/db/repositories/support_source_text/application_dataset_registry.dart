@@ -677,6 +677,26 @@ abstract final class SupportApplicationDataRegistry {
     // never by SELECTing the original canonical array or private unit locator.
     'history_message_units':
         'applicationData/sessionSavedData/storedVariations (authenticated unit read port)',
+    'chat_message_storage_rows':
+        'private infrastructure: active transcript storage generations',
+    'chat_message_rows':
+        'private infrastructure: transcript source for the authenticated history index',
+    'lorebook_entry_snapshots':
+        'private infrastructure: shared lorebook entry snapshots',
+    'memory_consolidation_job_item_rows':
+        'private infrastructure: consolidation job items',
+    'memory_event_source_rows':
+        'private infrastructure: accepted event source identities',
+    'memory_event_link_rows': 'private infrastructure: accepted event links',
+    'memory_event_invalidation_rows':
+        'private infrastructure: accepted event invalidation identities',
+    'reconciliation_state_storage_rows':
+        'private infrastructure: compact reconciliation storage',
+    'reconciliation_state_checkpoint_rows':
+        'private infrastructure: compact reconciliation checkpoints',
+    'reconciliation_state_transition_rows':
+        'private infrastructure: compact reconciliation transitions',
+    'card_evolution_jobs': 'private infrastructure: Card Evolution job state',
     'presets':
         'ordinaryPreset: saved definition blocks/regex/reasoning/templates',
     'studio_preset_rows': 'studioPreset: saved blocks/agents/runtime/settings',

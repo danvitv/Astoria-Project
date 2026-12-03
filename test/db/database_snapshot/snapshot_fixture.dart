@@ -7,9 +7,10 @@ import 'package:glaze_flutter/core/services/database_snapshot_service.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
+import '../database_restore/restore_test_environment.dart';
+
 /// Prepared, NOT EXECUTED. All SQLite is real and all data is synthetic.
 final class SnapshotFixture {
-  static const approvedRoot = r'C:\Users\Даниил\AppData\Local\Temp\opencode';
   static const canary = 'SYNTHETIC_SNAPSHOT_PRIVATE_NOT_FOR_REPORTS';
   late final Directory root;
   late final String sourcePath;
@@ -23,10 +24,13 @@ final class SnapshotFixture {
   Set<String> registered = {};
 
   Future<void> create({bool malformed = false}) async {
-    // Explicit approved root, no system-temp/env/platform/default DB lookup.
-    root = await Directory(
-      Platform.environment['ASTORIA_SYNC_TEST_SCRATCH'] ?? approvedRoot,
-    ).createTemp('snapshot-');
+    // Resolve the runner's scratch root before creating test-owned files so
+    // the native identity proof still checks the real directory chain.
+    final scratch = Platform.environment['ASTORIA_SYNC_TEST_SCRATCH'];
+    final base = scratch == null
+        ? restoreTestScratchRoot
+        : Directory(await Directory(scratch).resolveSymbolicLinks());
+    root = await base.createTemp('snapshot-');
     created = true;
     sourcePath = p.join(root.path, 'source.db');
     destinationPath = p.join(root.path, 'verified.db');
@@ -156,7 +160,7 @@ final class SnapshotFixture {
 
   Future<void> close() async {
     if (!created) return;
-    service?.dispose();
+    await service?.close();
     await registration?.close();
     writer?.close();
     // Flat fixture-owned files only. No recursive or broad directory cleanup.

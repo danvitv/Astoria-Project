@@ -98,7 +98,11 @@ final class _LogicalImage {
   }
 
   void requireRegistration(Set<String> registered) {
-    expect(userVersion, 137, reason: 'Current native user_version');
+    expect(
+      userVersion,
+      restoreTestSchemaVersion,
+      reason: 'Current native user_version',
+    );
     expect(
       registered.every(tables.containsKey),
       true,

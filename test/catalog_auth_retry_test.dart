@@ -2,12 +2,21 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/core/credentials/credential_vault.dart';
+import 'package:glaze_flutter/core/credentials/datacat_anonymous_preferences.dart';
+import 'package:glaze_flutter/core/credentials/datacat_anonymous_transport.dart';
+import 'package:glaze_flutter/core/credentials/secret_redaction_coordinator.dart';
+import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
+import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
 import 'package:glaze_flutter/features/catalog/catalog_models.dart';
 import 'package:glaze_flutter/features/catalog/services/catalog_http.dart';
 import 'package:glaze_flutter/features/catalog/services/datacat_provider.dart';
 import 'package:glaze_flutter/features/catalog/services/janny_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'credentials/fake_credential_storage.dart';
 
 /// Answers every catalog request from [reply], and keeps what was asked.
 ///
@@ -62,11 +71,46 @@ Map<String, dynamic> _query(RequestOptions options) =>
     as Map<String, dynamic>;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   // Only URL extraction still runs on the anonymous session token; everything
   // else moved to the Client API (see datacat_client_api_test.dart).
   group('DataCat re-establishes a session the server has forgotten', () {
+    late SharedPreferences prefs;
+    late FakeCredentialStorage storage;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({
+        DatacatAnonymousPreferences.token: 'stale',
+        DatacatAnonymousPreferences.device: '11111111-2222-4333-8444-555555555555',
+      });
+      prefs = await TrackedSharedPreferences.getInstance();
+      storage = FakeCredentialStorage();
+    });
+
+    void injectDataCat(_ScriptedAdapter adapter) {
+      final redaction = SecretRedactionCoordinator();
+      addTearDown(redaction.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          credentialVaultProvider.overrideWithValue(
+            CredentialVault(storage: storage, buildChannel: 'dev'),
+          ),
+          secretRedactionCoordinatorProvider.overrideWithValue(redaction),
+          sharedPreferencesProvider.overrideWith((ref) async => prefs),
+          datacatAnonymousTransportFactoryProvider.overrideWithValue(
+            () => DatacatAnonymousTransport(
+              redaction: redaction,
+              dio: Dio()..httpClientAdapter = adapter,
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(datacatAnonymousExtractorProvider);
+    }
+
     test('the card detail recovers instead of dead-ending on 403', () async {
-      SharedPreferences.setMockInitialValues({'gz_dc_token': 'stale'});
       final adapter = _ScriptedAdapter((options, index) {
         if (options.path.contains('/liberator/identify')) {
           return (status: 200, body: '{"sessionToken":"fresh"}');
@@ -75,24 +119,27 @@ void main() {
             ? (status: 200, body: _card)
             : (status: 403, body: _refused);
       });
-      setCatalogHttpAdapter(adapter);
+      injectDataCat(adapter);
 
       final downloaded = await datacatGetCharacter('uuid-1');
 
       expect(downloaded.charData.name, 'Yixuan');
-      // Refused, re-identified, asked again — and the fresh token is the one
-      // the next call starts from.
+      // Refused, re-identified, and retried with the token saved in the vault.
       expect(adapter.requests.map((r) => r.uri.path), [
         '/api/characters/uuid-1',
         '/api/liberator/identify',
         '/api/characters/uuid-1',
       ]);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('gz_dc_token'), 'fresh');
+      expect(adapter.requests.map((r) => _header(r, 'X-Session-Token')), [
+        'stale',
+        null,
+        'fresh',
+      ]);
+      expect(storage.values.values, ['fresh']);
+      expect(prefs.getString(DatacatAnonymousPreferences.token), 'stale');
     });
 
     test('the avatar lookup recovers too, with no probe request first', () async {
-      SharedPreferences.setMockInitialValues({'gz_dc_token': 'stale'});
       final adapter = _ScriptedAdapter((options, index) {
         if (options.path.contains('/liberator/identify')) {
           return (status: 200, body: '{"sessionToken":"fresh"}');
@@ -101,7 +148,7 @@ void main() {
             ? (status: 200, body: _card)
             : (status: 401, body: 'unauthorized');
       });
-      setCatalogHttpAdapter(adapter);
+      injectDataCat(adapter);
 
       await datacatGetCharacterAvatar('uuid-1');
 
@@ -112,20 +159,19 @@ void main() {
     });
 
     test('bot protection a fresh session cannot cure is asked once', () async {
-      SharedPreferences.setMockInitialValues({'gz_dc_token': 'stale'});
       final adapter = _ScriptedAdapter((options, index) {
         if (options.path.contains('/liberator/identify')) {
           return (status: 200, body: '{"sessionToken":"fresh"}');
         }
         return (status: 403, body: _refused);
       });
-      setCatalogHttpAdapter(adapter);
+      injectDataCat(adapter);
 
       await expectLater(
         datacatGetCharacter('uuid-1'),
         throwsA(
-          isA<DioException>().having(
-            (e) => e.response?.statusCode,
+          isA<DatacatAnonymousHttpException>().having(
+            (e) => e.status,
             'status',
             403,
           ),
@@ -138,13 +184,21 @@ void main() {
     });
 
     test('a failure that is not about the token is not retried', () async {
-      SharedPreferences.setMockInitialValues({'gz_dc_token': 'stale'});
       final adapter = _ScriptedAdapter(
         (options, index) => (status: 500, body: 'boom'),
       );
-      setCatalogHttpAdapter(adapter);
+      injectDataCat(adapter);
 
-      await expectLater(datacatGetCharacter('uuid-1'), throwsA(anything));
+      await expectLater(
+        datacatGetCharacter('uuid-1'),
+        throwsA(
+          isA<DatacatAnonymousHttpException>().having(
+            (e) => e.status,
+            'status',
+            500,
+          ),
+        ),
+      );
       expect(adapter.requests, hasLength(1));
     });
   });

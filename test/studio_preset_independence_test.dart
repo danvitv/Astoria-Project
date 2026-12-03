@@ -117,14 +117,14 @@ void main() {
     ).readAsStringSync();
 
     expect(stream, contains('collectGenerationContext('));
-    expect(stream, contains('studioService.runTrackerCycle('));
+    expect(stream, contains('.runTrackerCycle('));
     expect(stream, isNot(contains('buildFromSession(')));
     expect(
       stream,
       matches(
         RegExp(
           r'final promptResult = studioConfig == null\s*'
-          r'\? await buildPromptInIsolate\(finalPayload\)\s*'
+          r'\? await buildPromptInIsolate\(\s*finalPayload,[\s\S]*?\)\s*'
           r': _studioCompatibilityResult\(finalStudioContext!\);',
         ),
       ),

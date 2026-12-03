@@ -106,6 +106,10 @@ final class _MaintenanceRepairStore {
     return transaction(current, () async {
       _maintenanceRequire(await targets.matches(plan._parentGuard, current));
       _maintenanceRequire(await targets.allMatch(plan, current));
+      await targets._checkWriteTarget(
+        owner._db.supportMutationJournal.actualTableName,
+        current,
+      );
       _maintenanceRequire(current());
       final reservation = await owner._support.reserveMutation(
         record: SupportMutationRecord(
@@ -158,6 +162,10 @@ final class _MaintenanceRepairStore {
       return Future.value(null);
     }
     return transaction(current, () async {
+      await targets._checkWriteTarget(
+        owner._db.supportMutationJournal.actualTableName,
+        current,
+      );
       final pending = await owner._support.reserveMutationUndo(
         expected: receipt._journal,
         isCurrent: current,

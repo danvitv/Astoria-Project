@@ -464,7 +464,7 @@ final class _StudioSourceShape {
         'reasoningTagStart',
         'reasoningTagEnd',
       },
-      integers: const {'version'},
+      integers: const {'version', 'ledgerInstructionRevision'},
       nullable: const {
         'requestedLedgerPromptInjectionMode',
         'requestedLedgerPromptInjectionAlgorithmVersion',

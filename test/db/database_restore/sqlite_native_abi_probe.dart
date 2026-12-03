@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:sqlite3/unstable/ffi_bindings.dart' as nsql;
 
+import 'restore_test_environment.dart';
+
 enum SqliteNativeAbiStatus {
   supported,
   unsupportedPlatform,
@@ -41,7 +43,7 @@ SqliteNativeAbiStatus probeSqliteNativeRestoreAbi({
       SqliteNativeAbiStatus.unsupportedPlatform,
     );
   }
-  if (approvedTempRoot.path != r'C:\Users\Даниил\AppData\Local\Temp\opencode') {
+  if (approvedTempRoot.path != restoreTestScratchPath) {
     throw const SqliteNativeAbiFailure(
       SqliteNativeAbiStatus.unsupportedTempRoot,
     );

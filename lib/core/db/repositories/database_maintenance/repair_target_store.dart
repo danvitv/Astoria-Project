@@ -12,24 +12,94 @@ final class _MaintenanceTargetStore {
     bool Function() current,
   ) async {
     final name = table.actualTableName;
-    // These three source-owned targets have no triggers or SQL FK edges. Refuse
-    // an altered schema that could turn a narrow UPDATE/DELETE into collateral
-    // effects. Only scalar metadata is returned; no SQL/DDL is evaluated/exposed.
+    if (name == db.characters.actualTableName) {
+      // The shipped character triggers invalidate rebuildable history metadata.
+      // The repair still changes only one source row. Attest the definitions,
+      // not just the names, and rule out writes cascading from the invalidation.
+      final expected = {
+        for (final event in ['insert', 'update', 'delete'])
+          'history_character_$event':
+              historyIndexTriggers['history_character_$event']!.replaceFirst(
+                'CREATE TRIGGER IF NOT EXISTS ',
+                'CREATE TRIGGER ',
+              ),
+      };
+      await _checkWriteTarget(name, current, expectedTriggers: expected);
+      await _checkWriteTarget(
+        db.historySourceGenerations.actualTableName,
+        current,
+      );
+      await _requireOrdinaryTable(db.chatSessions.actualTableName, current);
+    } else {
+      await _checkWriteTarget(name, current);
+    }
+  }
+
+  Future<void> _requireOrdinaryTable(
+    String name,
+    bool Function() current,
+  ) async {
+    final tables = await checked(
+      current,
+      () => db
+          .customSelect(
+            "SELECT schema, type FROM pragma_table_list(?) "
+            "WHERE schema IN ('main', 'temp')",
+            variables: [Variable<String>(name)],
+          )
+          .get(),
+    );
+    _maintenanceRequire(
+      tables.length == 1 &&
+          tables.single.data['schema'] == 'main' &&
+          tables.single.data['type'] == 'table',
+    );
+  }
+
+  Future<void> _checkWriteTarget(
+    String name,
+    bool Function() current, {
+    Map<String, String> expectedTriggers = const {},
+  }) async {
+    await _requireOrdinaryTable(name, current);
+    // Compare exact stored definitions in SQLite. No unexpected DDL is returned
+    // to Dart, executed, or normalized in ways that could hide a changed body.
+    final known = expectedTriggers.isEmpty
+        ? '0'
+        : List.filled(
+            expectedTriggers.length,
+            '(name = ? COLLATE BINARY AND sql = ? COLLATE BINARY)',
+          ).join(' OR ');
     final trigger = await checked(
       current,
       () => db
           .customSelect(
-            "SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?",
-            variables: [Variable<String>(name)],
+            'SELECT count(*) AS n, '
+            'count(CASE WHEN in_main AND ($known) THEN 1 END) AS known '
+            'FROM (SELECT name, sql, 1 AS in_main FROM main.sqlite_master '
+            "WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE "
+            'UNION ALL SELECT name, sql, 0 FROM temp.sqlite_master '
+            "WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE)",
+            variables: [
+              for (final entry in expectedTriggers.entries) ...[
+                Variable<String>(entry.key),
+                Variable<String>(entry.value),
+              ],
+              Variable<String>(name),
+              Variable<String>(name),
+            ],
           )
           .getSingle(),
     );
-    _maintenanceRequire(trigger.data['n'] == 0);
+    _maintenanceRequire(
+      trigger.data['n'] == expectedTriggers.length &&
+          trigger.data['known'] == expectedTriggers.length,
+    );
     final outgoing = await checked(
       current,
       () => db
           .customSelect(
-            'SELECT count(*) AS n FROM pragma_foreign_key_list(?)',
+            "SELECT count(*) AS n FROM pragma_foreign_key_list(?, 'main')",
             variables: [Variable<String>(name)],
           )
           .getSingle(),
@@ -39,9 +109,9 @@ final class _MaintenanceTargetStore {
       current,
       () => db
           .customSelect(
-            'SELECT count(*) AS n FROM sqlite_master m, '
-            'pragma_foreign_key_list(m.name) f WHERE m.type = \'table\' '
-            'AND f."table" = ?',
+            'SELECT count(*) AS n FROM main.sqlite_master m, '
+            "pragma_foreign_key_list(m.name, 'main') f WHERE m.type = 'table' "
+            'AND f."table" = ? COLLATE NOCASE',
             variables: [Variable<String>(name)],
           )
           .getSingle(),
@@ -296,7 +366,7 @@ final class _MaintenanceTargetStore {
         withTypes: true,
       );
       changed = await db.customUpdate(
-        'UPDATE $table SET variant_group_id = ? '
+        'UPDATE OR ABORT $table SET variant_group_id = ? '
         'WHERE ${where.$1}',
         variables: [Variable<String>(undo ? '' : plan._target.id), ...where.$2],
         updates: {guard.table},
