@@ -61,6 +61,25 @@ final class _ImageCatalogAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+Future<void> _submitProtectedKey(WidgetTester tester, String tooltip) async {
+  final button = find.byWidgetPredicate(
+    (widget) => widget is IconButton && widget.tooltip == tooltip,
+  );
+  await tester.runAsync(() => tester.tap(find.byTooltip(tooltip)));
+  // Frame settling alone does not wait for the vault's asynchronous write.
+  await tester.pump();
+  for (
+    var turn = 0;
+    turn < 100 && tester.widget<IconButton>(button).onPressed == null;
+    turn++
+  ) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+  }
+  expect(tester.widget<IconButton>(button).onPressed, isNotNull);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   for (final imageType in [
@@ -392,8 +411,10 @@ void main() {
         redaction.dispose();
       });
       final original = prefs.getString('gz_imggen_settings');
-      final loaded = await container.read(imageGenSettingsProvider.future);
-      expect(loaded.openrouter.apiKey, isEmpty);
+      final loaded = await tester.runAsync(
+        () => container.read(imageGenSettingsProvider.future),
+      );
+      expect(loaded!.openrouter.apiKey, isEmpty);
       var admissions = 0;
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -416,8 +437,7 @@ void main() {
       expect(find.byIcon(Icons.visibility_outlined), findsNothing);
       expect(find.text(legacy), findsNothing);
       await tester.enterText(find.byType(TextField), replacement);
-      await tester.tap(find.byTooltip('Replace key'));
-      await tester.pumpAndSettle();
+      await _submitProtectedKey(tester, 'Replace key');
       expect(field().controller.text, isEmpty);
       expect(admissions, 1);
       expect(
@@ -439,8 +459,7 @@ void main() {
             as Map)['key'],
         replacement,
       );
-      await tester.tap(find.byTooltip('Clear protected key'));
-      await tester.pumpAndSettle();
+      await _submitProtectedKey(tester, 'Clear protected key');
       expect(admissions, 2);
       expect(field().controller.text, isEmpty);
       expect(
@@ -486,10 +505,12 @@ void main() {
         redaction.dispose();
       });
       final original = prefs.getString('gz_imggen_settings');
-      expect(
-        (await container.read(imageGenSettingsProvider.future)).naisteraApiKey,
-        isEmpty,
+      // Let native settings and vault initialization finish outside fake time,
+      // before mounting the widget, as in the full Naistera settings test.
+      final loaded = await tester.runAsync(
+        () => container.read(imageGenSettingsProvider.future),
       );
+      expect(loaded!.naisteraApiKey, isEmpty);
       var admissions = 0;
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -509,8 +530,7 @@ void main() {
       expect(find.byIcon(Icons.visibility_outlined), findsNothing);
       expect(find.text(legacy), findsNothing);
       await tester.enterText(find.byType(TextField), replacement);
-      await tester.tap(find.byTooltip('Replace key'));
-      await tester.pumpAndSettle();
+      await _submitProtectedKey(tester, 'Replace key');
       expect(admissions, 1);
       expect(field().controller.text, isEmpty);
       expect(
@@ -525,8 +545,7 @@ void main() {
         (jsonDecode(storage.values.values.single) as Map)['key'],
         replacement,
       );
-      await tester.tap(find.byTooltip('Clear protected key'));
-      await tester.pumpAndSettle();
+      await _submitProtectedKey(tester, 'Clear protected key');
       expect(admissions, 2);
       expect(
         container.read(imageNaisteraAuthProvider).value!.configured,
