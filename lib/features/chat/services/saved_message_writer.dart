@@ -1,3 +1,4 @@
+import '../../../core/llm/diagnostics/studio_runtime_diagnostics.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/utils/id_generator.dart';
 import '../../../core/utils/time_helpers.dart';
@@ -54,6 +55,7 @@ class SavedMessageWriter {
     List<Map<String, dynamic>> studioOutputs = const [],
     Map<String, dynamic>? studioWriterCheckpoint,
     bool studioFinalOnly = false,
+    StudioResponseCommitEvidence? studioResponseCommitEvidence,
   }) {
     // A reply can only *ask* for a picture. Glaze is the sole writer of a
     // finished image block — it writes the `<img data-iig-…>` element the
@@ -245,6 +247,7 @@ class SavedMessageWriter {
           lastRawResponse: rawResponse,
           regenTargetId: regenTargetId,
           visibleStartIndex: visibleStartIndex,
+          studioResponseCommitEvidence: studioResponseCommitEvidence,
         );
       }
     }
@@ -293,6 +296,7 @@ class SavedMessageWriter {
       session: finalSession,
       lastRawResponse: rawResponse,
       visibleStartIndex: visibleStartIndex,
+      studioResponseCommitEvidence: studioResponseCommitEvidence,
     );
   }
 

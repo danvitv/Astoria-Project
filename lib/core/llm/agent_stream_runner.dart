@@ -310,7 +310,15 @@ class AgentStreamRunner {
           _ => null,
         },
       );
-      completer.complete(AgentRunResult(text: text, reasoning: reasoningText));
+      completer.complete(
+        AgentRunResult(
+          text: text,
+          reasoning: reasoningText,
+          responseCommitEvidence: runtime?.responseCommitEvidence(
+            captureContext,
+          ),
+        ),
+      );
     }
 
     void resetAgentTimer() {
@@ -492,6 +500,9 @@ class AgentStreamRunner {
                     text: finalText,
                     reasoning: reasoningText,
                     rawResponseJson: rawResponseJson,
+                    responseCommitEvidence: runtime?.responseCommitEvidence(
+                      captureContext,
+                    ),
                   ),
                 );
               }

@@ -16,6 +16,7 @@ import 'studio_turn_config_snapshot.dart';
 import 'transport/transport_factory.dart';
 import 'studio_controller_ontology.dart';
 import 'transport/llm_capture_context.dart';
+import 'diagnostics/studio_runtime_diagnostics.dart';
 import 'studio/studio_history_limiter.dart';
 
 /// Thin LLM orchestrator extracted from `MemoryStudioService` (Phase 5.1,
@@ -443,11 +444,13 @@ class AgentRunResult {
   final String text;
   final String reasoning;
   final String? rawResponseJson;
+  final StudioResponseCommitEvidence? responseCommitEvidence;
 
   const AgentRunResult({
     required this.text,
     this.reasoning = '',
     this.rawResponseJson,
+    this.responseCommitEvidence,
   });
 }
 

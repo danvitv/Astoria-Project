@@ -270,6 +270,7 @@ class MemoryStudioService {
       response: mainResponse,
       reasoning: mainReasoning,
       rawResponseJson: agentResult.rawResponseJson,
+      responseCommitEvidence: agentResult.responseCommitEvidence,
       stageBriefs: [...briefs, ...postBriefs],
       error: mainResponse.trim().isEmpty
           ? 'Final generator returned an empty response'
@@ -401,6 +402,7 @@ class StudioPipelineResult {
   final String? rawResponseJson;
   final List<StudioStageBrief> stageBriefs;
   final String? error;
+  final StudioResponseCommitEvidence? responseCommitEvidence;
 
   const StudioPipelineResult({
     required this.status,
@@ -409,5 +411,6 @@ class StudioPipelineResult {
     this.rawResponseJson,
     this.stageBriefs = const [],
     this.error,
+    this.responseCommitEvidence,
   });
 }

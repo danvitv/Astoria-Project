@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/llm/generation_phase.dart';
+import '../../../core/llm/diagnostics/studio_runtime_diagnostics.dart';
 import '../../../core/models/character.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/db/repositories/lorebook_use_manifest_repo.dart';
@@ -239,6 +240,9 @@ class GenerationPipeline {
         genId: genId,
         promptSession: session,
         guidanceText: guidanceText,
+        studioResponseCommitEvidence: result.error == null
+            ? result.studioResponseCommitEvidence
+            : null,
       );
       if (durableSession == null) {
         if (ownsSession()) {
@@ -570,6 +574,7 @@ class GenerationPipeline {
     int? genId,
     ChatSession? promptSession,
     String? guidanceText,
+    StudioResponseCommitEvidence? studioResponseCommitEvidence,
   }) async {
     final durableManifest = validateGenerationManifestForCommit(manifest);
     var sessionToCommit = generatedSession;
@@ -672,10 +677,25 @@ class GenerationPipeline {
         wakeLoreEmbeddingWorker = canonRollback.shouldWakeLoreEmbeddingWorker;
       },
     );
-    final committed = await commitGenerationWithManifestFallback(
-      manifest: durableManifest,
-      commit: commit,
-      onManifestFailure: () => wakeLoreEmbeddingWorker = false,
+    final ChatSession? committed;
+    try {
+      committed = await commitGenerationWithManifestFallback(
+        manifest: durableManifest,
+        commit: commit,
+        onManifestFailure: () => wakeLoreEmbeddingWorker = false,
+      );
+    } catch (_) {
+      studioResponseCommitEvidence?.settle(
+        generatedSession.id,
+        StudioResponseCommit.failed,
+      );
+      rethrow;
+    }
+    studioResponseCommitEvidence?.settle(
+      generatedSession.id,
+      committed == null
+          ? StudioResponseCommit.rejected
+          : StudioResponseCommit.committed,
     );
     if (committed == null) {
       debugPrint(

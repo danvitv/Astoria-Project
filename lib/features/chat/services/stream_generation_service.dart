@@ -897,51 +897,54 @@ class StreamGenerationService {
           date: inputs.gameDate,
           day: int.tryParse(inputs.gameDay ?? ''),
         ).format();
-        final finalState = _writer
-            .writeAssistant(
-              text: wrappedStudioText,
-              reasoning: studioResult.reasoning.isNotEmpty
-                  ? studioResult.reasoning
-                  : null,
-              currentSession: saveSession ?? session,
-              isAborted: _isAborted,
-              pendingSessionVars: beautyApplied.vars,
-              genTime: '${(elapsed / 1000).toStringAsFixed(1)}s',
-              tokens: estimateTokens(wrappedStudioText),
-              time: openingClock,
-              rawResponse:
-                  studioResult.rawResponseJson ?? studioResult.response,
-              previousSwipes: previousSwipes,
-              previousSwipeId: previousSwipeId,
-              previousReasoning: previousReasoning,
-              previousGenTime: previousGenTime,
-              previousTokens: previousTokens,
-              previousSwipesMeta: previousSwipesMeta,
-              guidanceText: guidanceText,
-              guidanceType: guidanceType,
-              memoryCoverage: coverage,
-              isAllReasoning: false,
-              triggeredLorebooks: triggeredLorebooks,
-              triggeredMemories: triggeredMemories,
-              regenTargetId: regenTargetId,
-              visibleStartIndex: vsi,
-              studioFinalOnly: studioFinalOnly,
-              studioWriterCheckpoint: completedPregen?.toJson(),
-              studioOutputs: StudioStreamInterceptor.studioOutputsToJson(
-                studioResult.stageBriefs,
-              ),
-            )
-            .copyWith(
-              promptPayload: finalPayload,
-              mainModelContextSnapshot: studioFinalMessages == null
-                  ? null
-                  : MainModelContextSnapshot(
-                      providerMessages: studioFinalMessages!,
-                      promptResult: studioPromptResult,
-                      promptPayload: finalPayload,
-                      isStudioFinalWriter: true,
-                    ),
-            );
+        final writtenState = _writer.writeAssistant(
+          text: wrappedStudioText,
+          reasoning: studioResult.reasoning.isNotEmpty
+              ? studioResult.reasoning
+              : null,
+          currentSession: saveSession ?? session,
+          isAborted: _isAborted,
+          pendingSessionVars: beautyApplied.vars,
+          genTime: '${(elapsed / 1000).toStringAsFixed(1)}s',
+          tokens: estimateTokens(wrappedStudioText),
+          time: openingClock,
+          rawResponse: studioResult.rawResponseJson ?? studioResult.response,
+          previousSwipes: previousSwipes,
+          previousSwipeId: previousSwipeId,
+          previousReasoning: previousReasoning,
+          previousGenTime: previousGenTime,
+          previousTokens: previousTokens,
+          previousSwipesMeta: previousSwipesMeta,
+          guidanceText: guidanceText,
+          guidanceType: guidanceType,
+          memoryCoverage: coverage,
+          isAllReasoning: false,
+          triggeredLorebooks: triggeredLorebooks,
+          triggeredMemories: triggeredMemories,
+          regenTargetId: regenTargetId,
+          visibleStartIndex: vsi,
+          studioFinalOnly: studioFinalOnly,
+          studioResponseCommitEvidence: continueTargetId == null
+              ? studioResult.responseCommitEvidence
+              : null,
+          studioWriterCheckpoint: completedPregen?.toJson(),
+          studioOutputs: StudioStreamInterceptor.studioOutputsToJson(
+            studioResult.stageBriefs,
+          ),
+        );
+        final finalState = writtenState.copyWith(
+          promptPayload: finalPayload,
+          studioResponseCommitEvidence:
+              writtenState.studioResponseCommitEvidence,
+          mainModelContextSnapshot: studioFinalMessages == null
+              ? null
+              : MainModelContextSnapshot(
+                  providerMessages: studioFinalMessages!,
+                  promptResult: studioPromptResult,
+                  promptPayload: finalPayload,
+                  isStudioFinalWriter: true,
+                ),
+        );
         _recordModelUsage(apiConfig.model);
         final messageId = _lastAssistantId(finalState.session!, regenTargetId);
         _bindTurnCaptures(session.id, messageId, turnStartedAtMs);

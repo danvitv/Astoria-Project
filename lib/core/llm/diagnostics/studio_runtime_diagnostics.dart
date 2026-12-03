@@ -40,6 +40,9 @@ enum StudioRuntimeReason {
   postProcessingApplied('post_processing_output_applied'),
   postProcessingEmpty('post_processing_empty_output'),
   postProcessingExhausted('post_processing_retries_exhausted'),
+  responseCommitted('chat_response_committed'),
+  responseCommitRejected('chat_response_commit_rejected'),
+  responseCommitFailed('chat_response_commit_failed'),
   cancelled('cancelled');
 
   const StudioRuntimeReason(this.wire);
@@ -107,6 +110,16 @@ final class StudioRuntimeDiagnostics {
       context.attempt != null &&
       context.attempt! > 0;
 
+  StudioResponseCommitEvidence? responseCommitEvidence(
+    LlmCaptureContext context,
+  ) =>
+      context.stage == 'studio.final' &&
+          context.attempt == 1 &&
+          isCurrent &&
+          _owns(context)
+      ? StudioResponseCommitEvidence._(this, context)
+      : null;
+
   void record(
     LlmCaptureContext? context,
     StudioRuntimeOutcome outcome,
@@ -147,3 +160,35 @@ final class StudioRuntimeDiagnostics {
     }
   }
 }
+
+/// One observation for the original writer result. Never used to authorize a
+/// write; only the chat commit caller settles it after the repository returns.
+final class StudioResponseCommitEvidence {
+  StudioResponseCommitEvidence._(this._runtime, this._context);
+
+  final StudioRuntimeDiagnostics _runtime;
+  final LlmCaptureContext _context;
+  bool _settled = false;
+
+  void settle(String sessionId, StudioResponseCommit result) {
+    if (_settled || sessionId != _context.sessionId) return;
+    _settled = true;
+    final (outcome, reason) = switch (result) {
+      StudioResponseCommit.committed => (
+        StudioRuntimeOutcome.executed,
+        StudioRuntimeReason.responseCommitted,
+      ),
+      StudioResponseCommit.rejected => (
+        StudioRuntimeOutcome.skipped,
+        StudioRuntimeReason.responseCommitRejected,
+      ),
+      StudioResponseCommit.failed => (
+        StudioRuntimeOutcome.failed,
+        StudioRuntimeReason.responseCommitFailed,
+      ),
+    };
+    _runtime.record(_context, outcome, reason);
+  }
+}
+
+enum StudioResponseCommit { committed, rejected, failed }

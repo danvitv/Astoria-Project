@@ -59,6 +59,12 @@ abstract final class RecordedStudioRuntime {
       ) => stage == 'studio.post_processing',
       ('blocking_failure', 'post_processing_retries_exhausted') =>
         stage == 'studio.post_processing' && attempt == 3,
+      ('executed', 'chat_response_committed') ||
+      ('skipped', 'chat_response_commit_rejected') ||
+      (
+        'failed',
+        'chat_response_commit_failed',
+      ) => stage == 'studio.final' && attempt == 1,
       ('executed', 'transport_completed') ||
       ('failed', 'transport_failed') ||
       (
@@ -69,6 +75,12 @@ abstract final class RecordedStudioRuntime {
       _ => false,
     };
     if (!valid) return null;
+    final responseCommit = switch (reason) {
+      'chat_response_committed' => 'committed_to_local_chat',
+      'chat_response_commit_rejected' => 'local_chat_commit_rejected',
+      'chat_response_commit_failed' => 'local_chat_commit_failed',
+      _ => null,
+    };
     final postProcessingDecision = switch (reason) {
       'post_processing_output_applied' => 'replaced_pipeline_response',
       'post_processing_empty_output' => 'kept_previous_pipeline_response',
@@ -115,6 +127,8 @@ abstract final class RecordedStudioRuntime {
           ? 'controller_cache_decision'
           : postProcessingDecision != null
           ? 'post_processing_selection_decision'
+          : responseCommit != null
+          ? 'chat_response_commit_outcome'
           : reason == 'controller_results_accepted' ||
                 reason == 'required_tracker_failed'
           ? 'controller_invocation_outcome'
@@ -123,6 +137,7 @@ abstract final class RecordedStudioRuntime {
       'runCompleteness': 'not_proven_by_retained_events',
       'automaticRepair': false,
       'responseSelection': ?postProcessingDecision,
+      'responseCommit': ?responseCommit,
       'callFacts': ?callFacts,
     };
   }

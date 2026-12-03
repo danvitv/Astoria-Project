@@ -500,6 +500,7 @@ class StudioAgentExecutor {
       text: answer.text,
       reasoning: combinedReasoning,
       rawResponseJson: answer.rawResponseJson,
+      responseCommitEvidence: answer.responseCommitEvidence,
     );
   }
 

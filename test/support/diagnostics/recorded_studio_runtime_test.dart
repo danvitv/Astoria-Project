@@ -37,6 +37,35 @@ void main() {
     expect(result.toString(), isNot(contains('Invent')));
   });
 
+  test('Studio commit facts are distinct from transport and selection', () {
+    for (final (status, reason, outcome) in const [
+      ('executed', 'committed', 'committed_to_local_chat'),
+      ('skipped', 'commit_rejected', 'local_chat_commit_rejected'),
+      ('failed', 'commit_failed', 'local_chat_commit_failed'),
+    ]) {
+      final row = {
+        ...event,
+        'kind': 'result_selected',
+        'stage': 'studio.final',
+        'status': status,
+        'parser_code': 'chat_response_$reason',
+      };
+      final result = RecordedStudioRuntime.fromColumns(row)!;
+      expect(result['eventUnit'], 'chat_response_commit_outcome');
+      expect(result['responseCommit'], outcome);
+      expect(result['responseSelection'], isNull);
+      expect(result['callFacts'], isNull);
+      expect(RecordedStudioRuntime.fromColumns({...row, 'attempt': 2}), isNull);
+      expect(
+        RecordedStudioRuntime.fromColumns({
+          ...row,
+          'stage': 'studio.post_processing',
+        }),
+        isNull,
+      );
+    }
+  });
+
   for (final invalid in <Map<String, Object?>>[
     {'kind': 'transport_succeeded'},
     {'parser_name': 'claimed_runtime_v1'},
@@ -217,8 +246,7 @@ void main() {
 
       final mismatched =
           jsonDecode(jsonEncode(withWire)) as Map<String, dynamic>;
-      final stream =
-          mismatched['streamObservation'] as Map<String, dynamic>;
+      final stream = mismatched['streamObservation'] as Map<String, dynamic>;
       stream['wireFinishReasonSource'] = 'gemini_finish_reason';
       expect(
         StudioRuntimeCallFacts.fromSavedPayload(jsonEncode(mismatched)),

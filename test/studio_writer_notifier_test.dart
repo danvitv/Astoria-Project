@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/studio_runtime_diagnostics.dart';
+import 'package:glaze_flutter/core/llm/transport/llm_call_event.dart';
 import 'package:glaze_flutter/core/llm/studio_turn_config_snapshot.dart';
 import 'package:glaze_flutter/core/llm/studio/studio_writer_checkpoint.dart';
 import 'package:glaze_flutter/core/llm/studio_stage_brief.dart';
@@ -131,12 +134,16 @@ class _ControlledWriterService extends ChatGenerationService {
 
 // Intentionally bypass the pure writer's abort guard: the notifier/pipeline
 // must reject a late transport result even when the fake does not cooperate.
-ChatState _unwantedResult({String? error}) => ChatState(
-  session: _session.copyWith(
+ChatState _unwantedResult({
+  String? error,
+  StudioResponseCommitEvidence? evidence,
+  ChatSession session = _session,
+}) => ChatState(
+  session: session.copyWith(
     sessionVars: const {'accepted': 'must not persist'},
     messages: [
-      _session.messages.first,
-      _target.copyWith(
+      session.messages.first,
+      session.messages.last.copyWith(
         content: 'Late replacement',
         swipes: ['Late replacement'],
       ),
@@ -144,7 +151,14 @@ ChatState _unwantedResult({String? error}) => ChatState(
   ),
   regenTargetId: _target.id,
   error: error,
+  studioResponseCommitEvidence: evidence,
 );
+
+final class _EventSink implements LlmCallEventSink {
+  final events = <LlmCallEvent>[];
+  @override
+  void recordCallEvent(LlmCallEvent event) => events.add(event);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -152,6 +166,14 @@ void main() {
   late AppDatabase db;
   late ProviderContainer container;
   late _ControlledWriterService service;
+
+  _EventSink captureEvents() {
+    final original = LlmCallEventCapture.sink;
+    final sink = _EventSink();
+    LlmCallEventCapture.sink = sink;
+    addTearDown(() => LlmCallEventCapture.sink = original);
+    return sink;
+  }
 
   Future<ChatNotifier> setUpChat({
     Future<void> Function()? loadApiConfigs,
@@ -274,6 +296,9 @@ void main() {
       expectedMessageId: _target.id,
     );
     final request = await service.entered.future.timeout(_wait);
+    final sink = captureEvents();
+    final runtime = StudioRuntimeDiagnostics.forRun(CancelToken(), before.id)!;
+    final call = runtime.newCall('studio.final');
     container.read(streamingStateProvider('c1').notifier).state =
         const StreamingState(text: 'Partial Writer replacement');
     await notifier.abortGeneration().timeout(_wait);
@@ -288,7 +313,9 @@ void main() {
     );
 
     request.publish(_unwantedResult());
-    service.result.complete(_unwantedResult());
+    service.result.complete(
+      _unwantedResult(evidence: runtime.responseCommitEvidence(call)),
+    );
     await run.timeout(_wait);
     final settled = container.read(chatProvider('c1')).requireValue;
     _expectSameSession(settled.session, before);
@@ -298,7 +325,65 @@ void main() {
       await container.read(chatRepoProvider).getById('s1'),
       before,
     );
+    expect(sink.events, isEmpty);
   });
+
+  for (final rejected in [false, true]) {
+    test(
+      'Writer records the exact local commit outcome (rejected=$rejected)',
+      () async {
+        final notifier = await setUpChat(rowBacked: true);
+        final repo = container.read(chatRepoProvider);
+        final run = notifier.regenerateLastAssistant(
+          studioFinalOnly: true,
+          expectedMessageId: _target.id,
+        );
+        final request = await service.entered.future.timeout(_wait);
+        final before = request.saved!;
+        final sink = captureEvents();
+        final runtime = StudioRuntimeDiagnostics.forRun(
+          CancelToken(),
+          before.id,
+        )!;
+        final call = runtime.newCall('studio.final');
+        if (rejected) {
+          // Modify the durable anchor while still leaving the generation owner
+          // active, so the actual chat commit (not Stop) refuses the response.
+          await repo.put(
+            before.copyWith(
+              messages: [
+                before.messages.first,
+                before.messages.last.copyWith(content: 'Concurrent edit'),
+              ],
+            ),
+          );
+        }
+        service.result.complete(
+          _unwantedResult(
+            session: before,
+            evidence: runtime.responseCommitEvidence(call),
+          ),
+        );
+        await run.timeout(_wait);
+        final event = sink.events.single;
+        expect(event.context, same(call));
+        expect(
+          event.parserCode,
+          rejected
+              ? 'chat_response_commit_rejected'
+              : 'chat_response_committed',
+        );
+        expect(event.responseText, isNull);
+        expect(event.error, isNull);
+        expect(event.payload, isEmpty);
+        final durable = (await repo.getById(before.id))!;
+        expect(
+          durable.messages.last.content,
+          rejected ? 'Concurrent edit' : 'Late replacement',
+        );
+      },
+    );
+  }
 
   test('a mismatched expected message never starts the Writer', () async {
     final notifier = await setUpChat();

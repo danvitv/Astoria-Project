@@ -1,3 +1,4 @@
+import '../../core/llm/diagnostics/studio_runtime_diagnostics.dart';
 import '../../core/llm/prompt_builder.dart' show PromptPayload;
 import '../../core/llm/prompt/main_model_context_snapshot.dart';
 import '../../core/models/chat_message.dart';
@@ -46,6 +47,10 @@ class ChatState {
   final PromptPayload? promptPayload;
   final MainModelContextSnapshot? mainModelContextSnapshot;
 
+  /// One-shot handoff from Studio streaming to the generation commit caller.
+  /// Not inherited by later UI state copies.
+  final StudioResponseCommitEvidence? studioResponseCommitEvidence;
+
   static const int initialPageSize = 20;
   static const int olderPageSize = 20;
 
@@ -64,6 +69,7 @@ class ChatState {
     this.continuationTargetId,
     this.promptPayload,
     this.mainModelContextSnapshot,
+    this.studioResponseCommitEvidence,
   });
 
   bool get hasMoreOlder => visibleStartIndex > 0;
@@ -93,6 +99,7 @@ class ChatState {
     Object? continuationTargetId = _unset,
     PromptPayload? promptPayload,
     MainModelContextSnapshot? mainModelContextSnapshot,
+    StudioResponseCommitEvidence? studioResponseCommitEvidence,
   }) {
     return ChatState(
       session: session ?? this.session,
@@ -114,6 +121,7 @@ class ChatState {
       promptPayload: promptPayload ?? this.promptPayload,
       mainModelContextSnapshot:
           mainModelContextSnapshot ?? this.mainModelContextSnapshot,
+      studioResponseCommitEvidence: studioResponseCommitEvidence,
     );
   }
 }

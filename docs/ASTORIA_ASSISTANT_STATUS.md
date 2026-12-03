@@ -445,6 +445,13 @@ raw-plugin writers, a manual GUI/device run or a live provider.
 
 ## Current diagnostic slice — first native path verified
 
+Studio final Writer diagnostics distinguish transport completion, post-processing
+selection and local chat persistence for Send and regeneration (including Writer-only
+retry). The commit event keeps the final Writer's original call identity; it is
+recorded after the write outcome, contains no reply or error prose, and does not
+attest display or sync. Focused tests cover a real local write, stale-anchor rejection,
+Stop before commit, and the strict recorded-event reader. Continue is not covered.
+
 The November 2 root continuation added five immutable diagnostic checklists and
 deterministic observations over already-admitted native metadata. They introduce
 no new tools, permissions, model calls, probes or effects. Observation counts,
