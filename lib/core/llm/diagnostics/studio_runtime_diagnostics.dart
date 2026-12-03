@@ -43,6 +43,10 @@ enum StudioRuntimeReason {
   responseCommitted('chat_response_committed'),
   responseCommitRejected('chat_response_commit_rejected'),
   responseCommitFailed('chat_response_commit_failed'),
+  continuationCommitted('chat_continuation_committed'),
+  continuationCommitRejected('chat_continuation_commit_rejected'),
+  continuationCommitFailed('chat_continuation_commit_failed'),
+  continuationNoText('chat_continuation_no_usable_text'),
   cancelled('cancelled');
 
   const StudioRuntimeReason(this.wire);
@@ -170,24 +174,44 @@ final class StudioResponseCommitEvidence {
   final LlmCaptureContext _context;
   bool _settled = false;
 
-  void settle(String sessionId, StudioResponseCommit result) {
+  void settle(
+    String sessionId,
+    StudioResponseCommit result, {
+    bool continuation = false,
+  }) {
     if (_settled || sessionId != _context.sessionId) return;
     _settled = true;
     final (outcome, reason) = switch (result) {
       StudioResponseCommit.committed => (
         StudioRuntimeOutcome.executed,
-        StudioRuntimeReason.responseCommitted,
+        continuation
+            ? StudioRuntimeReason.continuationCommitted
+            : StudioRuntimeReason.responseCommitted,
       ),
       StudioResponseCommit.rejected => (
         StudioRuntimeOutcome.skipped,
-        StudioRuntimeReason.responseCommitRejected,
+        continuation
+            ? StudioRuntimeReason.continuationCommitRejected
+            : StudioRuntimeReason.responseCommitRejected,
       ),
       StudioResponseCommit.failed => (
         StudioRuntimeOutcome.failed,
-        StudioRuntimeReason.responseCommitFailed,
+        continuation
+            ? StudioRuntimeReason.continuationCommitFailed
+            : StudioRuntimeReason.responseCommitFailed,
       ),
     };
     _runtime.record(_context, outcome, reason);
+  }
+
+  void settleContinuationNoText(String sessionId) {
+    if (_settled || sessionId != _context.sessionId) return;
+    _settled = true;
+    _runtime.record(
+      _context,
+      StudioRuntimeOutcome.skipped,
+      StudioRuntimeReason.continuationNoText,
+    );
   }
 }
 

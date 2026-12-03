@@ -180,9 +180,10 @@ this alongside transport evidence, without draft, rewrite or error text in the
 decision. Transport completion alone does not prove selection. The final Writer
 call now separately records the local chat commit outcome for Send, regeneration
 and Writer-only retry: committed, rejected, or write failed. This is not proof of
-UI display, cloud sync or current variation selection. Continue is outside this
-slice; missing outcomes, including retired runs that never attempted a write, stay
-unknown. Cancelled or unrun branches are not reconstructed. Full
+UI display, cloud sync or current variation selection. Studio Continue records a
+separate outcome on its Writer call: appended to the existing message, no usable
+text, rejected write, or failed write. Stop's separate partial-save path is not
+inferred. Missing outcomes stay unknown. Full
 pipeline coverage, dependency normalization and root cause remain open. The
 post-processing slice was checked statically; live Studio validation is pending.
 Actual constructed request parameters/message counts and callback counters now travel

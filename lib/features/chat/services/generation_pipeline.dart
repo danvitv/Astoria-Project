@@ -483,6 +483,17 @@ class GenerationPipeline {
         ? mergeContinuationMessages(result.session!.messages, target)
         : null;
     if (merged == null) {
+      if (target != null &&
+          (result.error != null ||
+              (generated != null &&
+                  generated.id != continueTargetId &&
+                  generated.role == 'assistant' &&
+                  !generated.isError &&
+                  generated.content.trim().isEmpty))) {
+        result.studioResponseCommitEvidence?.settleContinuationNoText(
+          session.id,
+        );
+      }
       return _settleContinuationFailure(result: result, session: session);
     }
 
@@ -496,6 +507,8 @@ class GenerationPipeline {
       manifest:
           result.mainModelContextSnapshot?.promptResult.exactLorebookManifest,
       studioTurnConfig: studioTurnConfig,
+      studioResponseCommitEvidence: result.studioResponseCommitEvidence,
+      isContinuation: true,
     );
     if (durableSession == null) return null;
     if (!ctx.ref.mounted || !ctx.abortHandler.isCurrentGen(genId)) return null;
@@ -575,6 +588,7 @@ class GenerationPipeline {
     ChatSession? promptSession,
     String? guidanceText,
     StudioResponseCommitEvidence? studioResponseCommitEvidence,
+    bool isContinuation = false,
   }) async {
     final durableManifest = validateGenerationManifestForCommit(manifest);
     var sessionToCommit = generatedSession;
@@ -688,6 +702,7 @@ class GenerationPipeline {
       studioResponseCommitEvidence?.settle(
         generatedSession.id,
         StudioResponseCommit.failed,
+        continuation: isContinuation,
       );
       rethrow;
     }
@@ -696,6 +711,7 @@ class GenerationPipeline {
       committed == null
           ? StudioResponseCommit.rejected
           : StudioResponseCommit.committed,
+      continuation: isContinuation,
     );
     if (committed == null) {
       debugPrint(

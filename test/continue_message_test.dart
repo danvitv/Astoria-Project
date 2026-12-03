@@ -1,9 +1,12 @@
+import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/studio_runtime_diagnostics.dart';
+import 'package:glaze_flutter/core/llm/transport/llm_call_event.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/llm/studio_turn_config_snapshot.dart';
@@ -54,6 +57,13 @@ class _HookGenerationService extends ChatGenerationService {
     lastContinueTargetId = continueTargetId;
     return _onGenerate(session);
   }
+}
+
+final class _EventSink implements LlmCallEventSink {
+  final events = <LlmCallEvent>[];
+
+  @override
+  void recordCallEvent(LlmCallEvent event) => events.add(event);
 }
 
 void main() {
@@ -150,6 +160,84 @@ void main() {
     expect(state.messages.last.content, 'First\n\nSecond');
     expect(state.isGenerating, isFalse);
   });
+
+  for (final (outcome, durableText) in const [
+    ('committed', 'First\n\nSecond'),
+    ('no_usable_text', 'First'),
+    ('commit_rejected', 'Concurrent edit'),
+  ]) {
+    test(
+      'Studio continuation diagnoses $outcome at the original call',
+      () async {
+        final sink = _EventSink();
+        final original = LlmCallEventCapture.sink;
+        final notifier = await setUpChat(
+          const [ChatMessage(id: 'm1', role: 'assistant', content: 'First')],
+          (session) async {
+            final runtime = StudioRuntimeDiagnostics.forRun(
+              CancelToken(),
+              session.id,
+            )!;
+            final call = runtime.newCall('studio.final');
+            runtime.record(
+              call,
+              StudioRuntimeOutcome.executed,
+              StudioRuntimeReason.transportCompleted,
+            );
+            final evidence = runtime.responseCommitEvidence(call);
+            if (outcome == 'no_usable_text') {
+              return ChatState(
+                session: session,
+                error: 'Empty result',
+                studioResponseCommitEvidence: evidence,
+              );
+            }
+            if (outcome == 'commit_rejected') {
+              await container
+                  .read(chatRepoProvider)
+                  .put(
+                    session.copyWith(
+                      messages: [
+                        session.messages.single.copyWith(
+                          content: 'Concurrent edit',
+                        ),
+                      ],
+                    ),
+                  );
+            }
+            return ChatState(
+              session: session.copyWith(
+                messages: [
+                  ...session.messages,
+                  const ChatMessage(
+                    id: 'temporary',
+                    role: 'assistant',
+                    content: 'Second',
+                  ),
+                ],
+              ),
+              studioResponseCommitEvidence: evidence,
+            );
+          },
+        );
+        LlmCallEventCapture.sink = sink;
+        addTearDown(() => LlmCallEventCapture.sink = original);
+
+        await notifier.continueMessage();
+
+        expect(sink.events, hasLength(2));
+        final diagnostic = sink.events.last;
+        expect(diagnostic.context, same(sink.events.first.context));
+        expect(diagnostic.parserCode, 'chat_continuation_$outcome');
+        expect(diagnostic.error, isNull);
+        expect(diagnostic.responseText, isNull);
+        expect(diagnostic.payload, isEmpty);
+        final durable = (await container.read(chatRepoProvider).getById('s1'))!;
+        expect(durable.messages.single.id, 'm1');
+        expect(durable.messages.single.content, durableText);
+      },
+    );
+  }
 
   test('continue on a trailing user message generates a reply', () async {
     final notifier = await setUpChat(const [

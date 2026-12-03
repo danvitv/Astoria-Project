@@ -861,7 +861,16 @@ class StreamGenerationService {
           );
           _ref.read(studioCycleStateProvider.notifier).state =
               StudioCycleState.error(sessionId: session.id);
-          return fail(message);
+          final failed = fail(message);
+          // A completed pipeline can carry the exact Writer call even if its
+          // output is empty. Transport/post-processing failures cannot.
+          return continueTargetId != null &&
+                  studioResult.response.trim().isEmpty
+              ? failed.copyWith(
+                  studioResponseCommitEvidence:
+                      studioResult.responseCommitEvidence,
+                )
+              : failed;
         }
 
         final elapsed = DateTime.now().difference(startGenTime).inMilliseconds;
@@ -924,9 +933,7 @@ class StreamGenerationService {
           regenTargetId: regenTargetId,
           visibleStartIndex: vsi,
           studioFinalOnly: studioFinalOnly,
-          studioResponseCommitEvidence: continueTargetId == null
-              ? studioResult.responseCommitEvidence
-              : null,
+          studioResponseCommitEvidence: studioResult.responseCommitEvidence,
           studioWriterCheckpoint: completedPregen?.toJson(),
           studioOutputs: StudioStreamInterceptor.studioOutputsToJson(
             studioResult.stageBriefs,

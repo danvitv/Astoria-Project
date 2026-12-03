@@ -84,6 +84,28 @@ void main() {
     });
   }
 
+  test('Studio continuation outcome is separate and requires a final call', () {
+    final row = {
+      ...event,
+      'kind': 'result_selected',
+      'stage': 'studio.final',
+      'status': 'skipped',
+      'parser_code': 'chat_continuation_no_usable_text',
+    };
+    final fact = RecordedStudioRuntime.fromColumns(row)!;
+    expect(fact['eventUnit'], 'chat_continuation_outcome');
+    expect(fact['continuationOutcome'], 'no_usable_text_to_append');
+    expect(fact['responseCommit'], isNull);
+    expect(
+      RecordedStudioRuntime.fromColumns({...row, 'status': 'executed'}),
+      isNull,
+    );
+    expect(
+      RecordedStudioRuntime.fromColumns({...row, 'stage': 'studio.controller'}),
+      isNull,
+    );
+  });
+
   const request = ChatTransportRequest(
     endpoint: 'PRIVATE_ROUTE',
     apiKey: 'PRIVATE_KEY',

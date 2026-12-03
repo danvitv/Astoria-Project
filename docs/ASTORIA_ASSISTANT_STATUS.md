@@ -450,7 +450,11 @@ selection and local chat persistence for Send and regeneration (including Writer
 retry). The commit event keeps the final Writer's original call identity; it is
 recorded after the write outcome, contains no reply or error prose, and does not
 attest display or sync. Focused tests cover a real local write, stale-anchor rejection,
-Stop before commit, and the strict recorded-event reader. Continue is not covered.
+Stop before commit, and the strict recorded-event reader. Studio Continue also
+records whether usable text was appended to the existing message, no usable text
+was returned, or the write was rejected or failed. Focused tests cover a durable
+append, empty output and stale-anchor refusal. Stop's separate partial-save path
+is not attested by these events.
 
 The November 2 root continuation added five immutable diagnostic checklists and
 deterministic observations over already-admitted native metadata. They introduce
