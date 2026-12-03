@@ -37,6 +37,9 @@ enum StudioRuntimeReason {
   idlePartial('idle_timeout_partial'),
   childCancelledPartial('cancelled_child_partial'),
   transportFailed('transport_failed'),
+  postProcessingApplied('post_processing_output_applied'),
+  postProcessingEmpty('post_processing_empty_output'),
+  postProcessingExhausted('post_processing_retries_exhausted'),
   cancelled('cancelled');
 
   const StudioRuntimeReason(this.wire);

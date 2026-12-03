@@ -25,10 +25,12 @@ import 'studio/studio_history_limiter.dart';
 import 'studio/studio_stream_interceptor.dart';
 import 'studio/studio_writer_checkpoint.dart';
 import 'controller_batcher.dart';
+import 'diagnostics/studio_runtime_diagnostics.dart';
 import 'studio/controller_phase_runner.dart';
 import 'studio/controller_result_mapper.dart';
 import 'generation_context_inputs.dart';
 import 'studio/studio_context.dart';
+import 'transport/llm_capture_context.dart';
 
 // Re-export so existing importers of `AgentPhaseSplit` via this file (e.g.
 // tests, studio_post_processing) keep their import path after the move to
@@ -213,6 +215,8 @@ class MemoryStudioService {
       }
       // Post-processing agents run every turn: cadence and keyword gating were
       // per-agent overrides, and an agent no longer carries any (§4).
+      final diagnostics = StudioRuntimeDiagnostics.forRun(token, sessionId);
+      LlmCaptureContext? attemptContext;
       final result = await _executor.runPostProcessingTracker(
         agent: agent,
         mainResponse: mainResponse,
@@ -224,9 +228,17 @@ class MemoryStudioService {
         cancelToken: token,
         apiConfigId: studioPreset.cleanerApiConfigId,
         turnConfig: turnConfig,
+        onDiagnosticAttempt: (context) => attemptContext = context,
       );
       postBriefs.add(result);
       if (result.status == 'error') {
+        if (!token.isCancelled) {
+          diagnostics?.record(
+            attemptContext,
+            StudioRuntimeOutcome.blockingFailure,
+            StudioRuntimeReason.postProcessingExhausted,
+          );
+        }
         return StudioPipelineResult(
           status: 'error',
           response: '',
@@ -238,8 +250,19 @@ class MemoryStudioService {
       }
       if (result.status == 'ok' && result.brief.trim().isNotEmpty) {
         mainResponse = result.brief.trim();
+        diagnostics?.record(
+          attemptContext,
+          StudioRuntimeOutcome.executed,
+          StudioRuntimeReason.postProcessingApplied,
+        );
         // Keep the reasoning that produced this turn, including the writer's
         // initial draft, even when a later tracker rewrites the visible prose.
+      } else if (result.status == 'skipped') {
+        diagnostics?.record(
+          attemptContext,
+          StudioRuntimeOutcome.skipped,
+          StudioRuntimeReason.postProcessingEmpty,
+        );
       }
     }
     return StudioPipelineResult(

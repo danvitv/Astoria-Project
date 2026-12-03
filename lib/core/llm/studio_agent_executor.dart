@@ -192,6 +192,7 @@ class StudioAgentExecutor {
     required CancelToken cancelToken,
     String? apiConfigId,
     StudioTurnConfigSnapshot? turnConfig,
+    void Function(LlmCaptureContext context)? onDiagnosticAttempt,
   }) async {
     String? lastError;
     final call = StudioRuntimeDiagnostics.forRun(
@@ -208,6 +209,8 @@ class StudioAgentExecutor {
           error: 'cancelled',
         );
       }
+      final attemptContext = call?.withAttempt(attempt);
+      if (attemptContext != null) onDiagnosticAttempt?.call(attemptContext);
       try {
         final override =
             (turnConfig?.pipelineSettings ?? _readPipelineSettings())
@@ -236,7 +239,7 @@ class StudioAgentExecutor {
           turnConfig: turnConfig,
           charName: context.macroContext.charName,
           userName: context.macroContext.userName,
-          diagnosticContext: call?.withAttempt(attempt),
+          diagnosticContext: attemptContext,
           studioHistorySelection: historySelection,
         );
         final text = result.text.trim();

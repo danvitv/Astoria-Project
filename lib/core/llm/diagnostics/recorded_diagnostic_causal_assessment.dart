@@ -109,6 +109,14 @@ final class RecordedDiagnosticCausalAssessment {
 
   static RecordedDiagnosticCausalAssessment _studio(Map<String, Object?> unit) {
     final reason = unit['reason'];
+    if (reason == 'post_processing_retries_exhausted') {
+      return _probable(
+        observed: 'recorded_studio_post_processing_blocked_response',
+        statement: 'recorded_studio_post_processing_retries_exhausted',
+        alternatives: const ['incomplete_retained_pipeline'],
+        next: 'inspect_linked_studio_phase_and_adjacent_attempts',
+      );
+    }
     if (const {
       'required_tracker_failed',
       'missing_preset',

@@ -52,6 +52,13 @@ abstract final class RecordedStudioRuntime {
       ('blocking_failure', 'required_tracker_failed') =>
         phase || stage == 'studio.controller',
       ('skipped', 'cache_hit') => stage == 'studio.controller',
+      ('executed', 'post_processing_output_applied') ||
+      (
+        'skipped',
+        'post_processing_empty_output',
+      ) => stage == 'studio.post_processing',
+      ('blocking_failure', 'post_processing_retries_exhausted') =>
+        stage == 'studio.post_processing' && attempt == 3,
       ('executed', 'transport_completed') ||
       ('failed', 'transport_failed') ||
       (
@@ -62,6 +69,12 @@ abstract final class RecordedStudioRuntime {
       _ => false,
     };
     if (!valid) return null;
+    final postProcessingDecision = switch (reason) {
+      'post_processing_output_applied' => 'replaced_pipeline_response',
+      'post_processing_empty_output' => 'kept_previous_pipeline_response',
+      'post_processing_retries_exhausted' => 'blocked_pipeline_response',
+      _ => null,
+    };
     var callFacts =
         !phase &&
             const {
@@ -100,6 +113,8 @@ abstract final class RecordedStudioRuntime {
           ? 'pre_generation_phase_decision'
           : reason == 'cache_hit'
           ? 'controller_cache_decision'
+          : postProcessingDecision != null
+          ? 'post_processing_selection_decision'
           : reason == 'controller_results_accepted' ||
                 reason == 'required_tracker_failed'
           ? 'controller_invocation_outcome'
@@ -107,7 +122,8 @@ abstract final class RecordedStudioRuntime {
       'transportEvidence': 'not_proven_by_runtime_event',
       'runCompleteness': 'not_proven_by_retained_events',
       'automaticRepair': false,
-      if (callFacts != null) 'callFacts': callFacts,
+      'responseSelection': ?postProcessingDecision,
+      'callFacts': ?callFacts,
     };
   }
 }

@@ -173,8 +173,14 @@ ontology-declared requirements through native sources. These are separate limite
 observations. Native pre-generation phase decisions and controller/call outcomes
 now carry exact recorded identity and stable retry attempts; ambiguous parent
 links refuse. Native secret-backed calls retain no raw prompt/output/error capture.
-This does not prove complete history, every post-generation branch, full dependency
-normalization, or root cause. Those gaps are not inferred from saved configuration.
+The Studio post-processing loop now records a separate decision on the same
+call/attempt as the transport: output replaced the in-flight response, empty output
+kept the previous response, or exhausted retries blocked the pipeline. Astoria reads
+this alongside transport evidence, without draft, rewrite or error text in the
+decision. Transport completion alone does not prove selection, and selection does
+not prove publication. Cancelled or unrun branches are not reconstructed. Full
+pipeline coverage, dependency normalization and root cause remain open. The
+post-processing slice was checked statically; live Studio validation is pending.
 Actual constructed request parameters/message counts and callback counters now travel
 in the same recorded call event for both Studio calls and the ordinary main-model call.
 The ordinary projection is `recordedGenerationRuntime`; exact event/request linkage
@@ -250,7 +256,7 @@ without retaining source prose. Separately approved support reports reuse the sa
 finite assessments, attach report-local evidence ids and never include raw runtime
 payloads. This extends neither report crypto nor recipient/save authority.
 
-### 2. Integrate current-branch Memory and sync behavior — required next
+### 2. Integrate current-branch Memory and sync behavior — core read slices implemented
 
 Astoria must be updated for the Memory and sync behavior already implemented on this
 branch. This is integration with accepted owners, not a second Memory/sync subsystem.
@@ -320,6 +326,10 @@ evidence. These counts are measured before indexed source verification and promp
 packing; they do not attribute admission or inclusion to a particular word or excerpt.
 No query terms are retained in these facts. Missing ranking fields in earlier or
 unranked calls are unknown, not zero.
+
+Remaining Recall work: pin historical ranking evidence to individual excerpts if
+needed, and cover actual routed Studio Recall separately. An ordinary Send record
+cannot attest either. End-to-end provider/device validation remains open.
 
 For protected saved connections, **Settings → Advanced → Save Raw Recall text**
 is off by default and device-local. When enabled, the protected transport retains
