@@ -5,6 +5,7 @@ import '../transport/chat_transport_completion_metadata.dart';
 import 'generation_context_planning_facts.dart';
 import 'recorded_recall_facts.dart';
 import 'studio_request_budget_facts.dart';
+import 'studio_recall_routing.dart';
 
 /// Only fields read from the constructed request / original stream callbacks.
 /// This is not a provider body, token accounting or proof of sampler effects.
@@ -187,6 +188,7 @@ abstract final class StudioRuntimeCallFacts {
     Map<String, Object?>? contextPlanning,
     Map<String, Object?>? studioRequestBudget,
     Map<String, Object?>? recallPacking,
+    Map<String, Object?>? studioRecallRouting,
     ChatTransportCompletionMetadata? transportCompletion,
   }) {
     if (contextPlanning != null && studioRequestBudget != null) return const {};
@@ -197,8 +199,13 @@ abstract final class StudioRuntimeCallFacts {
     final context = recall == null
         ? contextPlanning
         : GenerationContextPlanningFacts.validate(contextPlanning);
+    final routing = studioRequestBudget == null
+        ? null
+        : StudioRecallRouting.validate(studioRecallRouting);
     final candidate = <String, Object?>{
-      versionKey: recall != null
+      versionKey: routing != null
+          ? 6
+          : recall != null
           ? 5
           : context != null
           ? 2
@@ -230,6 +237,7 @@ abstract final class StudioRuntimeCallFacts {
       'contextPlanning': ?context,
       'studioRequestBudget': ?studioRequestBudget,
       'recallPacking': ?recall,
+      'studioRecallRouting': ?routing,
     };
     // Never let NaN, infinities, unknown strings or unbounded counts reach JSON.
     return validate(candidate) == null ? const {} : Map.unmodifiable(candidate);
@@ -303,6 +311,9 @@ abstract final class StudioRuntimeCallFacts {
     final version = value[versionKey] as int;
     final context = value['contextPlanning'];
     final studioBudget = value['studioRequestBudget'];
+    final routing = version == 6
+        ? StudioRecallRouting.validate(value['studioRecallRouting'])
+        : null;
     final recall = version == 5
         ? RecordedRecallFacts.validate(value['recallPacking'])
         : null;
@@ -331,7 +342,11 @@ abstract final class StudioRuntimeCallFacts {
                           GenerationContextPlanningFacts.validate(context) ==
                               null
                     : value.length != 4))) ||
-        (version < 1 || version > 5)) {
+        (version == 6 &&
+            (value.length != 5 ||
+                routing == null ||
+                StudioRequestBudgetFacts.validate(studioBudget) == null)) ||
+        (version < 1 || version > 6)) {
       return null;
     }
     final request = value['constructedRequest'];
@@ -434,14 +449,16 @@ abstract final class StudioRuntimeCallFacts {
       'streamObservation': Map<String, Object?>.unmodifiable(stream),
       if (version == 2 || (version == 5 && context != null))
         'contextPlanning': GenerationContextPlanningFacts.validate(context)!,
-      if (version == 3 || version == 4)
+      if (version == 3 || version == 4 || version == 6)
         'studioRequestBudget': StudioRequestBudgetFacts.validate(studioBudget)!,
       'recallPacking': ?recall,
+      'studioRecallRouting': ?routing,
       'requestEvidence': 'constructed_provider_neutral_request_only',
       'contextEvidence': switch (version) {
         2 => 'recorded_prompt_builder_plan_not_provider_accounting',
         3 => 'constructed_studio_request_budget_not_provider_accounting',
         4 => 'recorded_studio_history_selection_not_provider_accounting',
+        6 => 'recorded_studio_recall_routing_not_provider_accounting',
         5 when context != null =>
           'recorded_prompt_builder_plan_not_provider_accounting',
         _ => 'constructed_message_counts_not_context_budget',

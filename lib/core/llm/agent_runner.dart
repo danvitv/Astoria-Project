@@ -18,6 +18,7 @@ import 'studio_controller_ontology.dart';
 import 'transport/llm_capture_context.dart';
 import 'diagnostics/studio_runtime_diagnostics.dart';
 import 'studio/studio_history_limiter.dart';
+import 'diagnostics/studio_recall_routing.dart';
 
 /// Thin LLM orchestrator extracted from `MemoryStudioService` (Phase 5.1,
 /// port of Marinara `agent-executor.ts` single-agent execution path).
@@ -87,6 +88,7 @@ class AgentRunner {
     Future<void> Function()? beforeSend,
     LlmCaptureContext? diagnosticContext,
     StudioHistorySelectionPlan? studioHistorySelection,
+    StudioRecallRouting? studioRecallRouting,
   }) async {
     final token = cancelToken ?? CancelToken();
     if (token.isCancelled) {
@@ -118,6 +120,7 @@ class AgentRunner {
         beforeSend: beforeSend,
         diagnosticContext: diagnosticContext,
         studioHistorySelection: studioHistorySelection,
+        studioRecallRouting: studioRecallRouting,
       );
     } catch (e) {
       if (token.isCancelled || (e is DioException && CancelToken.isCancel(e))) {
@@ -159,6 +162,7 @@ class AgentRunner {
     Future<void> Function()? beforeSend,
     LlmCaptureContext? diagnosticContext,
     StudioHistorySelectionPlan? studioHistorySelection,
+    StudioRecallRouting? studioRecallRouting,
   }) async {
     final resolved =
         preResolvedConfig ??
@@ -223,6 +227,7 @@ class AgentRunner {
       onIntermediateUpdate: onIntermediateUpdate,
       diagnosticContext: diagnosticContext,
       studioHistorySelection: studioHistorySelection,
+      studioRecallRouting: studioRecallRouting,
     );
   }
 

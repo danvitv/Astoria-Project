@@ -2,6 +2,7 @@ import '../models/studio_config.dart';
 import '../models/studio_regex.dart';
 import '../models/studio_preset_block_groups.dart';
 import 'history_assembler.dart';
+import 'diagnostics/studio_recall_routing.dart';
 import 'studio_brief_deduper.dart';
 import 'studio_controller_ontology.dart';
 import 'studio_prompt_text.dart';
@@ -56,6 +57,7 @@ class StudioMessageBuilder {
     bool isThinkController = false,
     bool isThinkingPass = false,
     void Function(StudioHistorySelectionPlan plan)? onHistorySelection,
+    void Function(StudioRecallRouting routing)? onRecallRouting,
   }) {
     final point = _blockExpander.injectionPointForRun(agent, isFinalResponse);
     final spec = StudioControllerOntology.specForAgent(agent);
@@ -107,6 +109,22 @@ class StudioMessageBuilder {
           (block) => _briefMacroRenderer.hasStudioBriefMacro(block.content),
         );
     final messages = <Map<String, dynamic>>[];
+    final recallMessages = context.messagesFor(
+      StudioContextSlot.recalledMessages,
+    );
+    final recallSource = recallMessages.length == 1
+        ? recallMessages.single
+        : null;
+    final recallPositions = <int>[];
+    void emitContext(Iterable<PromptMessage> source) {
+      for (final message in source) {
+        if (onRecallRouting != null && identical(message, recallSource)) {
+          recallPositions.add(messages.length);
+        }
+        messages.add(message.toApiMap());
+      }
+    }
+
     StudioHistorySelectionPlan? historySelection;
     List<PromptMessage> selectedHistory() {
       final existing = historySelection;
@@ -242,7 +260,7 @@ class StudioMessageBuilder {
             block.contextSlot!,
             emittedLorebookClassifications,
           );
-          messages.addAll(slotMessages.map((m) => m.toApiMap()));
+          emitContext(slotMessages);
         }
         continue;
       }
@@ -282,7 +300,7 @@ class StudioMessageBuilder {
             StudioContextSlot.dynamicContext,
             emittedLorebookClassifications,
           );
-          messages.addAll(context.dynamicContext.map((m) => m.toApiMap()));
+          emitContext(context.dynamicContext);
           emittedRuntimeDynamic = true;
         } else {
           final slot = _slotForBlockId(blockId);
@@ -293,7 +311,7 @@ class StudioMessageBuilder {
                 slot,
                 emittedLorebookClassifications,
               );
-              messages.addAll(slotMessages.map((m) => m.toApiMap()));
+              emitContext(slotMessages);
             }
           } else {
             final content = _blockExpander
@@ -451,6 +469,15 @@ class StudioMessageBuilder {
     }
     final stages = <String>{point};
     if (!isFinalResponse && !isPostProc) stages.add('specificAgent');
+    if (recallMessages.length <= 1) {
+      onRecallRouting?.call(
+        StudioRecallRouting(
+          context.diagnostics.memoryCoverage,
+          recallSource?.content,
+          List.unmodifiable(recallPositions),
+        ),
+      );
+    }
     return applyStudioRegexes(
       messages: messages,
       stages: stages,

@@ -25,6 +25,7 @@ import 'package:glaze_flutter/core/llm/studio_brief_deduper.dart';
 import 'package:glaze_flutter/core/llm/studio_brief_parser.dart';
 import 'package:glaze_flutter/core/llm/studio_message_builder.dart';
 import 'package:glaze_flutter/core/llm/studio_prompt_text.dart';
+import 'package:glaze_flutter/core/llm/history_assembler.dart';
 import 'package:glaze_flutter/core/llm/studio_stage_brief.dart';
 import 'package:glaze_flutter/core/llm/transport/chat_transport.dart';
 import 'package:glaze_flutter/core/llm/transport/chat_transport_request.dart';
@@ -153,6 +154,7 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
   int? failuresBeforeSuccess,
   String? streamScenario,
   bool finalResponse = false,
+  bool? routeRecall,
 }) async {
   final api = (await native.apiRepo.getById('runtime-studio-api'))!;
   final transport = _Transport(
@@ -198,6 +200,21 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
   );
   final preset = StudioPreset(
     id: 'runtime-preset',
+    blocks: [
+      if (routeRecall != null)
+        const StudioPresetBlock(
+          id: 'final-instruction',
+          injectionPoint: 'final',
+          content: 'Respond.',
+        ),
+      if (routeRecall == true)
+        const StudioPresetBlock(
+          id: 'final-recall',
+          injectionPoint: 'final',
+          type: StudioBlockType.context,
+          contextSlot: StudioContextSlot.recalledMessages,
+        ),
+    ],
     agents: disabled
         ? const []
         : [
@@ -230,7 +247,51 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
   try {
     final token = CancelToken();
     final PreGenPhaseResult result;
-    if (finalResponse) {
+    if (routeRecall != null) {
+      final output = await executor.runFinalGenerator(
+        agent: preset.agents.last,
+        context: const StudioContext(
+          slots: {
+            StudioContextSlot.recalledMessages: [
+              PromptMessage(role: 'system', content: 'PRIVATE_RECALL_BODY'),
+            ],
+          },
+          history: [],
+          sessionVars: {},
+          globalVars: {},
+          macroContext: MacroContext(
+            charName: _prompt,
+            charId: 'runtime-character',
+            sessionId: _session,
+          ),
+          diagnostics: StudioContextDiagnostics(
+            memoryCoverage: {
+              'rawRecall': {
+                'finalPacking': {
+                  'candidates': 3,
+                  'selected': [
+                    {'key': 'PRIVATE_RECALL_ID'},
+                  ],
+                  'reason': 'success',
+                },
+              },
+            },
+          ),
+        ),
+        apiConfig: api,
+        config: const StudioConfig(sessionId: _session),
+        studioPreset: preset,
+        priorBriefs: const [],
+        sessionId: _session,
+        cancelToken: token,
+      );
+      result = PreGenPhaseResult(
+        status: 'ok',
+        briefs: [
+          StudioStageBrief(agentId: 'final', agentName: '', brief: output.text),
+        ],
+      );
+    } else if (finalResponse) {
       final output = await runner.runAgent(
         agent: const StudioAgent(id: 'final', controllerId: 'final', order: 1),
         messages: const [
@@ -690,6 +751,55 @@ void main() {
     },
     skip: !Platform.isWindows,
   );
+
+  for (final routed in [false, true]) {
+    test(
+      'native Studio Recall preserves packing versus routing ($routed)',
+      () async {
+        await automaticSourcesTest((f) async {
+          await _seed(f.native);
+          final (_, sent) = await _recordPhase(
+            f.native,
+            fail: false,
+            routeRecall: routed,
+          );
+          expect(
+            sent.single.messages.any(
+              (m) => m['content'] == 'PRIVATE_RECALL_BODY',
+            ),
+            routed,
+          );
+          final (reader, source, fields) = await _summaries(f);
+          final page = await reader.read(
+            source,
+            reader.approvalScope(source)!,
+            nav.ReadQuery(fields.single.selection, 0, 0),
+            const nav.WorkBound(),
+          );
+          final fact = page.items.single.payload as Map<String, Object?>;
+          expect((fact['callFacts'] as Map)['studioRecallRouting'], {
+            'candidateCount': 3,
+            'packedFragmentCount': 1,
+            'packingReason': 'success',
+            'routedBlockCount': routed ? 1 : 0,
+            'unchangedBlockCount': routed ? 1 : 0,
+          });
+          expect(fact.toString(), isNot(contains('PRIVATE_RECALL_')));
+          final repo = LlmRequestCaptureRepo(f.native.db);
+          try {
+            final events = await repo.newestCallEventsForSession(_session);
+            expect(
+              events.single.payloadJson,
+              isNot(contains('PRIVATE_RECALL_')),
+            );
+            expect(await repo.newestForSession(_session), isEmpty);
+          } finally {
+            await repo.close();
+          }
+        });
+      },
+    );
+  }
 
   for (final scenario in [
     'complete',

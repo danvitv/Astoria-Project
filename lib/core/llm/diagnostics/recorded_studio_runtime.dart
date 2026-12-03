@@ -124,6 +124,10 @@ abstract final class RecordedStudioRuntime {
         _ => false,
       };
       if (!consistent) callFacts = null;
+      if (stage != 'studio.final' &&
+          callFacts?['studioRecallRouting'] != null) {
+        callFacts = null;
+      }
     }
     return {
       'finding': 'recorded_studio_runtime_outcome',

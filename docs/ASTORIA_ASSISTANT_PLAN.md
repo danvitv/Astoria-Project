@@ -332,9 +332,13 @@ packing; they do not attribute admission or inclusion to a particular word or ex
 No query terms are retained in these facts. Missing ranking fields in earlier or
 unranked calls are unknown, not zero.
 
-Remaining Recall work: pin historical ranking evidence to individual excerpts if
-needed, and cover actual routed Studio Recall separately. An ordinary Send record
-cannot attest either. End-to-end provider/device validation remains open.
+Studio Main Writer now separately records how many Recall candidates reached
+packing, how many fragments were packed, and how many dedicated Recall blocks
+were routed into the constructed request and remained unchanged. These finite
+facts use the existing Studio diagnostic read and exclude Recall text, search
+terms and excerpt IDs. They do not establish what reached the provider.
+Remaining Recall work: excerpt-level ranking evidence if needed, other Studio
+agents, and provider/device validation.
 
 For protected saved connections, **Settings → Advanced → Save Raw Recall text**
 is off by default and device-local. When enabled, the protected transport retains

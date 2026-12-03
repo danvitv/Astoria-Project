@@ -24,6 +24,7 @@ import 'diagnostics/studio_runtime_diagnostics.dart';
 import 'diagnostics/studio_runtime_call_facts.dart';
 import 'diagnostics/studio_request_budget_facts.dart';
 import 'studio/studio_history_limiter.dart';
+import 'diagnostics/studio_recall_routing.dart';
 
 /// The streaming state machine for a single Studio agent run, extracted
 /// from `AgentRunner._runAgentInner` (plan §7.1). Given an already-resolved
@@ -68,6 +69,7 @@ class AgentStreamRunner {
     void Function(String text)? onIntermediateUpdate,
     LlmCaptureContext? diagnosticContext,
     StudioHistorySelectionPlan? studioHistorySelection,
+    StudioRecallRouting? studioRecallRouting,
   }) async {
     resolved.nativeSource?.requireCurrent();
     if (resolved.savedConnectionAuth != null &&
@@ -179,6 +181,9 @@ class AgentStreamRunner {
             historySelection: studioHistorySelection,
           );
     final transport = _pickTransport(resolved.protocol);
+    final recallRouting = constructedRequestFacts != null && isFinalResponse
+        ? studioRecallRouting?.observe(request.messages)
+        : null;
     final startedAt = DateTime.now();
     final startedAtMs = startedAt.millisecondsSinceEpoch;
     Timer? idleTimer;
@@ -249,6 +254,7 @@ class AgentStreamRunner {
                   streamTermination: streamTermination,
                   callbackFinishReason: providerFinishReason,
                   studioRequestBudget: studioRequestBudget,
+                  studioRecallRouting: recallRouting,
                   transportCompletion: transportCompletion,
                 ),
         );

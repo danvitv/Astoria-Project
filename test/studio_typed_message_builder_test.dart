@@ -7,6 +7,7 @@ import 'package:glaze_flutter/core/llm/history_assembler.dart';
 import 'package:glaze_flutter/core/llm/macro_engine.dart';
 import 'package:glaze_flutter/core/llm/studio/studio_context.dart';
 import 'package:glaze_flutter/core/llm/studio/studio_history_limiter.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/studio_recall_routing.dart';
 import 'package:glaze_flutter/core/llm/studio_brief_deduper.dart';
 import 'package:glaze_flutter/core/llm/studio_agent_executor.dart';
 import 'package:glaze_flutter/core/llm/studio_brief_parser.dart';
@@ -55,6 +56,7 @@ class _CapturingAgentRunner extends AgentRunner {
     Future<void> Function()? beforeSend,
     LlmCaptureContext? diagnosticContext,
     StudioHistorySelectionPlan? studioHistorySelection,
+    StudioRecallRouting? studioRecallRouting,
   }) async {
     capturedMessages = messages;
     capturedIsFinalResponse = isFinalResponse;
@@ -91,6 +93,7 @@ class _FailedThinkRunner extends _CapturingAgentRunner {
     Future<void> Function()? beforeSend,
     LlmCaptureContext? diagnosticContext,
     StudioHistorySelectionPlan? studioHistorySelection,
+    StudioRecallRouting? studioRecallRouting,
   }) async {
     calls++;
     return const AgentRunResult(text: '');

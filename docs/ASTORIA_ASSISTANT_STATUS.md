@@ -456,6 +456,12 @@ was returned, or the write was rejected or failed. Focused tests cover a durable
 append, empty output and stale-anchor refusal. Stop's separate partial-save path
 is not attested by these events.
 
+Studio Main Writer also records Raw Recall candidate and packed-fragment counts,
+then separately counts the dedicated blocks in its constructed request and how
+many remained unchanged. Native synthetic cases verify packed-but-not-routed and
+routed paths through the approved diagnostics reader. No Recall text or excerpt
+IDs enter this Studio diagnostic, and it does not prove provider receipt.
+
 The November 2 root continuation added five immutable diagnostic checklists and
 deterministic observations over already-admitted native metadata. They introduce
 no new tools, permissions, model calls, probes or effects. Observation counts,

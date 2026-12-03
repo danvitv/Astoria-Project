@@ -8,6 +8,7 @@ import 'agent_runner.dart';
 import 'studio_brief_parser.dart';
 import 'studio_message_builder.dart';
 import 'studio/studio_history_limiter.dart';
+import 'diagnostics/studio_recall_routing.dart';
 import 'studio_stage_brief.dart';
 import 'controller_batcher.dart';
 import 'studio_turn_config_snapshot.dart';
@@ -368,6 +369,7 @@ class StudioAgentExecutor {
   }) async {
     final settings = turnConfig?.pipelineSettings ?? _readPipelineSettings();
     final emittedLorebookClassifications = <String>{};
+    StudioRecallRouting? recallRouting;
     final responseJsonSchema = <String, dynamic>{};
     StudioHistorySelectionPlan? historySelection;
     final messages = _messageBuilder.buildAgentMessages(
@@ -385,6 +387,7 @@ class StudioAgentExecutor {
       emittedLorebookClassifications: emittedLorebookClassifications,
       responseJsonSchema: responseJsonSchema,
       onHistorySelection: (plan) => historySelection = plan,
+      onRecallRouting: (routing) => recallRouting = routing,
     );
     onLorebookClassificationsBuilt?.call(emittedLorebookClassifications);
     if (reasoningPrefill != null && reasoningPrefill.trim().isNotEmpty) {
@@ -404,6 +407,7 @@ class StudioAgentExecutor {
         controllerNativeReasoning: controllerNativeReasoning,
         responseJsonSchema: responseJsonSchema,
         studioHistorySelection: historySelection,
+        studioRecallRouting: recallRouting,
         onMessagesBuilt: onMessagesBuilt,
         beforeSend: beforeSend,
         onFinalResponseUpdate: onFinalResponseUpdate,
@@ -427,6 +431,7 @@ class StudioAgentExecutor {
       beforeSend: beforeSend,
       onFinalResponseUpdate: onFinalResponseUpdate,
       studioHistorySelection: historySelection,
+      studioRecallRouting: recallRouting,
     );
   }
 
@@ -450,6 +455,7 @@ class StudioAgentExecutor {
     String? controllerNativeReasoning,
     required Map<String, dynamic> responseJsonSchema,
     StudioHistorySelectionPlan? studioHistorySelection,
+    StudioRecallRouting? studioRecallRouting,
     void Function(List<Map<String, dynamic>> messages)? onMessagesBuilt,
     Future<void> Function()? beforeSend,
     void Function(String text, String? reasoning)? onFinalResponseUpdate,
@@ -490,6 +496,7 @@ class StudioAgentExecutor {
               ),
             ),
       studioHistorySelection: studioHistorySelection,
+      studioRecallRouting: studioRecallRouting,
     );
     final combinedReasoning = combineThinkingReasoning(
       thinking,
