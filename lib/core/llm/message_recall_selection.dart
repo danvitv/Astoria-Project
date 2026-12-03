@@ -37,6 +37,8 @@ abstract final class MessageRecallSelection {
     Set<String> participantAliases = const {},
   }) {
     final querySignals = _ContinuitySignals.from(queryText, participantAliases);
+    var normalizedOnlyOverlap = 0;
+    var lexicalAdmissions = 0;
     final maxOrdinal = candidates.fold<int>(
       -1,
       (max, candidate) => math.max(max, candidate.sourceOrdinal),
@@ -59,12 +61,14 @@ abstract final class MessageRecallSelection {
       }
       if (!semanticScore.isFinite) continue;
       final continuity = querySignals.score(candidate.text);
+      if (continuity.normalizedOnlyOverlap) normalizedOnlyOverlap++;
       // Participant identity is compatibility evidence, not evidence that two
       // scenes describe the same action or situation. It may rerank a semantic
       // match, but cannot independently admit an otherwise unrelated episode.
       if (semanticScore < threshold && continuity.nonAliasScore < 0.20) {
         continue;
       }
+      if (semanticScore < threshold) lexicalAdmissions++;
       final recency = _recency(candidate.sourceOrdinal, maxOrdinal);
       // Semantic similarity remains the primary signal. Strong same-actor,
       // same-action lexical evidence can lift a source above merely topical
@@ -78,6 +82,8 @@ abstract final class MessageRecallSelection {
       ));
     }
     counters['aboveThreshold'] = scored.length;
+    counters['normalizedOnlyOverlapCandidates'] = normalizedOnlyOverlap;
+    counters['lexicalAdmissionsBelowThreshold'] = lexicalAdmissions;
     return [
       for (final item in scored)
         _match(item.candidate, item.score, item.continuity),
@@ -198,8 +204,14 @@ final class _ContinuitySignals {
   final Set<String> terms;
   final Set<String> ngrams;
   final Set<String> aliases;
+  final Map<String, Set<String>> queryForms;
 
-  const _ContinuitySignals(this.terms, this.ngrams, this.aliases);
+  const _ContinuitySignals(
+    this.terms,
+    this.ngrams,
+    this.aliases,
+    this.queryForms,
+  );
 
   factory _ContinuitySignals.from(String text, Set<String> knownAliases) {
     final lower = text.toLowerCase();
@@ -211,17 +223,18 @@ final class _ContinuitySignals {
         .expand(MessageRecallSelection._wordPattern.allMatches)
         .map((match) => _stem(match.group(0)!))
         .toSet();
-    final terms = MessageRecallSelection._wordPattern
-        .allMatches(lower)
-        .map((match) => _stem(match.group(0)!))
-        .where(
-          (term) =>
-              term.length >= 4 &&
-              !_stopwords.contains(term) &&
-              !aliasTerms.contains(term),
-        )
-        .toSet();
-    return _ContinuitySignals(terms, _ngrams(terms), aliases);
+    final forms = <String, Set<String>>{};
+    for (final match in MessageRecallSelection._wordPattern.allMatches(lower)) {
+      final word = match.group(0)!;
+      final term = _stem(word);
+      if (term.length >= 4 &&
+          !_stopwords.contains(term) &&
+          !aliasTerms.contains(term)) {
+        (forms[term] ??= {}).add(word);
+      }
+    }
+    final terms = forms.keys.toSet();
+    return _ContinuitySignals(terms, _ngrams(terms), aliases, forms);
   }
 
   _ContinuityScore score(String candidateText) {
@@ -229,11 +242,15 @@ final class _ContinuitySignals {
       return const _ContinuityScore(totalScore: 0, nonAliasScore: 0);
     }
     final lower = candidateText.toLowerCase();
-    final candidateTerms = MessageRecallSelection._wordPattern
-        .allMatches(lower)
-        .map((match) => _stem(match.group(0)!))
-        .where((term) => term.length >= 4 && !_stopwords.contains(term))
-        .toSet();
+    final candidateTerms = <String>{};
+    final exactTerms = <String>{};
+    for (final match in MessageRecallSelection._wordPattern.allMatches(lower)) {
+      final word = match.group(0)!;
+      final term = _stem(word);
+      if (term.length < 4 || _stopwords.contains(term)) continue;
+      candidateTerms.add(term);
+      if (queryForms[term]?.contains(word) == true) exactTerms.add(term);
+    }
     final termOverlap = terms.intersection(candidateTerms).length;
     final queryNgrams = ngrams;
     final candidateNgrams = _ngrams(candidateTerms);
@@ -254,6 +271,7 @@ final class _ContinuitySignals {
     return _ContinuityScore(
       totalScore: (aliasCoverage * 0.45 + nonAliasScore).clamp(0.0, 1.0),
       nonAliasScore: nonAliasScore,
+      normalizedOnlyOverlap: termOverlap > exactTerms.length,
     );
   }
 
@@ -308,8 +326,10 @@ final class _ContinuityScore {
   const _ContinuityScore({
     required this.totalScore,
     required this.nonAliasScore,
+    this.normalizedOnlyOverlap = false,
   });
 
   final double totalScore;
   final double nonAliasScore;
+  final bool normalizedOnlyOverlap;
 }

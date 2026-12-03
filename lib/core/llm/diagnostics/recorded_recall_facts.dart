@@ -2,6 +2,11 @@ import '../message_recall_result.dart';
 
 /// Counts only. Never copies the search query, source text, IDs or scores.
 abstract final class RecordedRecallFacts {
+  static const _rankingCounts = {
+    'normalizedOnlyOverlapCandidates',
+    'lexicalAdmissionsBelowThreshold',
+  };
+  static const _rankingFields = {'lexicalAntecedentAdded', ..._rankingCounts};
   static const _packingReasons = {
     'success',
     'legacyContent',
@@ -22,10 +27,19 @@ abstract final class RecordedRecallFacts {
     required int? requestMessageIndex,
   }) {
     final retrieval = recall is Map ? recall : const <String, Object?>{};
+    final rawCounters = retrieval['counters'];
+    final counters = rawCounters is Map
+        ? rawCounters
+        : const <String, Object?>{};
+    final antecedent = counters['lexicalAntecedentAdded'];
     final selected = packing['selected'];
     return validate({
       'retrievalOutcome': retrieval['reason'] ?? 'not_recorded',
       'retrievedCandidates': retrieval['candidateCount'],
+      if (antecedent == 0 || antecedent == 1)
+        'lexicalAntecedentAdded': antecedent == 1,
+      for (final key in _rankingCounts)
+        if (_count(counters[key])) key: counters[key],
       'packingOutcome': packing['reason'],
       'packingCandidates': packing['candidates'],
       'alreadyVisibleExcluded': packing['visibleRejected'],
@@ -43,8 +57,16 @@ abstract final class RecordedRecallFacts {
   }
 
   static Map<String, Object?>? validate(Object? value) {
-    if (value is! Map<String, Object?> ||
-        (value.length != 8 && value.length != 9)) {
+    if (value is! Map<String, Object?>) return null;
+    final baseLength = value.keys
+        .where((key) => !_rankingFields.contains(key))
+        .length;
+    if ((baseLength != 8 && baseLength != 9) ||
+        (value.containsKey('lexicalAntecedentAdded') &&
+            value['lexicalAntecedentAdded'] is! bool) ||
+        _rankingCounts.any(
+          (key) => value.containsKey(key) && !_count(value[key]),
+        )) {
       return null;
     }
     final retrieval = value['retrievalOutcome'];
@@ -56,7 +78,7 @@ abstract final class RecordedRecallFacts {
     final selected = value['selectedBeforeTransforms'];
     final block = value['assembledBlock'];
     final index = value['requestMessageIndex'];
-    if (value.length == 9 &&
+    if (baseLength == 9 &&
         (!value.containsKey('requestMessageIndex') ||
             (index != null &&
                 (block == 'absent' ||

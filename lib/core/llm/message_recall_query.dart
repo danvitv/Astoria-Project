@@ -63,21 +63,33 @@ abstract final class MessageRecallQuery {
   static String lexicalContinuity({
     required String currentText,
     List<ChatMessage> history = const [],
+  }) => lexicalContinuityWithEvidence(
+    currentText: currentText,
+    history: history,
+  ).text;
+
+  static ({String text, bool antecedentAdded}) lexicalContinuityWithEvidence({
+    required String currentText,
+    List<ChatMessage> history = const [],
   }) {
     final current = project('user', currentText);
-    if (current.isEmpty || !_looksLikeCorrection(current)) return current;
+    final unchanged = (text: current, antecedentAdded: false);
+    if (current.isEmpty || !_looksLikeCorrection(current)) return unchanged;
 
     final eligible = history.reversed.where(_eligible).iterator;
-    if (!eligible.moveNext()) return current;
+    if (!eligible.moveNext()) return unchanged;
     if (eligible.current.role == 'user' &&
         eligible.current.content == currentText &&
         !eligible.moveNext()) {
-      return current;
+      return unchanged;
     }
-    if (eligible.current.role != 'assistant') return current;
+    if (eligible.current.role != 'assistant') return unchanged;
     final antecedent = project('assistant', eligible.current.content);
-    if (antecedent.isEmpty) return current;
-    return '$current\n\nassistant: ${_bounded(antecedent, _recentChars)}';
+    if (antecedent.isEmpty) return unchanged;
+    return (
+      text: '$current\n\nassistant: ${_bounded(antecedent, _recentChars)}',
+      antecedentAdded: true,
+    );
   }
 
   static bool _eligible(ChatMessage message) =>

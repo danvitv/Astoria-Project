@@ -609,6 +609,7 @@ class PromptPayloadBuilder {
         recallResult = MessageRecallResult(
           reason: MessageRecallReason.cancelled,
           query: recallResult.query,
+          counters: recallResult.counters,
         );
       }
       throwIfAborted();
@@ -632,6 +633,7 @@ class PromptPayloadBuilder {
           recallResult = MessageRecallResult(
             reason: MessageRecallReason.cancelled,
             query: recallResult.query,
+            counters: recallResult.counters,
           );
         }
         final sourceClocks = recallState == null

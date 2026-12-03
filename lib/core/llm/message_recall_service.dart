@@ -148,16 +148,17 @@ class MessageRecallService {
       if (queryChunks.any((chunk) => chunk.vector.length != queryDim)) {
         return finish(MessageRecallReason.dimensionMismatch);
       }
+      final lexical = MessageRecallQuery.lexicalContinuityWithEvidence(
+        currentText: currentText,
+        history: recentHistory,
+      );
       var ranked = await rank(
         RecallRankingInput(
           prepared.candidates,
           queryChunks.map((chunk) => chunk.vector).toList(),
           threshold,
           counters,
-          queryText: MessageRecallQuery.lexicalContinuity(
-            currentText: currentText,
-            history: recentHistory,
-          ),
+          queryText: lexical.text,
           participantAliases: participantAliases,
         ),
       );
@@ -165,6 +166,7 @@ class MessageRecallService {
       // may change while its synchronous CPU job is executing.
       if (aborted()) return finish(MessageRecallReason.cancelled);
       counters.addAll(ranked.counters);
+      counters['lexicalAntecedentAdded'] = lexical.antecedentAdded ? 1 : 0;
       final hasExplicitParticipantAlias = participantAliases.any(
         (alias) => _containsWhole(currentText, alias),
       );

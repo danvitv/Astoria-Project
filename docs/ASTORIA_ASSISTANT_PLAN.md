@@ -312,6 +312,15 @@ is attested; missing, oversized or older captures are not reconstructed from
 current settings. Transport modes that merge or reorder messages keep the packing
 summary but do not expose a guessed capture position. Studio requests are not included.
 
+New calls also record whether the correction heuristic added the preceding assistant
+reply to the lexical reranking input (not the embedding query), how many scored
+candidates had a Russian-normalized term overlap without an exact form for that
+term, and how many were provisionally admitted below the semantic cutoff by lexical
+evidence. These counts are measured before indexed source verification and prompt
+packing; they do not attribute admission or inclusion to a particular word or excerpt.
+No query terms are retained in these facts. Missing ranking fields in earlier or
+unranked calls are unknown, not zero.
+
 For protected saved connections, **Settings → Advanced → Save Raw Recall text**
 is off by default and device-local. When enabled, the protected transport retains
 only the redacted Recall fragment, not the rest of the request or its response
