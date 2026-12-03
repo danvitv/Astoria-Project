@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../shared/theme/built_in_themes.dart';
+import '../../core/state/native_recall_capture_provider.dart';
 import '../../shared/theme/theme_provider.dart';
 import 'app_settings_provider.dart';
 
@@ -16,6 +17,7 @@ import 'app_settings_provider.dart';
 /// it would drop the user into a language they may not read, and the
 /// lorebook-build prompts, which are user-written text rather than a toggle.
 Future<void> resetGlazeSettings(WidgetRef ref) async {
+  await ref.read(nativeRecallCaptureProvider.notifier).setEnabled(false);
   final settings = ref.read(appSettingsProvider).value ?? const AppSettings();
   const defaults = AppSettings();
 

@@ -19,6 +19,8 @@ final class PromptCaptureView {
   final Map<String, dynamic> event;
   final List<LlmCallEventRow> callEvents;
 
+  bool get isProtectedRecall => event['protectedRecallCaptureVersion'] == 1;
+
   LlmCallEventRow? get transportOutcome {
     for (final item in callEvents) {
       if (item.attempt == row.attempt && item.kind.startsWith('transport_')) {
@@ -56,6 +58,14 @@ final class PromptCaptureView {
   ];
 
   List<Map<String, dynamic>> get messages {
+    if (isProtectedRecall) {
+      final text = event['recallText'];
+      return text is String
+          ? [
+              {'role': 'system', 'content': text},
+            ]
+          : const [];
+    }
     final value = request['messages'];
     if (value is! List) return const [];
     return [

@@ -298,6 +298,28 @@ native Source4 file path, result-envelope secret scan, stale-snapshot refusal an
 existing sync merge/collision suite pass; live cloud sync and full model Send remain
 unverified for this slice. No definition slot or mutation authority was added.
 
+Fourth slice: ordinary Send with a preset records a finite Raw Recall summary in its retained
+main-call diagnostics. With existing read consent, Astoria can separate retrieval
+outcome and candidate counts from exclusions, fragments selected before transforms,
+and whether the actual Recall block was absent, unchanged or transformed in the
+locally assembled prompt. No query, source IDs, scores or excerpt text are added
+to the summary. The separate **Raw Recall evidence and captured text** section
+lets Astoria search and quote the actual saved block with existing read consent.
+The reader requires an exact session/run/call/attempt link to a non-truncated
+sanitized capture and the recorded prompt position. It reads the block without
+loading the rest of the request or the response into Dart. No provider receipt
+is attested; missing, oversized or older captures are not reconstructed from
+current settings. Transport modes that merge or reorder messages keep the packing
+summary but do not expose a guessed capture position. Studio requests are not included.
+
+For protected saved connections, **Settings → Advanced → Save Raw Recall text**
+is off by default and device-local. When enabled, the protected transport retains
+only the redacted Recall fragment, not the rest of the request or its response
+in this capture. It uses the existing request history and retention limits. The
+Requests inspector labels it as a fragment; Astoria still needs separate read
+consent. Turning it off stops new captures, not access to existing records. The
+fragment attests local prompt assembly, not the raw provider body or receipt.
+
 ### 3. Extended actions and conditional Undo — separate bounded slices
 
 Remaining scope includes roleplay session/message operations, composite deletions,

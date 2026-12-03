@@ -73,6 +73,17 @@ final class _NativeWirePlan {
       schema: frozenSchema,
     );
     final mode = PromptPostProcessing.normalize(request.promptPostProcessing);
+    final recallIndex = input.nativeRecallCaptureIndex;
+    if (mode == PromptPostProcessing.none &&
+        recallIndex != null &&
+        recallIndex >= 0 &&
+        recallIndex < request.messages.length) {
+      final message = request.messages[recallIndex];
+      final text = message['content'];
+      if (message['role'] == 'system' && text is String) {
+        recallFragment = (index: recallIndex, text: text);
+      }
+    }
     if (mode != PromptPostProcessing.none) {
       request = request.withMessages(
         postProcessPrompt(
@@ -178,6 +189,7 @@ final class _NativeWirePlan {
   late final String bodyJson;
   late final Map<String, dynamic>? schema;
   late String? prefill;
+  ({int index, String text})? recallFragment;
 }
 
 ChatTransportRequest _nativeKeyedCopy(
@@ -227,7 +239,7 @@ ChatTransportRequest _nativeKeyedCopy(
   useSystemInstruction: input.useSystemInstruction,
   extraRequestParameters: input.extraRequestParameters,
   // Retain metadata so the UNCHANGED private text plan can refuse capture input.
-  // The new general wire never installs diagnostic capture behavior.
+  // The opt-in Recall fragment is handled by the native job, not the keyed copy.
   captureContext: input.captureContext,
   completionMetadataSink: input.completionMetadataSink,
 );

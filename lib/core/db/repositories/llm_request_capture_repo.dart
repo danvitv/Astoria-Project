@@ -55,7 +55,7 @@ final class LlmRequestCaptureRepo
     if (_closed) return Future<void>.value();
     final write = _chain.then((_) => _record(event));
     _chain = write.catchError((Object error) {
-      debugPrint('[LlmRequestCapture] persistence failed: $error');
+      debugPrint('[LlmRequestCapture] persistence failed (details omitted)');
     });
     return _chain;
   }
@@ -65,7 +65,7 @@ final class LlmRequestCaptureRepo
     if (_closed) return Future<void>.value();
     final write = _chain.then((_) => _recordCallEvent(event));
     _chain = write.catchError((Object error) {
-      debugPrint('[LlmCallEventCapture] persistence failed: $error');
+      debugPrint('[LlmCallEventCapture] persistence failed (details omitted)');
     });
     return _chain;
   }
@@ -157,7 +157,7 @@ final class LlmRequestCaptureRepo
         LlmRequestCaptureRowsCompanion(messageId: Value(messageId)),
       );
     } catch (error) {
-      debugPrint('[LlmRequestCapture] turn binding failed: $error');
+      debugPrint('[LlmRequestCapture] turn binding failed (details omitted)');
     }
   }
 
@@ -279,7 +279,7 @@ final class LlmRequestCaptureRepo
         await _trimGlobal();
       });
     } catch (error) {
-      debugPrint('[LlmRequestCapture] persistence failed: $error');
+      debugPrint('[LlmRequestCapture] persistence failed (details omitted)');
     }
   }
 
@@ -317,7 +317,7 @@ final class LlmRequestCaptureRepo
             ),
           );
     } catch (error) {
-      debugPrint('[LlmCallEventCapture] persistence failed: $error');
+      debugPrint('[LlmCallEventCapture] persistence failed (details omitted)');
     }
   }
 

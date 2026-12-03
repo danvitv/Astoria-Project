@@ -512,9 +512,11 @@ extension _NavApplication on SupportSourceNavigationRepo {
       if (table.diagnostic) ...{
         'retention': 'bounded_saved_diagnostic_only',
         'missingRows': 'not_proof_of_eviction',
-        'historicalPrompt': table.table == 'llm_request_capture_rows'
-            ? 'actual_sanitized_transport_capture_may_be_truncated'
-            : 'not_proven_by_this_record',
+        'historicalPrompt': table.table != 'llm_request_capture_rows'
+            ? 'not_proven_by_this_record'
+            : row['protocol'] == 'protected_recall'
+            ? 'protected_recall_fragment_only'
+            : 'actual_sanitized_transport_capture_may_be_truncated',
       },
     };
     final result = <nav.DataRecord>[];
@@ -539,6 +541,45 @@ extension _NavApplication on SupportSourceNavigationRepo {
           label: label.length <= 120 ? label : table.title,
         ),
       );
+    }
+
+    if (table.section == 'rawRecall') {
+      if (unavailable != null) {
+        emit(values['projectionStatus'], 'projectionStatus');
+        return result;
+      }
+      final generation = RecordedGenerationRuntime.fromColumns(row);
+      final callFacts = generation?['callFacts'];
+      final packing = callFacts is Map ? callFacts['recallPacking'] : null;
+      if (packing is! Map<String, Object?>) return result;
+      final raw = row['_capturedRecallText'];
+      final text =
+          packing['requestMessageIndex'] is int &&
+              raw is String &&
+              raw.trim().isNotEmpty
+          ? _projectComplete(raw)
+          : null;
+      final summary = {
+        'finding': 'recorded_raw_recall',
+        'recordedAtEpochMillis': row['created_at_ms'],
+        'recallPacking': packing,
+        'capturedTextStatus': text != null
+            ? row['_captureProtocol'] == 'protected_recall'
+                  ? 'linked_sanitized_protected_recall_fragment'
+                  : 'linked_sanitized_transport_capture'
+            : packing['assembledBlock'] == 'absent'
+            ? 'not_assembled'
+            : packing['requestMessageIndex'] == null
+            ? 'unknown_no_exact_capture_position'
+            : 'unknown_capture_missing_truncated_or_out_of_bounds',
+        'providerReceipt': 'not_attested',
+      };
+      final encoded = jsonEncode(summary);
+      if (_projectionPolicy!.redactText(encoded) == encoded) {
+        emit(summary, 'recordedRawRecall');
+        if (text != null) emit(text, 'capturedRawRecallText');
+      }
+      return result;
     }
 
     if (table.section == 'memoryConsolidationJobs' && unavailable == null) {

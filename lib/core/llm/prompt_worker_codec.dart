@@ -172,6 +172,7 @@ PromptResult deserializeResult(Map<String, dynamic> json) {
     memoryCoverage: Map<String, dynamic>.from(
       json['memoryCoverage'] as Map? ?? {},
     ),
+    recordedRecallFacts: json['recordedRecallFacts'] as Map<String, Object?>?,
     exactLorebookManifest: json['exactLorebookManifest'] is Map
         ? ExactLorebookManifest.fromJson(
             Map<String, dynamic>.from(json['exactLorebookManifest'] as Map),
@@ -323,6 +324,7 @@ Map<String, dynamic> serializeResult(PromptResult r) => {
   'triggeredMemories': r.triggeredMemories.map((t) => t.toJson()).toList(),
   'memoryCoverage': r.memoryCoverage,
   'exactLorebookManifest': r.exactLorebookManifest?.toJson(),
+  'recordedRecallFacts': ?r.recordedRecallFacts,
 };
 
 Map<String, dynamic>? serializeMemorySelection(MemorySelection? selection) {

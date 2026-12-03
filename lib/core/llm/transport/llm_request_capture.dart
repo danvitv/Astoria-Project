@@ -67,6 +67,56 @@ class LlmRequestCapture {
 
   static bool get hasSink => sink != null;
 
+  /// Local-only fragment, NOT a full transport capture. No request DTO or
+  /// credential is accepted. The native job supplies its bound redactor.
+  static void recordProtectedRecall({
+    required LlmCaptureContext context,
+    required String text,
+    required int index,
+    required SecretRedactor redactor,
+    required bool Function() isAllowed,
+  }) {
+    const maxBytes = 32768;
+    if (!hasSink ||
+        context.stage != 'main' ||
+        context.attempt != 1 ||
+        index < 0 ||
+        index >= 514 ||
+        text.length > maxBytes ||
+        text.trim().isEmpty ||
+        utf8.encode(text).length > maxBytes) {
+      return;
+    }
+    final sanitizer = _CaptureSanitizer(redactor);
+    final safeText = sanitizer.redactText(text);
+    final safeContext = _sanitizeContext(context, sanitizer);
+    if (sanitizer.truncated ||
+        safeText.contains(SecretRedactor.limited) ||
+        utf8.encode(safeText).length > maxBytes ||
+        safeContext == null ||
+        safeContext.sessionId != context.sessionId ||
+        safeContext.pipelineRunId != context.pipelineRunId ||
+        safeContext.callId != context.callId ||
+        safeContext.stage != context.stage ||
+        !isAllowed()) {
+      return;
+    }
+    dispatch(
+      LlmRequestCaptureEvent(
+        sequence: _sequence++,
+        createdAt: DateTime.now().toUtc(),
+        protocol: 'protected_recall',
+        context: safeContext,
+        request: Map.unmodifiable({
+          'protectedRecallCaptureVersion': 1,
+          'recallMessageIndex': index,
+          'recallText': safeText,
+        }),
+        truncated: false,
+      ),
+    );
+  }
+
   static LlmRequestCaptureEvent build(
     ChatTransportRequest request, {
     String? protocol,

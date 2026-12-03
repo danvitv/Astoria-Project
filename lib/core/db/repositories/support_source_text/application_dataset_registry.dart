@@ -56,6 +56,36 @@ const _diagnosticIdentityValid =
     "typeof(t.pipeline_run_id)='text' AND length(t.pipeline_run_id)>0 AND "
     "typeof(t.call_id)='text' AND length(t.call_id)>0 AND "
     "typeof(t.attempt)='integer' AND t.attempt BETWEEN 1 AND 3)";
+
+// Exact native session/run/call/attempt join; JSON supplies only an array
+// offset, never a SQL expression. Neither the full capture nor its identifiers
+// cross this projection. The Dart reader independently validates the facts.
+const _diagnosticRecallIndex = '''CASE WHEN octet_length(t.payload_json)<=8192
+  AND json_valid(t.payload_json) THEN
+  CASE WHEN json_extract(t.payload_json,'\$.recallPacking.requestMessageIndex')
+    BETWEEN 0 AND 4095
+    AND json_type(t.payload_json,'\$.recallPacking.requestMessageIndex')='integer'
+  THEN json_extract(t.payload_json,'\$.recallPacking.requestMessageIndex') END END''';
+const _diagnosticRecallText =
+    '''(SELECT CASE
+  WHEN c.truncated=0 AND octet_length(c.event_json)<=1048576
+    AND json_valid(c.event_json) THEN
+    CASE WHEN c.protocol='protected_recall' THEN
+      CASE WHEN json_type(c.event_json,'\$.recallMessageIndex')='integer'
+        AND json_extract(c.event_json,'\$.protectedRecallCaptureVersion')=1
+        AND json_extract(c.event_json,'\$.recallMessageIndex')=($_diagnosticRecallIndex)
+        AND json_type(c.event_json,'\$.recallText')='text'
+        AND octet_length(json_extract(c.event_json,'\$.recallText'))<=32768
+      THEN json_extract(c.event_json,'\$.recallText') END
+    WHEN json_type(c.event_json,'\$.messages['||($_diagnosticRecallIndex)||'].content')='text'
+      AND json_extract(c.event_json,'\$.messages['||($_diagnosticRecallIndex)||'].role')='system'
+      AND octet_length(json_extract(c.event_json,'\$.messages['||($_diagnosticRecallIndex)||'].content'))<=32768
+    THEN json_extract(c.event_json,'\$.messages['||($_diagnosticRecallIndex)||'].content') END
+  END FROM llm_request_capture_rows c WHERE c.rowid=$_diagnosticRequestRow
+    AND substr(t.pipeline_run_id,1,8)='turn:v2:'
+    AND length(t.pipeline_run_id)=40
+    AND t.call_id='call:main:v2:'||substr(t.pipeline_run_id,9)
+    AND ($_diagnosticRecallIndex) IS NOT NULL)''';
 const _diagnosticPhaseRow =
     '''(SELECT CASE WHEN count(*)=1 AND min(matches)=1 THEN min(rowid) END
   FROM (SELECT e.rowid,
@@ -357,6 +387,24 @@ const _applicationDatasets = [
           '_diagnosticRequestRow': _diagnosticRequestRow,
           '_diagnosticIdentityValid': _diagnosticIdentityValid,
           '_diagnosticPhaseRow': _diagnosticPhaseRow,
+        },
+      ),
+      _ApplicationTable(
+        'rawRecall',
+        'Raw Recall evidence and captured text',
+        'llm_call_event_rows',
+        'created_at_ms,stage,attempt,kind,status,status_code,parser_name,parser_code,parser_detail,truncated',
+        session: 'session_id',
+        diagnostic: true,
+        visible: "t.stage='main' AND t.attempt=1",
+        expressions: {
+          'payload_json':
+              'CASE WHEN octet_length(t.payload_json)<=8192 THEN t.payload_json END',
+          '_diagnosticIdentityValid': _diagnosticIdentityValid,
+          '_diagnosticRequestRow': _diagnosticRequestRow,
+          '_capturedRecallText': _diagnosticRecallText,
+          '_captureProtocol':
+              '(SELECT c.protocol FROM llm_request_capture_rows c WHERE c.rowid=$_diagnosticRequestRow)',
         },
       ),
       _ApplicationTable(

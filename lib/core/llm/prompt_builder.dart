@@ -14,6 +14,7 @@ import 'game_time.dart';
 import 'history_assembler.dart';
 import 'context_calculator.dart';
 import 'history_trim.dart';
+import 'diagnostics/recorded_recall_facts.dart';
 import 'lorebook_scanner.dart';
 import 'prompt_block_resolver.dart';
 import 'prompt_regex_applicator.dart';
@@ -997,8 +998,9 @@ PromptResult _assembleMessages({
         maxTokens: payload.recalledMessagesMaxTokens,
       );
   final recalledMessagesContent = recallResolution.content;
+  PromptMessage? injectedRecall;
   if (recalledMessagesContent != null && recalledMessagesContent.isNotEmpty) {
-    injectRecalledMessagesBlock(
+    injectedRecall = injectRecalledMessagesBlock(
       messages,
       attributionBlocks,
       recalledMessagesContent,
@@ -1089,6 +1091,14 @@ PromptResult _assembleMessages({
     globalVars: currentGlobalVars,
   );
 
+  // Regex application preserves order but replaces the message objects. Locate
+  // the actual injected block, not a preset block with a matching label or ID.
+  final recallIndex = injectedRecall == null
+      ? -1
+      : finalMessages.indexWhere((message) => message.isInjectedRawRecall);
+  final finalRecall = recallIndex < 0
+      ? null
+      : finalMessagesWithRegex[recallIndex];
   final finalMemoryCoverage = finalizeMemoryCoverage(
     recallResolution.withCoverage(payload.memoryCoverage),
     finalMemorySelection,
@@ -1121,6 +1131,18 @@ PromptResult _assembleMessages({
         ),
     triggeredMemories: finalTriggeredMemories,
     memoryCoverage: finalMemoryCoverage,
+    recordedRecallFacts: RecordedRecallFacts.fromPacking(
+      recall: payload.memoryCoverage['rawRecall'],
+      packing: recallResolution.diagnostics,
+      originalBlock: injectedRecall?.content,
+      finalBlock: finalRecall?.toApiMap()['content'] as String?,
+      requestMessageIndex: finalRecall?.includedInApiMessages == true
+          ? finalMessagesWithRegex
+                .take(recallIndex)
+                .where((message) => message.includedInApiMessages)
+                .length
+          : null,
+    ),
   );
 }
 

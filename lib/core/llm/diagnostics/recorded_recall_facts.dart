@@ -1,0 +1,98 @@
+import '../message_recall_result.dart';
+
+/// Counts only. Never copies the search query, source text, IDs or scores.
+abstract final class RecordedRecallFacts {
+  static const _packingReasons = {
+    'success',
+    'legacyContent',
+    'empty',
+    'invalidLimits',
+  };
+  static const _blockStates = {
+    'present_unchanged',
+    'present_transformed',
+    'absent',
+  };
+
+  static Map<String, Object?>? fromPacking({
+    required Object? recall,
+    required Map<String, dynamic> packing,
+    required String? originalBlock,
+    required String? finalBlock,
+    required int? requestMessageIndex,
+  }) {
+    final retrieval = recall is Map ? recall : const <String, Object?>{};
+    final selected = packing['selected'];
+    return validate({
+      'retrievalOutcome': retrieval['reason'] ?? 'not_recorded',
+      'retrievedCandidates': retrieval['candidateCount'],
+      'packingOutcome': packing['reason'],
+      'packingCandidates': packing['candidates'],
+      'alreadyVisibleExcluded': packing['visibleRejected'],
+      'duplicatesExcluded': packing['duplicates'],
+      'selectedBeforeTransforms': selected is List ? selected.length : null,
+      'requestMessageIndex': finalBlock == null || finalBlock.trim().isEmpty
+          ? null
+          : requestMessageIndex,
+      'assembledBlock': finalBlock == null || finalBlock.trim().isEmpty
+          ? 'absent'
+          : finalBlock == originalBlock
+          ? 'present_unchanged'
+          : 'present_transformed',
+    });
+  }
+
+  static Map<String, Object?>? validate(Object? value) {
+    if (value is! Map<String, Object?> ||
+        (value.length != 8 && value.length != 9)) {
+      return null;
+    }
+    final retrieval = value['retrievalOutcome'];
+    final retrieved = value['retrievedCandidates'];
+    final packing = value['packingOutcome'];
+    final candidates = value['packingCandidates'];
+    final visible = value['alreadyVisibleExcluded'];
+    final duplicates = value['duplicatesExcluded'];
+    final selected = value['selectedBeforeTransforms'];
+    final block = value['assembledBlock'];
+    final index = value['requestMessageIndex'];
+    if (value.length == 9 &&
+        (!value.containsKey('requestMessageIndex') ||
+            (index != null &&
+                (block == 'absent' ||
+                    index is! int ||
+                    index < 0 ||
+                    index >= 4096)))) {
+      return null;
+    }
+    if (retrieval == 'not_recorded'
+        ? !value.containsKey('retrievedCandidates') || retrieved != null
+        : !MessageRecallReason.values.any(
+                (reason) => reason.name == retrieval,
+              ) ||
+              !_count(retrieved)) {
+      return null;
+    }
+    if (!_packingReasons.contains(packing) ||
+        !_blockStates.contains(block) ||
+        candidates is! int ||
+        !_count(candidates) ||
+        visible is! int ||
+        !_count(visible) ||
+        duplicates is! int ||
+        !_count(duplicates) ||
+        selected is! int ||
+        !_count(selected) ||
+        visible + duplicates + selected > candidates ||
+        (packing == 'success') != (selected > 0) ||
+        (packing == 'legacyContent' && candidates != 0) ||
+        ((packing == 'invalidLimits' || packing == 'empty') &&
+            block != 'absent')) {
+      return null;
+    }
+    return Map<String, Object?>.unmodifiable(value);
+  }
+
+  static bool _count(Object? value) =>
+      value is int && value >= 0 && value <= 16777216;
+}

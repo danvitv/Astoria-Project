@@ -12,6 +12,7 @@ class PromptResult {
   final List<TriggeredEntry> triggeredMemories;
   final Map<String, dynamic> memoryCoverage;
   final ExactLorebookManifest? exactLorebookManifest;
+  final Map<String, Object?>? recordedRecallFacts;
 
   const PromptResult({
     required this.messages,
@@ -22,6 +23,7 @@ class PromptResult {
     this.triggeredMemories = const [],
     this.memoryCoverage = const {},
     this.exactLorebookManifest,
+    this.recordedRecallFacts,
   });
 
   Map<String, dynamic> toJson() => {
@@ -33,6 +35,7 @@ class PromptResult {
     'triggeredMemories': triggeredMemories.map((t) => t.toJson()).toList(),
     'memoryCoverage': memoryCoverage,
     'exactLorebookManifest': exactLorebookManifest?.toJson(),
+    'recordedRecallFacts': ?recordedRecallFacts,
   };
 
   factory PromptResult.fromJson(Map<String, dynamic> json) => PromptResult(
@@ -53,6 +56,7 @@ class PromptResult {
     memoryCoverage: Map<String, dynamic>.from(
       json['memoryCoverage'] as Map? ?? {},
     ),
+    recordedRecallFacts: json['recordedRecallFacts'] as Map<String, Object?>?,
     exactLorebookManifest: json['exactLorebookManifest'] is Map
         ? ExactLorebookManifest.fromJson(
             Map<String, dynamic>.from(json['exactLorebookManifest'] as Map),

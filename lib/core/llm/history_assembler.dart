@@ -164,6 +164,8 @@ class PromptMessage {
   final String? blockName;
   final String? sourceMessageId;
   final String? reasoningContent;
+  // Assembly-only provenance; never serialized or sent to the provider.
+  final bool isInjectedRawRecall;
 
   /// Every attachment carried by the message, in the order they were
   /// attached. A message can hold several (the composer takes up to
@@ -184,11 +186,15 @@ class PromptMessage {
     this.blockName,
     this.sourceMessageId,
     this.reasoningContent,
+    this.isInjectedRawRecall = false,
     this.imagePaths = const [],
     this.sendEmptyBlock = false,
   });
 
   bool get hasImage => imagePaths.any((path) => path.isNotEmpty);
+
+  bool get includedInApiMessages =>
+      content.trim().isNotEmpty || hasImage || sendEmptyBlock;
 
   /// The first attachment, for the callers that only ever show one.
   String? get imagePath {
@@ -266,12 +272,7 @@ List<Map<String, dynamic>> buildApiMessages(
   int reasoningHistoryCount = 0,
 }) {
   final included = messages
-      .where(
-        (message) =>
-            message.content.trim().isNotEmpty ||
-            message.hasImage ||
-            message.sendEmptyBlock,
-      )
+      .where((message) => message.includedInApiMessages)
       .toList();
   final result = included.map((message) => message.toApiMap()).toList();
   if (reasoningHistoryCount == 0 || reasoningHistoryCount < -1) return result;

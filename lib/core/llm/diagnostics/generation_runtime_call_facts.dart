@@ -6,7 +6,7 @@ import 'studio_runtime_call_facts.dart';
 
 /// Provider-neutral request and callback facts shared by ordinary and Studio
 /// generation. The persisted envelope keeps its historical Studio version key:
-/// v1 remains readable, while v2 adds only validated context-planning counts.
+/// Older versions remain readable; v5 adds finite ordinary Recall observations.
 abstract final class GenerationRuntimeCallFacts {
   static Map<String, Object?> constructedRequest(
     ChatTransportRequest request,
@@ -24,6 +24,7 @@ abstract final class GenerationRuntimeCallFacts {
     String? streamTermination,
     String? callbackFinishReason,
     Map<String, Object?>? contextPlanning,
+    Map<String, Object?>? recallPacking,
     ChatTransportCompletionMetadata? transportCompletion,
   }) => StudioRuntimeCallFacts.payload(
     request: request,
@@ -37,6 +38,7 @@ abstract final class GenerationRuntimeCallFacts {
     streamTermination: streamTermination,
     callbackFinishReason: callbackFinishReason,
     contextPlanning: contextPlanning,
+    recallPacking: recallPacking,
     transportCompletion: transportCompletion,
   );
 

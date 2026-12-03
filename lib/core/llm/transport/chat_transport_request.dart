@@ -114,6 +114,11 @@ class ChatTransportRequest {
   /// Diagnostic-only identity. It is never serialized into a provider body.
   final LlmCaptureContext? captureContext;
 
+  // Local protected transport diagnostics only; never serialized or copied
+  // into a credential-bearing request.
+  final int? nativeRecallCaptureIndex;
+  final bool Function()? nativeRecallCaptureAllowed;
+
   /// Runtime-only finite completion observation. Never serialized into a
   /// provider request or persisted directly.
   final void Function(ChatTransportCompletionMetadata metadata)?
@@ -173,6 +178,8 @@ class ChatTransportRequest {
     this.useSystemInstruction = true,
     this.extraRequestParameters = const [],
     this.captureContext,
+    this.nativeRecallCaptureIndex,
+    this.nativeRecallCaptureAllowed,
     this.completionMetadataSink,
   });
 
@@ -191,6 +198,8 @@ class ChatTransportRequest {
     String? charName,
     String? userName,
     LlmCaptureContext? captureContext,
+    int? nativeRecallCaptureIndex,
+    bool Function()? nativeRecallCaptureAllowed,
     SavedConnectionAuth? savedConnectionAuth,
     bool Function()? nativeSourceIsCurrent,
     void Function(ChatTransportCompletionMetadata metadata)?
@@ -235,6 +244,8 @@ class ChatTransportRequest {
     useSystemInstruction: apiConfig.useSystemInstruction,
     extraRequestParameters: apiConfig.extraRequestParameters,
     captureContext: captureContext,
+    nativeRecallCaptureIndex: nativeRecallCaptureIndex,
+    nativeRecallCaptureAllowed: nativeRecallCaptureAllowed,
     completionMetadataSink: completionMetadataSink,
   );
 

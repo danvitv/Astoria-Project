@@ -1,6 +1,6 @@
 part of 'native_provider_transport.dart';
 
-/// Independent native generation job: no shared Dio/logger/parser/retry/capture.
+/// Independent native generation job; never uses the full request logger.
 final class _NativeWireJob {
   _NativeWireJob({
     required this.factory,
@@ -139,7 +139,8 @@ final class _NativeWireJob {
         ),
       )..httpClientAdapter = adapter;
       _dio = dio;
-      // No interceptors, default platform adapter, captures, cookies or cache.
+      // Never pass the native plan, endpoint, headers or body to diagnostics.
+      _captureRecall(plan.recallFragment, redactor, binding);
       check();
       final response = await dio.post<ResponseBody>(
         plan.uri.toString(),
@@ -274,6 +275,35 @@ final class _NativeWireJob {
       }
       _fence?.retire();
       settled.complete();
+    }
+  }
+
+  void _captureRecall(
+    ({int index, String text})? fragment,
+    SecretRedactor Function() redactor,
+    NativeProviderDispatchBinding binding,
+  ) {
+    final consent = request.nativeRecallCaptureAllowed;
+    final context = request.captureContext;
+    if (fragment == null ||
+        consent == null ||
+        context == null ||
+        !LlmRequestCapture.hasSink) {
+      return;
+    }
+    try {
+      bool allowed() =>
+          consent() && _nativeCurrent(current) && binding.isCurrent;
+      if (!allowed()) return;
+      LlmRequestCapture.recordProtectedRecall(
+        context: context,
+        text: fragment.text,
+        index: fragment.index,
+        redactor: redactor(),
+        isAllowed: allowed,
+      );
+    } catch (_) {
+      // Optional diagnostics must never interfere with dispatch or log a cause.
     }
   }
 

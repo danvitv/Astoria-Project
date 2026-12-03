@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/shell/desktop/desktop_floating_provider.dart';
 import '../../../core/platform/system_settings.dart';
+import '../../../core/state/native_recall_capture_provider.dart';
 import '../../../shared/shell/desktop/desktop_layout_provider.dart';
 import '../../../shared/theme/app_colors.dart';
 import '../../../shared/theme/theme_provider.dart';
@@ -159,10 +160,32 @@ class _AdvancedGroup extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final capture = ref.watch(nativeRecallCaptureProvider);
     return MenuGroup(
       header: 'settings_group_advanced'.tr(),
       headerIcon: Icons.science_outlined,
       items: [
+        highlightIf(
+          'native_recall_capture',
+          highlightId,
+          MenuSwitchItem(
+            label: 'settings_native_recall_capture'.tr(),
+            description: 'settings_native_recall_capture_hint'.tr(),
+            value: capture.asData?.value == true,
+            onChanged: (enabled) async {
+              final setting = ref.read(nativeRecallCaptureProvider.notifier);
+              await setting.setEnabled(enabled);
+              if (context.mounted &&
+                  ref.read(nativeRecallCaptureProvider).hasError) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('settings_native_recall_capture_error'.tr()),
+                  ),
+                );
+              }
+            },
+          ),
+        ),
         highlightIf(
           'reset_settings',
           highlightId,

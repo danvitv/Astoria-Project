@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -29,6 +30,8 @@ import '../../../core/llm/prompt/prompt_result.dart';
 import '../../../core/llm/context_calculator.dart';
 import '../../../core/llm/context_budget_guard.dart';
 import '../../../core/llm/diagnostics/generation_runtime_call_facts.dart';
+import '../../../core/llm/converters/prompt_post_processing.dart';
+import '../../../core/state/native_recall_capture_provider.dart';
 import '../../../core/llm/stream_accumulator.dart';
 import '../../../core/llm/studio_regex_applicator.dart';
 import '../../../core/llm/beauty_state_parser.dart';
@@ -447,6 +450,18 @@ class StreamGenerationService {
             requiredMessageId: inputs.history.lastOrNull?.id,
           )) {
         throw StateError('chat_context_budget_exceeded'.tr());
+      }
+      final nativeSource = _nativeSource;
+      final assembledRecall = studioConfig == null
+          ? promptResult.recordedRecallFacts
+          : null;
+      final recallIndex = assembledRecall?['requestMessageIndex'] as int?;
+      if (nativeSource?.savedConnectionAuth != null && recallIndex != null) {
+        try {
+          await _ref.read(nativeRecallCaptureProvider.future);
+        } catch (_) {
+          // An unavailable preference never authorizes capture.
+        }
       }
       await builder.ensureMemoryEntriesCurrent(
         sessionId: session.id,
@@ -1059,9 +1074,9 @@ class StreamGenerationService {
         sessionId: session.id,
         genId: _genId,
         messageId: regenTargetId ?? continueTargetId,
+        diagnosticNonce: _newDiagnosticNonce(),
       );
 
-      final nativeSource = _nativeSource;
       var nativeRequestOpen = true;
       ChatTransportCompletionMetadata? transportCompletion;
       final request = ChatTransportRequest.fromApiConfig(
@@ -1077,10 +1092,24 @@ class StreamGenerationService {
         charName: inputs.character.name,
         userName: inputs.persona?.name ?? 'User',
         captureContext: captureContext,
+        nativeRecallCaptureIndex: recallIndex,
+        nativeRecallCaptureAllowed: nativeSource == null
+            ? null
+            : () =>
+                  _ref.mounted &&
+                  _ref.read(nativeRecallCaptureProvider).asData?.value == true,
         completionMetadataSink: (metadata) => transportCompletion = metadata,
       );
       final constructedRequestFacts =
           GenerationRuntimeCallFacts.constructedRequest(request);
+      // The logging transport sees the post-processed messages. Merge and
+      // role-conversion modes can invalidate the original absolute position.
+      final recallPackingFacts =
+          assembledRecall == null ||
+              PromptPostProcessing.normalize(request.promptPostProcessing) ==
+                  PromptPostProcessing.none
+          ? assembledRecall
+          : <String, Object?>{...assembledRecall, 'requestMessageIndex': null};
       final contextPlanningFacts = studioConfig == null
           ? GenerationRuntimeCallFacts.contextPlanning(
               breakdown: promptResult.breakdown,
@@ -1137,6 +1166,7 @@ class StreamGenerationService {
                 streamTermination: streamTermination,
                 callbackFinishReason: callbackFinishReason,
                 contextPlanning: contextPlanningFacts,
+                recallPacking: recallPackingFacts,
                 transportCompletion: transportCompletion,
               ),
             ),
@@ -1552,6 +1582,14 @@ class StreamGenerationService {
       if (message.role == 'assistant') return message.id;
     }
     return null;
+  }
+
+  static String _newDiagnosticNonce() {
+    final random = Random.secure();
+    return List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
   }
 
   static void _log(String message) {

@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../transport/chat_transport_request.dart';
 import '../transport/chat_transport_completion_metadata.dart';
 import 'generation_context_planning_facts.dart';
+import 'recorded_recall_facts.dart';
 import 'studio_request_budget_facts.dart';
 
 /// Only fields read from the constructed request / original stream callbacks.
@@ -185,11 +186,21 @@ abstract final class StudioRuntimeCallFacts {
     String? callbackFinishReason,
     Map<String, Object?>? contextPlanning,
     Map<String, Object?>? studioRequestBudget,
+    Map<String, Object?>? recallPacking,
     ChatTransportCompletionMetadata? transportCompletion,
   }) {
     if (contextPlanning != null && studioRequestBudget != null) return const {};
+    final recall = studioRequestBudget == null
+        ? RecordedRecallFacts.validate(recallPacking)
+        : null;
+    // Recall provenance is independent of the optional context-budget estimate.
+    final context = recall == null
+        ? contextPlanning
+        : GenerationContextPlanningFacts.validate(contextPlanning);
     final candidate = <String, Object?>{
-      versionKey: contextPlanning != null
+      versionKey: recall != null
+          ? 5
+          : context != null
           ? 2
           : studioRequestBudget?['historySelectionPolicy'] != null
           ? 4
@@ -216,8 +227,9 @@ abstract final class StudioRuntimeCallFacts {
           'wireTermination': transportCompletion.termination,
         },
       },
-      'contextPlanning': ?contextPlanning,
+      'contextPlanning': ?context,
       'studioRequestBudget': ?studioRequestBudget,
+      'recallPacking': ?recall,
     };
     // Never let NaN, infinities, unknown strings or unbounded counts reach JSON.
     return validate(candidate) == null ? const {} : Map.unmodifiable(candidate);
@@ -260,6 +272,21 @@ abstract final class StudioRuntimeCallFacts {
       // The native sink writes canonical jsonEncode output. Duplicate keys,
       // alternate escaped keys and partial/truncated units are not that output.
       if (jsonEncode(decoded) != raw) return null;
+      // The transport event wraps typed facts with its own attempt timing.
+      if (decoded is Map<String, Object?> &&
+          (decoded.containsKey('startedAtMs') ||
+              decoded.containsKey('elapsedMs'))) {
+        final started = decoded['startedAtMs'];
+        final elapsed = decoded['elapsedMs'];
+        if (started is! int || started < 0 || elapsed is! int || elapsed < 0) {
+          return null;
+        }
+        return validate(
+          Map<String, Object?>.of(decoded)
+            ..remove('startedAtMs')
+            ..remove('elapsedMs'),
+        );
+      }
       return validate(decoded);
     } catch (_) {
       return null;
@@ -276,6 +303,9 @@ abstract final class StudioRuntimeCallFacts {
     final version = value[versionKey] as int;
     final context = value['contextPlanning'];
     final studioBudget = value['studioRequestBudget'];
+    final recall = version == 5
+        ? RecordedRecallFacts.validate(value['recallPacking'])
+        : null;
     if ((version == 1 && (value.length != 3 || context != null)) ||
         (version == 2 &&
             (value.length != 4 ||
@@ -293,7 +323,15 @@ abstract final class StudioRuntimeCallFacts {
                       studioBudget,
                     )?['historySelectionPolicy'] ==
                     null)) ||
-        (version != 1 && version != 2 && version != 3 && version != 4)) {
+        (version == 5 &&
+            (recall == null ||
+                value.containsKey('studioRequestBudget') ||
+                (value.containsKey('contextPlanning')
+                    ? value.length != 5 ||
+                          GenerationContextPlanningFacts.validate(context) ==
+                              null
+                    : value.length != 4))) ||
+        (version < 1 || version > 5)) {
       return null;
     }
     final request = value['constructedRequest'];
@@ -394,15 +432,18 @@ abstract final class StudioRuntimeCallFacts {
               entry.value,
       }),
       'streamObservation': Map<String, Object?>.unmodifiable(stream),
-      if (version == 2)
+      if (version == 2 || (version == 5 && context != null))
         'contextPlanning': GenerationContextPlanningFacts.validate(context)!,
       if (version == 3 || version == 4)
         'studioRequestBudget': StudioRequestBudgetFacts.validate(studioBudget)!,
+      'recallPacking': ?recall,
       'requestEvidence': 'constructed_provider_neutral_request_only',
       'contextEvidence': switch (version) {
         2 => 'recorded_prompt_builder_plan_not_provider_accounting',
         3 => 'constructed_studio_request_budget_not_provider_accounting',
         4 => 'recorded_studio_history_selection_not_provider_accounting',
+        5 when context != null =>
+          'recorded_prompt_builder_plan_not_provider_accounting',
         _ => 'constructed_message_counts_not_context_budget',
       },
       'streamEvidence': 'original_callback_counts_and_elapsed_time',

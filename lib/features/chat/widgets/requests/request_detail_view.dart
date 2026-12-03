@@ -150,7 +150,7 @@ class _RequestDetailViewState extends ConsumerState<RequestDetailView> {
               ? _text(context, capture.formattedJson)
               : RequestBodyView(
                   tokens: countRequestTokens(capture.messages),
-                  contextSize: _contextSize(),
+                  contextSize: capture.isProtectedRecall ? 0 : _contextSize(),
                   paramsTitle: _protocolLabel(capture),
                   params: _params(capture),
                   messages: shownMessages,
@@ -161,7 +161,9 @@ class _RequestDetailViewState extends ConsumerState<RequestDetailView> {
                     charId: widget.charId,
                     messageId: capture.row.messageId,
                   ),
-                  footer: capture.row.truncated
+                  footer: capture.isProtectedRecall
+                      ? Text('requests_protected_recall_only'.tr())
+                      : capture.row.truncated
                       ? Text(
                           'requests_truncated_note'.tr(),
                           style: TextStyle(

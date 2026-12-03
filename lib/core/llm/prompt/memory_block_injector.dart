@@ -60,7 +60,7 @@ void injectMemoryBlock(
 /// raw chunks are the lossless backstop for the lossy MemoryBook compression.
 /// Rationale (patch #3): top-K semantically closest message chunks injected
 /// before the first history message (Marinara memory-recall analog).
-void injectRecalledMessagesBlock(
+PromptMessage injectRecalledMessagesBlock(
   List<PromptMessage> messages,
   List<StaticBlock> attributionBlocks,
   String content,
@@ -71,6 +71,7 @@ void injectRecalledMessagesBlock(
     content: content,
     blockId: 'recalled_messages',
     blockName: 'Recalled Messages',
+    isInjectedRawRecall: true,
   );
   final historyIdx = messages.indexWhere((m) => m.isHistory);
   if (historyIdx >= 0) {
@@ -78,6 +79,7 @@ void injectRecalledMessagesBlock(
   } else {
     messages.add(recallMsg);
   }
+  return recallMsg;
 }
 
 void injectCharacterKnowledgeBlock(
@@ -185,6 +187,7 @@ bool replaceDeferredMemoryPlaceholders(
       blockName: message.blockName,
       sourceMessageId: message.sourceMessageId,
       reasoningContent: message.reasoningContent,
+      isInjectedRawRecall: message.isInjectedRawRecall,
       imagePaths: message.imagePaths,
     );
     replaced = true;

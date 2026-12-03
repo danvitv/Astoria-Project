@@ -246,6 +246,14 @@ List<MenuSearchEntry> buildSettingsSearchIndex() {
       ),
     // ── Advanced ────────────────────────────────────────────────────────────
     row(
+      'native_recall_capture',
+      'settings_native_recall_capture',
+      'settings_native_recall_capture_hint',
+      Icons.manage_search_outlined,
+      const ['recall', 'capture', 'память', 'захват'],
+      groupKey: 'settings_group_advanced',
+    ),
+    row(
       'reset_settings',
       'settings_reset_title',
       'settings_reset_hint',

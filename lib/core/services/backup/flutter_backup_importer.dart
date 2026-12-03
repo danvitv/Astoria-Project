@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../preferences/saved_preferences_owner.dart';
 import '../../preferences/tracked_shared_preferences.dart';
+import '../../preferences/native_recall_capture_key.dart';
 
 import '../../db/app_db.dart';
 import '../../db/repositories/session_lorebook_embedding_job_repo.dart';
@@ -550,6 +551,7 @@ class FlutterBackupImporter extends BackupHelpers {
         return;
       }
 
+      map.remove(nativeRecallCaptureKey);
       final intent = SavedPreferencesOwner.process.begin([
         ...map.keys,
         ...?localSecrets?.keys,

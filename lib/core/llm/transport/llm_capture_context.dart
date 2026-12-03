@@ -17,8 +17,7 @@ String turnRunId(String sessionId, int genId) => 'turn:$sessionId:$genId';
 /// could only ever say "nothing captured" for the one request a reader most
 /// wants to see.
 ///
-/// One id per turn, derived rather than generated, so it is the same value on
-/// both sides of the join and stays stable if the turn is described twice.
+/// Legacy identity used by callers without a persistent diagnostic nonce.
 /// Retries within a turn are distinguished by `attempt`, which is what the
 /// call-event table is keyed on alongside the id.
 String mainCallId(String sessionId, int genId) => 'call:main:$sessionId:$genId';
@@ -44,12 +43,17 @@ LlmCaptureContext mainCaptureContext({
   required String sessionId,
   required int genId,
   String? messageId,
+  String? diagnosticNonce,
 }) => LlmCaptureContext(
   stage: 'main',
   sessionId: sessionId,
   messageId: messageId,
-  pipelineRunId: turnRunId(sessionId, genId),
-  callId: mainCallId(sessionId, genId),
+  pipelineRunId: diagnosticNonce == null
+      ? turnRunId(sessionId, genId)
+      : 'turn:v2:$diagnosticNonce',
+  callId: diagnosticNonce == null
+      ? mainCallId(sessionId, genId)
+      : 'call:main:v2:$diagnosticNonce',
   // One attempt: this stream has no retry runner, and a failure is surfaced
   // to the reader rather than retried behind their back.
   attempt: 1,
