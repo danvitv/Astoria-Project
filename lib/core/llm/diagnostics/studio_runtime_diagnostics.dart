@@ -23,6 +23,7 @@ enum StudioRuntimeOutcome {
 
 enum StudioRuntimeReason {
   controllerAccepted('controller_results_accepted'),
+  batchResultsRejectedRetry('batch_results_rejected_retry'),
   phaseCompleted('pre_generation_completed'),
   transportCompleted('transport_completed'),
   cacheHit('cache_hit'),

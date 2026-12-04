@@ -40,6 +40,10 @@ for the committed baseline, working-tree work and dated evidence.
 - Use actual recorded events for historical behavior. Studio saved validation,
   saved topology, execution/transport, response selection, local persistence and
   UI or cloud state describe different things. Do not bypass required trackers.
+  The recorded Studio runtime reader now distinguishes a whole-batch retry
+  after missing or invalid required tracker results from transport failure and
+  final exhaustion. The retry decision belongs to the rejected run/call/attempt;
+  it does not retain result text or establish why the reply was unusable.
   Broader pipeline/controller coverage and live provider/device validation remain open.
 - Maintain the native ordinary/Studio macro and insertion catalog as runtime
   syntax, prerequisites and routing change. Verify changed advice through the

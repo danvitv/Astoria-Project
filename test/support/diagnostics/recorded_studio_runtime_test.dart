@@ -66,6 +66,39 @@ void main() {
     }
   });
 
+  test(
+    'Studio batch retry requires a rejected controller attempt before exhaustion',
+    () {
+      final row = {
+        ...event,
+        'kind': 'result_selected',
+        'stage': 'studio.controller',
+        'status': 'failed',
+        'parser_code': 'batch_results_rejected_retry',
+      };
+      for (final attempt in [1, 2]) {
+        final fact = RecordedStudioRuntime.fromColumns({
+          ...row,
+          'attempt': attempt,
+        })!;
+        expect(fact['eventUnit'], 'controller_batch_retry_decision');
+        expect(fact['attempt'], attempt);
+        expect(fact['callFacts'], isNull);
+        expect(fact['responseSelection'], isNull);
+      }
+      for (final invalid in [
+        {'attempt': 3},
+        {'status': 'executed'},
+        {'stage': 'studio.final'},
+        {'stage': 'studio.post_processing'},
+        {'stage': 'studio.pre_generation.phase', 'kind': 'pipeline_completed'},
+        {'_diagnosticIdentityValid': 0},
+      ]) {
+        expect(RecordedStudioRuntime.fromColumns({...row, ...invalid}), isNull);
+      }
+    },
+  );
+
   for (final invalid in <Map<String, Object?>>[
     {'kind': 'transport_succeeded'},
     {'parser_name': 'claimed_runtime_v1'},

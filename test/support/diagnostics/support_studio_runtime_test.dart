@@ -48,10 +48,16 @@ const _output = 'RUNTIME_PRIVATE_OUTPUT';
 // Inherits the existing fixture's file/native/socket tripwires. No dispatcher,
 // broker, probe or HTTP request is invoked by this synthetic original transport.
 final class _Transport implements ChatTransport {
-  _Transport(this.fail, {this.failuresBeforeSuccess, this.streamScenario});
+  _Transport(
+    this.fail, {
+    this.failuresBeforeSuccess,
+    this.streamScenario,
+    this.invalidBatchResponses = 0,
+  });
   final bool fail;
   final int? failuresBeforeSuccess;
   final String? streamScenario;
+  final int invalidBatchResponses;
   final calls = <ChatTransportRequest>[];
 
   @override
@@ -68,6 +74,9 @@ final class _Transport implements ChatTransport {
     expect(request.nativeSourceIsCurrent?.call(), true);
     if (fail || calls.length <= (failuresBeforeSuccess ?? 0)) {
       onError?.call(TimeoutException('RAW_RUNTIME_ERROR_PROSE'));
+    } else if (calls.length <= invalidBatchResponses) {
+      // Transport completes with prose but no required <result> block.
+      onComplete?.call('PRIVATE_MALFORMED_BATCH_OUTPUT', null);
     } else if (streamScenario != null) {
       onUpdate?.call('A', 'RC');
       onUpdate?.call('😀', null);
@@ -155,12 +164,14 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
   String? streamScenario,
   bool finalResponse = false,
   bool? routeRecall,
+  int invalidBatchResponses = 0,
 }) async {
   final api = (await native.apiRepo.getById('runtime-studio-api'))!;
   final transport = _Transport(
     fail,
     failuresBeforeSuccess: failuresBeforeSuccess,
     streamScenario: streamScenario,
+    invalidBatchResponses: invalidBatchResponses,
   );
   final parser = StudioBriefParser((_) {});
   final cache = StudioBriefCache(parser);
@@ -611,6 +622,142 @@ void main() {
           } finally {
             reader.retire();
           }
+        });
+      },
+      skip: !Platform.isWindows,
+    );
+  }
+
+  for (final invalidResponses in [2, 3]) {
+    test(
+      'stored Studio batch retry decisions after $invalidResponses invalid replies',
+      () async {
+        await automaticSourcesTest((f) async {
+          await _seed(f.native);
+          final writes = f.native.storage.writeKeys.length;
+          final (result, sent) = await _recordPhase(
+            f.native,
+            fail: false,
+            invalidBatchResponses: invalidResponses,
+          );
+          final exhausted = invalidResponses == 3;
+          final terminalReason = exhausted
+              ? 'required_tracker_failed'
+              : 'controller_results_accepted';
+          expect(result.status, exhausted ? 'error' : 'ok');
+          if (exhausted) expect(result.split, isNull);
+          expect(sent, hasLength(3));
+          final contexts = sent.map((r) => r.captureContext!).toList();
+          expect(contexts.map((c) => c.attempt), [1, 2, 3]);
+          expect(contexts.map((c) => c.callId).toSet().single, isNotNull);
+          expect(
+            contexts.map((c) => c.pipelineRunId).toSet().single,
+            isNotNull,
+          );
+
+          final repo = LlmRequestCaptureRepo(f.native.db);
+          final privateIds = <String>[];
+          try {
+            expect(await repo.newestForSession(_session), isEmpty);
+            final events = await repo.newestCallEventsForSession(_session);
+            final decisions =
+                events
+                    .where(
+                      (e) => e.parserCode == 'batch_results_rejected_retry',
+                    )
+                    .toList()
+                  ..sort((a, b) => a.attempt!.compareTo(b.attempt!));
+            expect(decisions.map((e) => e.attempt), [1, 2]);
+            for (final event in decisions) {
+              final context = contexts[event.attempt! - 1];
+              expect(event.sessionId, context.sessionId);
+              expect(event.pipelineRunId, context.pipelineRunId);
+              expect(event.callId, context.callId);
+              expect(event.parentCallId, context.parentCallId);
+              expect(event.stage, context.stage);
+              expect(event.responseText, isNull);
+              expect(event.error, isNull);
+              expect(event.payloadJson, '{}');
+              privateIds.addAll([
+                event.id,
+                event.pipelineRunId,
+                event.callId,
+                event.parentCallId!,
+              ]);
+            }
+          } finally {
+            await repo.close();
+          }
+
+          final (reader, source, fields) = await _summaries(f);
+          try {
+            final facts = <Map<String, Object?>>[];
+            for (final field in fields) {
+              final page = await reader.read(
+                source,
+                reader.approvalScope(source)!,
+                nav.ReadQuery(field.selection, 0, 0),
+                const nav.WorkBound(),
+              );
+              facts.add(page.items.single.payload as Map<String, Object?>);
+            }
+            final phase = facts.singleWhere(
+              (fact) => fact['eventUnit'] == 'pre_generation_phase_decision',
+            );
+            final terminal = facts.singleWhere(
+              (fact) => fact['eventUnit'] == 'controller_invocation_outcome',
+            );
+            expect(terminal['attempt'], 3);
+            expect(terminal['reason'], terminalReason);
+            final decisions = facts.where(
+              (fact) => fact['eventUnit'] == 'controller_batch_retry_decision',
+            );
+            expect(decisions.map((fact) => fact['attempt']).toSet(), {1, 2});
+            expect(decisions, hasLength(2));
+            for (final decision in decisions) {
+              final completion = facts.singleWhere(
+                (fact) =>
+                    fact['reason'] == 'transport_completed' &&
+                    fact['attempt'] == decision['attempt'],
+              );
+              expect(decision['stage'], 'studio.controller');
+              expect(decision['outcome'], 'failed');
+              expect(decision['reason'], 'batch_results_rejected_retry');
+              expect(
+                decision['identityLink'],
+                'native_exact_session_run_call_attempt',
+              );
+              expect(decision['phaseLink'], 'exact_session_run_parent_call');
+              expect(decision['phaseReference'], phase['eventReference']);
+              expect(decision['requestLink'], 'missing_or_ambiguous');
+              expect(
+                decision['eventReference'],
+                isNot(completion['eventReference']),
+              );
+              expect(decision['causalDiagnosis'], 'insufficient_data');
+              expect(
+                decision['transportEvidence'],
+                'not_proven_by_runtime_event',
+              );
+              expect(decision['callFacts'], isNull);
+            }
+            final encoded = jsonEncode(facts);
+            for (final private in [
+              _session,
+              _prompt,
+              _output,
+              'PRIVATE_MALFORMED_BATCH_OUTPUT',
+              BackupLoopNative.key,
+              ...privateIds,
+            ]) {
+              expect(encoded, isNot(contains(private)));
+            }
+          } finally {
+            reader.retire();
+          }
+          expect(f.native.storage.writeKeys.length, writes);
+          expect(f.wire, isEmpty);
+          expect(f.requests, isEmpty);
         });
       },
       skip: !Platform.isWindows,

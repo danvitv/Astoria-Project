@@ -49,6 +49,8 @@ abstract final class RecordedStudioRuntime {
         phase,
       ('executed', 'controller_results_accepted') =>
         stage == 'studio.controller',
+      ('failed', 'batch_results_rejected_retry') =>
+        stage == 'studio.controller' && attempt < 3,
       ('blocking_failure', 'required_tracker_failed') =>
         phase || stage == 'studio.controller',
       ('skipped', 'cache_hit') => stage == 'studio.controller',
@@ -143,6 +145,8 @@ abstract final class RecordedStudioRuntime {
           ? 'pre_generation_phase_decision'
           : reason == 'cache_hit'
           ? 'controller_cache_decision'
+          : reason == 'batch_results_rejected_retry'
+          ? 'controller_batch_retry_decision'
           : postProcessingDecision != null
           ? 'post_processing_selection_decision'
           : responseCommit != null

@@ -142,6 +142,17 @@ class StudioBatchCoordinator {
           }
           return parsed;
         }
+        // Parsing rejected this attempt. Record only the decision to retry the
+        // whole batch; the existing blocking outcome covers final exhaustion.
+        if (attempt < 3 &&
+            !cancelToken.isCancelled &&
+            group.resolved.nativeSource?.isCurrent != false) {
+          diagnostics?.record(
+            lastCall,
+            StudioRuntimeOutcome.failed,
+            StudioRuntimeReason.batchResultsRejectedRetry,
+          );
+        }
         lastParsed = parsed;
         final failedCount = parsed
             .where((result) => result.status != 'ok')
