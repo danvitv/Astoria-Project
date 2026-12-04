@@ -178,28 +178,36 @@ Future<MemoryBook> _seedBook(
     final content = contentSize > 0
         ? '$baseContent${'x' * contentSize}'
         : baseContent;
-    final manifest = MemorySourceManifest.capture(
-      _sessionId,
-      [
-        ChatMessage(
-          id: messageId,
-          role: 'assistant',
+    final title = '$i-$i';
+    final manifest =
+        MemorySourceManifest.capture(
+          _sessionId,
+          [
+            ChatMessage(
+              id: messageId,
+              role: 'assistant',
+              content: content,
+              swipeId: 1,
+              agentSwipeId: 2,
+              time: '13.04.2026 · RP_Day 3 · 21:54',
+            ),
+          ],
+          [messageId],
+        ).bindGeneratedText(
+          title: title,
           content: content,
-          swipeId: 1,
-          agentSwipeId: 2,
-          time: '13.04.2026 · RP_Day 3 · 21:54',
-        ),
-      ],
-      [messageId],
-    );
+          ledgerRange: '',
+          keys: const [],
+        );
     final revision = MemoryEntryRevision(
       id: '$entryId:r1',
       version: 1,
-      title: i == 1 ? 'The promise' : (i == 2 ? 'The return' : 'Memory $i'),
+      title: title,
       content: content,
       messageIds: [messageId],
       sourceManifest: manifest,
       createdAt: 1,
+      reason: 'approved_generation',
     );
     entries.add(
       MemoryEntry(

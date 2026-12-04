@@ -13,13 +13,74 @@ class MemorySourceManifest {
   final String originSessionId;
   final List<MemorySourceStamp> messages;
   final bool invalidated;
+  final String? _generatedTextHash;
 
   MemorySourceManifest({
-    this.version = 1,
+    int version = 1,
+    required String originSessionId,
+    required List<MemorySourceStamp> messages,
+    bool invalidated = false,
+  }) : this._(
+         null,
+         version: version,
+         originSessionId: originSessionId,
+         messages: messages,
+         invalidated: invalidated,
+       );
+
+  MemorySourceManifest._(
+    this._generatedTextHash, {
+    required this.version,
     required this.originSessionId,
     required List<MemorySourceStamp> messages,
-    this.invalidated = false,
+    required this.invalidated,
   }) : messages = List.unmodifiable(messages);
+
+  /// Called at the generation boundary only, after proving the actual request
+  /// contained only fixed instructions and the messages in this manifest.
+  MemorySourceManifest bindGeneratedText({
+    required String title,
+    required String content,
+    required String ledgerRange,
+    required List<String> keys,
+  }) => MemorySourceManifest._(
+    _textHash(title, content, ledgerRange, keys),
+    version: version,
+    originSessionId: originSessionId,
+    messages: messages,
+    invalidated: invalidated,
+  );
+
+  bool verifiesGeneratedText({
+    required String title,
+    required String content,
+    required String ledgerRange,
+    required List<String> keys,
+  }) =>
+      !invalidated &&
+      _generatedTextHash != null &&
+      _generatedTextHash == _textHash(title, content, ledgerRange, keys);
+
+  String _textHash(
+    String title,
+    String content,
+    String ledgerRange,
+    List<String> keys,
+  ) => sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            'bounded-memory-draft/v2',
+            originSessionId,
+            messages.map((message) => message.toJson()).toList(),
+            title,
+            content,
+            ledgerRange,
+            keys,
+          ]),
+        ),
+      )
+      .toString();
 
   factory MemorySourceManifest.capture(
     String sessionId,
@@ -59,7 +120,11 @@ class MemorySourceManifest {
         expectedIds.toSet().length != expectedIds.length) {
       return MemorySourceValidity.invalid;
     }
-    final indexes = {for (var i = 0; i < history.length; i++) history[i].id: i};
+    final indexes = <String, int>{};
+    for (var i = 0; i < history.length; i++) {
+      final id = history[i].id;
+      indexes.update(id, (_) => -1, ifAbsent: () => i);
+    }
     var previous = -1;
     for (var i = 0; i < messages.length; i++) {
       final stamp = messages[i];
@@ -127,7 +192,10 @@ class MemorySourceManifest {
       if (rawMessages is! List) {
         throw const FormatException('Invalid source stamps');
       }
-      return MemorySourceManifest(
+      return MemorySourceManifest._(
+        json['generatedTextHash'] is String
+            ? json['generatedTextHash'] as String
+            : null,
         version: (json['version'] as num?)?.toInt() ?? 0,
         originSessionId: json['originSessionId'] as String? ?? '',
         messages: rawMessages
@@ -151,11 +219,22 @@ class MemorySourceManifest {
     }
   }
 
-  Map<String, dynamic> toJson() => {
+  /// Registry source identity is the original v1 message evidence. An older
+  /// client can round-trip this even when it discards newer text proof.
+  Map<String, dynamic> toSourceIdentityJson() => {
     'version': version,
     'originSessionId': originSessionId,
     'messages': messages.map((m) => m.toJson()).toList(),
     'invalidated': invalidated,
+  };
+
+  bool sameSourceIdentity(MemorySourceManifest other) =>
+      jsonEncode(toSourceIdentityJson()) ==
+      jsonEncode(other.toSourceIdentityJson());
+
+  Map<String, dynamic> toJson() => {
+    ...toSourceIdentityJson(),
+    if (_generatedTextHash != null) 'generatedTextHash': _generatedTextHash,
   };
 
   @override

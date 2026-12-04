@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/services/chat_import_export.dart';
+import '../../../core/navigation/chat_session_location.dart';
 import '../../../shared/widgets/glaze_error_dialog.dart';
 import '../../../shared/widgets/glaze_toast.dart';
 import '../../character_list/character_detail_screen.dart';
@@ -167,17 +168,13 @@ class DrawerItemLauncher {
     if (result == null || !context.mounted) return;
     switch (result.action) {
       case SessionPickerAction.open:
-        final target = result.session!.sessionIndex;
-        final current = ref
-            .read(chatProvider(charId))
-            .value
-            ?.session
-            ?.sessionIndex;
+        final target = result.session!.sessionId;
+        final current = ref.read(chatProvider(charId)).value?.session?.id;
         if (target == current) return;
         try {
           await ref
               .read(chatProvider(charId).notifier)
-              .switchSession(target)
+              .switchSession(null, sessionId: target)
               .timeout(const Duration(seconds: 30));
         } catch (error) {
           if (context.mounted) {
@@ -208,7 +205,9 @@ class DrawerItemLauncher {
     try {
       ChatImportSaveResult saveResult;
       if (file.bytes != null) {
-        final importResult = importChatFromJsonlString(utf8.decode(file.bytes!));
+        final importResult = importChatFromJsonlString(
+          utf8.decode(file.bytes!),
+        );
         saveResult = await ref
             .read(chatActionsServiceProvider)
             .importChatFromResult(charId, importResult);
@@ -222,11 +221,12 @@ class DrawerItemLauncher {
       if (!context.mounted) return;
       final count = saveResult.count;
       final sessionIndex = saveResult.sessionIndex;
-      if (count > 0 && sessionIndex != null) {
+      final sessionId = saveResult.sessionId;
+      if (count > 0 && sessionIndex != null && sessionId != null) {
         // The sessions sheet has already resolved and closed itself by the
         // time this runs (`showSessionPickerSheet` pops with the picked
         // action), so there is nothing left here to pop.
-        context.go('/chat/$charId?session=$sessionIndex');
+        context.go(chatSessionLocation(charId, sessionId, sessionIndex));
       }
       GlazeToast.show(
         context,

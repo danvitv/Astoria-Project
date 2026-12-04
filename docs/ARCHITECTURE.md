@@ -434,7 +434,7 @@ GoRouter lives in `router.dart`, not `app.dart`. Shell tabs and overlay routes:
 | `/characters` | `CharacterListScreen` |
 | `/tools` (+ nested `api`, `personas`, `presets`, `regex`, `lorebooks`, `lorebooks/settings`, `embeddings`) | `ToolsScreen` |
 | `/menu` (+ `settings`, `themes`, `about`, `glossary`) | `MenuScreen` — the header search filters the tab's nested settings; `settings` is one flat screen of themed groups with its own header search, and takes `?highlight=<row id>` so a hit deep-links to the row (`features/menu/search/`) |
-| `/chat/:charId` | `ChatScreen` (query params: `?session=`, `?new=1`, `?msg=`) |
+| `/chat/:charId` | `ChatScreen` (`?sessionId=` for exact selection, `?session=` for numeric links, `?new=1`, `?msg=`) |
 | `/character/create`, `/character/:charId`, `…/edit`, `…/gallery` | Character CRUD overlays |
 | `/sync` | `SyncSheet` |
 | `/extensions`, `/extensions/preset-editor/:presetId` | Extensions screens |
@@ -1201,6 +1201,17 @@ its heuristic entity graph and salience writes are disabled. The separate
 Memory Books consolidation flow runs durable jobs, prepares drafts for explicit
 acceptance, and syncs accepted event-registry data. Studio Ledger owns automatic
 writes to canonical tracker state.
+
+Historical regeneration and new forks require positive chronology evidence
+for Memory Book prose. A draft can supply it when the actual request contains
+only a built-in template and the stamped transcript, and the approved revision
+still matches the generated text. Fork evidence for consolidation covers the
+entire request, including uncited entries and previously reviewed candidates.
+Existing local review remains available. New forks omit unproven entries and
+reset unproven drafts for generation from the retained transcript. Older fork
+copies remain stored, but their unproven text and old registry snapshots are
+excluded from prompt and consolidation input. A historical cutoff does not
+invalidate the live registry.
 
 `StudioLedgerService` is the compatibility facade over the specialists in
 `core/llm/ledger/`: canon authority, in-flight registry, output recovery,

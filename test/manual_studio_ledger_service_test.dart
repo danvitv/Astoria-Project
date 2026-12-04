@@ -254,7 +254,7 @@ void main() {
     expect(ledger.reconcileCalls, 0);
   });
 
-  test('missing Ledger recovery reruns the exact due endpoint', () async {
+  test('missing Ledger recovery refuses the historical due endpoint', () async {
     final messages = reconciliationMessages();
     await putSession('session', messages: messages);
 
@@ -263,8 +263,8 @@ void main() {
     );
 
     expect(outcome.target.id, 'a6');
-    expect(ledger.runCalls, 1);
-    expect(ledger.lastTarget?.id, 'a6');
+    expect(outcome.result, LedgerRunResult.historicalTurnUnavailable);
+    expect(ledger.runCalls, 0);
   });
 
   test('disabled Ledger preset blocks manual reconciliation', () async {

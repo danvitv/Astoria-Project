@@ -26,12 +26,16 @@ class ChatSessionController {
 
   ChatSessionService get _sessionSvc => ChatSessionService(_ref);
 
-  Future<void> switchSession(int sessionIndex) async {
+  Future<void> switchSession(int? sessionIndex, {String? sessionId}) async {
     final epoch = ++_switchEpoch;
     final current = _getState().value;
-    if (current?.session?.sessionIndex == sessionIndex) return;
+    if (sessionId != null && current?.session?.id == sessionId) return;
     try {
-      final raw = await _sessionSvc.switchToSession(_charId, sessionIndex);
+      final raw = await _sessionSvc.switchToSession(
+        _charId,
+        sessionIndex,
+        sessionId: sessionId,
+      );
       if (!_ref.mounted || epoch != _switchEpoch) return;
       final session = _fixupSwipesWithImageResults(raw);
       if (!identical(session, raw)) {

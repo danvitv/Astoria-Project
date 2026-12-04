@@ -167,7 +167,7 @@ ${LedgerWireContract.turn(focalUserName: focalUserName)}''';
         .map((e) {
           final keys = e.keys.isEmpty ? '' : ' [${e.keys.join(', ')}]';
           final locked = e.locked ? ' [locked]' : '';
-          return '- ${e.title.isNotEmpty ? e.title : e.id}$keys$locked';
+          return '- ${e.title.isNotEmpty ? e.title : 'Memory'}$keys$locked';
         })
         .join('\n');
   }

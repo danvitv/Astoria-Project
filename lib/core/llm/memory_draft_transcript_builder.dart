@@ -6,6 +6,9 @@ import 'regex_service.dart';
 class MemoryDraftTranscriptBuilder {
   const MemoryDraftTranscriptBuilder._();
 
+  static bool isPositionalTitle(String title) =>
+      title.isEmpty || RegExp(r'^[1-9][0-9]*-[1-9][0-9]*$').hasMatch(title);
+
   static String? ledgerRange(List<ChatMessage> messages) {
     final stamps = messages
         .where(
@@ -32,6 +35,28 @@ class MemoryDraftTranscriptBuilder {
     final enabled = scripts
         .where((script) => !script.disabled && script.memoryBookRetrieval)
         .toList(growable: false);
+    return _build(
+      messages,
+      (message, depth, count) => _formatMessage(
+        message,
+        enabled,
+        context,
+        depth: depth,
+        totalMessages: count,
+      ),
+    );
+  }
+
+  /// No regex or macro context: rendered only from the stamped messages.
+  static String buildFromSources(List<ChatMessage> messages) => _build(
+    messages,
+    (message, _, _) => '${message.role}: ${auxiliaryTimedContent(message)}',
+  );
+
+  static String _build(
+    List<ChatMessage> messages,
+    String Function(ChatMessage, int, int) format,
+  ) {
     final eligible = messages
         .where(
           (message) =>
@@ -44,13 +69,7 @@ class MemoryDraftTranscriptBuilder {
 
     final transcript = [
       for (var index = 0; index < eligible.length; index++)
-        _formatMessage(
-          eligible[index],
-          enabled,
-          context,
-          depth: eligible.length - 1 - index,
-          totalMessages: eligible.length,
-        ),
+        format(eligible[index], eligible.length - 1 - index, eligible.length),
     ].join('\n\n');
     final range = ledgerRange(eligible);
     if (range == null) return transcript;

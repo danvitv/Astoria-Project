@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +12,7 @@ import 'package:glaze_flutter/core/db/repositories/memory_event_registry_sync_re
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/memory_entry_revisions.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
@@ -391,73 +396,195 @@ void main() {
   );
 
   test(
-    'offline forks sharing one routing ID cannot union their registries',
+    'edited uncited prose and old evidence stay local and cannot certify a fork',
     () async {
       const early = ChatMessage(id: 'early', role: 'user', content: 'Promise');
+      const cut = ChatMessage(id: 'cut', role: 'assistant', content: 'Waiting');
+      const future = ChatMessage(
+        id: 'later',
+        role: 'assistant',
+        content: 'Won',
+      );
       final parent = await seed(
-        [early],
+        [early, cut, future],
         [
-          _entry('early', [early]),
+          _entry('old', [early]),
+          _entry('edited', [early]),
+          _entry('clean', [cut]),
         ],
       );
+      final book = container.read(memoryBookRepoProvider);
+      final original = (await entries(parent.id))['edited']!;
+      final edited = (await book.reviseEntry(
+        sessionId: parent.id,
+        expected: original,
+        proposed: original.copyWith(content: 'The result was a win.'),
+      ))!;
+      expect(edited.sourceManifest, original.sourceManifest);
       final source = await entries(parent.id);
       expect(
         await acceptBounded(
           parent.id,
           [
-            _event(parent.id, 'promise', [source['early']!]),
+            _event(parent.id, 'uncited-edit', [source['clean']!]),
           ],
-          ['early'],
+          ['clean', 'edited'],
         ),
         isTrue,
       );
-      final child = await fork(parent, 0);
-      final remoteDb = AppDatabase.forTesting(NativeDatabase.memory());
-      final remote = ProviderContainer(
-        overrides: [appDbProvider.overrideWithValue(remoteDb)],
-      );
-      addTearDown(() async {
-        remote.dispose();
-        await remoteDb.close();
-      });
-      await remote.read(sharedPreferencesProvider.future);
-      await remote
-          .read(characterRepoProvider)
-          .put(const Character(id: 'char', name: 'Character'));
-      await remote.read(chatRepoProvider).put(parent);
-      final remoteChild = await remote
-          .read(_sessionService)
-          .branchSession('char', parent, 0);
-      expect(remoteChild.id, child.id);
-      final localSync = MemoryEventRegistrySyncRepo(db);
-      final remoteSync = MemoryEventRegistrySyncRepo(remoteDb);
-      final payload = (await localSync.getBySessionId(child.id))!;
-      await expectLater(
-        remoteSync.mergeBySessionId(remoteChild.id, payload),
-        throwsStateError,
-      );
-      expect(await remoteSync.getBySessionId(remoteChild.id), isNull);
-      await expectLater(
-        remote.read(chatRepoProvider).put(child),
-        throwsStateError,
-      );
+      expect((await events(parent.id)).single.forkEvidenceJson, isNull);
+
+      // Neither message-only nor pre-keyword chronology proofs are sufficient.
+      for (final version in [1, 2]) {
+        await (db.update(
+          db.memoryEventRows,
+        )..where((row) => row.id.equals('uncited-edit'))).write(
+          MemoryEventRowsCompanion(
+            forkEvidenceJson: Value(
+              jsonEncode({
+                'version': version,
+                'messages': [MemorySourceStamp.capture(cut).toJson()],
+              }),
+            ),
+          ),
+        );
+        final id = 'saw-old-certificate-$version';
+        expect(
+          await acceptBounded(
+            parent.id,
+            [
+              _event(parent.id, id, [source['old']!]),
+            ],
+            ['old'],
+          ),
+          isTrue,
+        );
+        expect(
+          (await events(
+            parent.id,
+          )).singleWhere((row) => row.id == id).forkEvidenceJson,
+          isNull,
+        );
+      }
+      final child = await fork(parent, 1);
+      expect(await events(child.id), isEmpty);
       expect(
-        (await remote.read(chatRepoProvider).getById(child.id))!.sessionVars,
-        remoteChild.sessionVars,
+        (await entries(child.id)).keys,
+        unorderedEquals(['old@${child.id}', 'clean@${child.id}']),
       );
-      expect(await localSync.getBySessionId(child.id), payload);
+      expect((await entries(parent.id))['edited']?.content, edited.content);
     },
   );
+
+  test('independent offline forks cannot union their registries', () async {
+    const early = ChatMessage(id: 'early', role: 'user', content: 'Promise');
+    final parent = await seed(
+      [early],
+      [
+        _entry('early', [early]),
+      ],
+    );
+    final source = await entries(parent.id);
+    expect(
+      await acceptBounded(
+        parent.id,
+        [
+          _event(parent.id, 'promise', [source['early']!]),
+        ],
+        ['early'],
+      ),
+      isTrue,
+    );
+    final child = await fork(parent, 0);
+    final remoteDb = AppDatabase.forTesting(NativeDatabase.memory());
+    final remote = ProviderContainer(
+      overrides: [appDbProvider.overrideWithValue(remoteDb)],
+    );
+    addTearDown(() async {
+      remote.dispose();
+      await remoteDb.close();
+    });
+    await remote.read(sharedPreferencesProvider.future);
+    await remote
+        .read(characterRepoProvider)
+        .put(const Character(id: 'char', name: 'Character'));
+    await remote.read(chatRepoProvider).put(parent);
+    final remoteChild = await remote
+        .read(_sessionService)
+        .branchSession('char', parent, 0);
+    expect(remoteChild.characterId, child.characterId);
+    expect(remoteChild.sessionIndex, child.sessionIndex);
+    expect(remoteChild.id, isNot(child.id));
+    final localSync = MemoryEventRegistrySyncRepo(db);
+    final remoteSync = MemoryEventRegistrySyncRepo(remoteDb);
+    final payload = (await localSync.getBySessionId(child.id))!;
+    expect(payload['schemaVersion'], 1);
+    final sourceRow = (payload['sources'] as List).single as Map;
+    final qualified = (await entries(child.id)).values.single.revisions.last;
+    final legacyManifest = MemorySourceManifest.fromJson(
+      qualified.sourceManifest!.toJson()..remove('generatedTextHash'),
+    );
+    expect(
+      jsonDecode(sourceRow['sourceManifestJson'] as String),
+      legacyManifest.toJson(),
+    );
+    expect(
+      sourceRow['fingerprint'],
+      sha256
+          .convert(
+            utf8.encode(
+              jsonEncode({
+                'id': qualified.id,
+                'title': qualified.title,
+                'content': qualified.content,
+                'keys': qualified.keys,
+                'keyParagraphs': qualified.keyParagraphs,
+                'ledgerRange': qualified.ledgerRange,
+                'messageIds': qualified.messageIds,
+                'sourceManifest': legacyManifest.toJson(),
+                'sourceSwipeId': sourceRow['sourceSwipeId'],
+                'sourceAgentSwipeId': sourceRow['sourceAgentSwipeId'],
+              }),
+            ),
+          )
+          .toString(),
+    );
+    await expectLater(
+      remoteSync.mergeBySessionId(remoteChild.id, payload),
+      throwsFormatException,
+    );
+    expect(await remoteSync.getBySessionId(remoteChild.id), isNull);
+    await remote.read(chatRepoProvider).put(child);
+    await remoteSync.mergeBySessionId(child.id, payload);
+    await remoteSync.mergeBySessionId(child.id, payload);
+    expect(
+      (await remote.read(chatRepoProvider).getById(remoteChild.id))!
+          .sessionVars,
+      remoteChild.sessionVars,
+    );
+    expect(await remoteSync.getBySessionId(remoteChild.id), isNull);
+    expect(await remoteSync.getBySessionId(child.id), payload);
+    expect(await localSync.getBySessionId(child.id), payload);
+  });
 }
 
 MemoryEntry _entry(String id, List<ChatMessage> messages) {
   final ids = messages.map((message) => message.id).toList();
-  return MemoryEntry(
-    id: id,
-    title: id,
-    content: 'Memory $id',
-    messageIds: ids,
-    sourceManifest: MemorySourceManifest.capture('char_0', messages, ids),
+  return MemoryEntryRevisions.initialize(
+    MemoryEntry(
+      id: id,
+      title: id,
+      content: 'Memory $id',
+      messageIds: ids,
+      sourceManifest: MemorySourceManifest.capture('char_0', messages, ids)
+          .bindGeneratedText(
+            title: id,
+            content: 'Memory $id',
+            ledgerRange: '',
+            keys: const [],
+          ),
+    ),
+    reason: 'approved_generation',
   );
 }
 

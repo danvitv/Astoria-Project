@@ -1,11 +1,13 @@
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/core/navigation/chat_session_location.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/features/chat/chat_session_service.dart';
 
@@ -72,6 +74,7 @@ void main() {
   late ChatSessionService service;
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     repo = _RecordingChatRepo(db);
     container = ProviderContainer(
@@ -130,6 +133,42 @@ void main() {
       final direct = await service.switchToSession('card', 0);
       expect(direct.id, 'card_0');
       expect(repo.hydratedIds, ['rebound_1', 'card_0']);
+    },
+  );
+
+  test(
+    'exact history routes and remembered selection survive duplicate indexes',
+    () async {
+      const first = 'fork-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const second = 'fork-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      await repo.put(_session(2, id: first, updatedAt: 3));
+      await repo.put(_session(2, id: second, updatedAt: 4));
+      await repo.put(_session(2, updatedAt: 1));
+
+      final link = Uri.parse(chatSessionLocation('card', first, 2));
+      expect(link.path, '/chat/card');
+      expect(link.queryParameters['session'], '2');
+      final opened = await service.switchToSession(
+        'card',
+        2,
+        sessionId: link.queryParameters['sessionId'],
+      );
+      expect(opened.id, first);
+      expect(repo.hydratedIds, [first]);
+
+      ChatSessionService.clearCache(charId: 'card');
+      expect((await service.findExistingSession('card'))?.id, first);
+      await expectLater(service.switchToSession('card', 2), throwsStateError);
+      await expectLater(
+        service.switchToSession('other', 2, sessionId: second),
+        throwsStateError,
+      );
+      expect(
+        (await service.switchToSession('card', 2, sessionId: second)).id,
+        second,
+      );
+      expect((await service.findExistingSession('card'))?.id, second);
+      expect(repo.hydratedIds, [first, first, second, second]);
     },
   );
 }

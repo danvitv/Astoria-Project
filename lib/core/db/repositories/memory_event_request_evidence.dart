@@ -27,7 +27,9 @@ extension on MemoryEventRegistryRepo {
           memoryEntryId: source.memoryEntryId,
           revisionId: source.revisionId,
           fingerprint: source.fingerprint,
-          sourceManifestJson: jsonEncode(source.sourceManifest.toJson()),
+          sourceManifestJson: jsonEncode(
+            source.sourceManifest.toSourceIdentityJson(),
+          ),
           messageIdsJson: jsonEncode(source.messageIds),
           sourceSwipeId: source.sourceSwipeId,
           sourceAgentSwipeId: source.sourceAgentSwipeId,
@@ -36,6 +38,7 @@ extension on MemoryEventRegistryRepo {
         history,
       );
       if (revision == null ||
+          !MemoryEntryRevisions.hasGeneratedStory(revision) ||
           revision.title != source.title ||
           revision.content != source.content) {
         return null;

@@ -115,6 +115,7 @@ String _chatWebViewThemeSyncKey(ThemePreset preset, String chatLayout) {
 class ChatScreen extends ConsumerStatefulWidget {
   final String charId;
   final int? initialSessionIndex;
+  final String? initialSessionId;
   final bool forceNewSession;
 
   /// When set (e.g. opening from a "new message" notification tap), the chat
@@ -125,6 +126,7 @@ class ChatScreen extends ConsumerStatefulWidget {
     super.key,
     required this.charId,
     this.initialSessionIndex,
+    this.initialSessionId,
     this.forceNewSession = false,
     this.targetMessageId,
   });
@@ -184,7 +186,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // reached the WebView, so the prev/next buttons looked dead and closing
     // search left the highlight behind until some unrelated rebuild.
     _search.addListener(_onSearchChanged);
-    if (widget.forceNewSession || widget.initialSessionIndex != null) {
+    if (widget.forceNewSession || _hasInitialSession) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _applySessionPreference();
       });
@@ -227,15 +229,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   bool _migrationPreferenceConfirmed = false;
   bool _chatMigrationBlocking = false;
+  Object? _sessionPreferenceError;
+
+  bool get _hasInitialSession =>
+      widget.initialSessionId != null || widget.initialSessionIndex != null;
+
+  bool _isInitialSession(ChatSession? session) =>
+      widget.initialSessionId != null
+      ? session?.id == widget.initialSessionId
+      : session?.sessionIndex == widget.initialSessionIndex;
 
   Future<void> _applySessionPreference() async {
     if (_sessionApplied) return;
     _sessionApplied = true;
     final epoch = ++_applyEpoch;
-    final needsSwitch =
-        widget.forceNewSession || widget.initialSessionIndex != null;
+    final needsSwitch = widget.forceNewSession || _hasInitialSession;
     if (needsSwitch && mounted) {
-      setState(() => _sessionSwitchPending = true);
+      setState(() {
+        _sessionSwitchPending = true;
+        _sessionPreferenceError = null;
+      });
     }
     try {
       // Wait for chatProvider's initial build to complete before switching,
@@ -245,9 +258,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final notifier = ref.read(chatProvider(widget.charId).notifier);
       if (widget.forceNewSession) {
         await notifier.createNewSession();
-      } else if (widget.initialSessionIndex != null) {
+      } else if (_hasInitialSession) {
         await notifier
-            .switchSession(widget.initialSessionIndex!)
+            .switchSession(
+              widget.initialSessionIndex,
+              sessionId: widget.initialSessionId,
+            )
             .timeout(const Duration(seconds: 30));
       }
       if (!mounted || epoch != _applyEpoch) return;
@@ -256,9 +272,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           selected != null &&
           (widget.forceNewSession
               ? selected.id != initial.session?.id
-              : selected.sessionIndex == widget.initialSessionIndex);
+              : _isInitialSession(selected));
     } on TimeoutException catch (e) {
       if (mounted && epoch == _applyEpoch) {
+        _sessionPreferenceError = e;
         GlazeErrorDialog.show(
           context,
           e,
@@ -267,6 +284,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     } catch (e) {
       if (mounted && epoch == _applyEpoch) {
+        _sessionPreferenceError = e;
         GlazeErrorDialog.show(
           context,
           e,
@@ -284,11 +302,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void didUpdateWidget(ChatScreen old) {
     super.didUpdateWidget(old);
     if (widget.initialSessionIndex != old.initialSessionIndex ||
+        widget.initialSessionId != old.initialSessionId ||
         widget.forceNewSession != old.forceNewSession ||
         widget.charId != old.charId) {
       _sessionApplied = false;
       _applyEpoch++;
       _migrationPreferenceConfirmed = false;
+      _sessionPreferenceError = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _applySessionPreference();
       });
@@ -426,8 +446,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         chatState != null &&
         (_sessionSwitchPending ||
             (!_sessionApplied &&
-                widget.initialSessionIndex != null &&
-                chatState.session?.sessionIndex != widget.initialSessionIndex));
+                _hasInitialSession &&
+                !_isInitialSession(chatState.session)));
     if (chatState != null && !awaitingInitialSession) _everBuiltBody = true;
     final screen = SessionLifecycleTracker(
       charId: charId,
@@ -564,70 +584,77 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   },
                 ),
               ],
-        body: chatStateAsync.when(
-          loading: () => const Center(child: GlazeSpinner()),
-          error: (e, _) => Center(child: Text('${'title_error'.tr()}: $e')),
-          data: (state) {
-            // The index comparison only gates the INITIAL navigation to a
-            // requested session (deep link / history open). Once that initial
-            // session has been applied (`_sessionApplied`), in-chat switches
-            // like branchSession produce a session with a *different*
-            // sessionIndex than `initialSessionIndex` — comparing against it
-            // forever would leave the spinner stuck after branching until an
-            // app restart. After the initial apply, only `_sessionSwitchPending`
-            // gates the spinner.
-            final awaitingTargetSession =
-                _sessionSwitchPending ||
-                (!_sessionApplied &&
-                    widget.initialSessionIndex != null &&
-                    state.session?.sessionIndex != widget.initialSessionIndex);
-            // Only replace the body with a full-screen spinner on the very
-            // first open, when the WebView hasn't been built yet. For an
-            // in-chat switch (e.g. after importing a chat, which re-navigates
-            // to /chat/<id>?session=N) the keep-alive WebView is already
-            // mounted; destroying and recreating `_ChatBody` here would not
-            // re-run WebView init reliably and left a grey, unresponsive page
-            // until restart. Keep the body mounted and overlay the spinner so
-            // the WebView's own `_applySessionSwitch` handles the transition.
-            if (awaitingTargetSession && !_everBuiltBody) {
-              return const Center(child: GlazeSpinner());
-            }
-            _everBuiltBody = true;
-            return ChatColumnWidth(
-              // The capped column would otherwise sit as a lighter strip
-              // between two bands of the app background; painting the chat's
-              // own background across the whole width keeps the two even.
-              background: _buildChatBackground(),
-              child: Stack(
-                children: [
-                  _ChatBody(
-                    charId: charId,
-                    state: state,
-                    drawerCtrl: _drawerCtrl,
-                    search: _search,
-                    keyboardHeight: keyboardHeight,
-                    onScrollDirection: _onScrollDirection,
-                    virtualKeyboardSend: virtualKeyboardSend,
-                    enterToSend: enterToSend,
-                    targetMessageId: widget.targetMessageId,
-                    isHeaderHidden: _isHeaderHidden,
-                    blurIsFlutterSide: _blurIsFlutterSide,
-                    chromeBackdropKey: _chromeBackdropKey,
-                  ),
-                  if (awaitingTargetSession)
-                    const Positioned.fill(
-                      child: AbsorbPointer(
-                        child: ColoredBox(
-                          color: Colors.transparent,
-                          child: Center(child: GlazeSpinner()),
+        body: _sessionPreferenceError != null
+            ? Center(
+                child: Text(
+                  '${'error_open_chat_session_failed'.tr()}: $_sessionPreferenceError',
+                ),
+              )
+            : chatStateAsync.when(
+                loading: () => const Center(child: GlazeSpinner()),
+                error: (e, _) =>
+                    Center(child: Text('${'title_error'.tr()}: $e')),
+                data: (state) {
+                  // The index comparison only gates the INITIAL navigation to a
+                  // requested session (deep link / history open). Once that initial
+                  // session has been applied (`_sessionApplied`), in-chat switches
+                  // like branchSession produce a session with a *different*
+                  // sessionIndex than `initialSessionIndex` — comparing against it
+                  // forever would leave the spinner stuck after branching until an
+                  // app restart. After the initial apply, only `_sessionSwitchPending`
+                  // gates the spinner.
+                  final awaitingTargetSession =
+                      _sessionSwitchPending ||
+                      (!_sessionApplied &&
+                          _hasInitialSession &&
+                          !_isInitialSession(state.session));
+                  // Only replace the body with a full-screen spinner on the very
+                  // first open, when the WebView hasn't been built yet. For an
+                  // in-chat switch (e.g. after importing a chat, which re-navigates
+                  // to /chat/<id>?session=N) the keep-alive WebView is already
+                  // mounted; destroying and recreating `_ChatBody` here would not
+                  // re-run WebView init reliably and left a grey, unresponsive page
+                  // until restart. Keep the body mounted and overlay the spinner so
+                  // the WebView's own `_applySessionSwitch` handles the transition.
+                  if (awaitingTargetSession && !_everBuiltBody) {
+                    return const Center(child: GlazeSpinner());
+                  }
+                  _everBuiltBody = true;
+                  return ChatColumnWidth(
+                    // The capped column would otherwise sit as a lighter strip
+                    // between two bands of the app background; painting the chat's
+                    // own background across the whole width keeps the two even.
+                    background: _buildChatBackground(),
+                    child: Stack(
+                      children: [
+                        _ChatBody(
+                          charId: charId,
+                          state: state,
+                          drawerCtrl: _drawerCtrl,
+                          search: _search,
+                          keyboardHeight: keyboardHeight,
+                          onScrollDirection: _onScrollDirection,
+                          virtualKeyboardSend: virtualKeyboardSend,
+                          enterToSend: enterToSend,
+                          targetMessageId: widget.targetMessageId,
+                          isHeaderHidden: _isHeaderHidden,
+                          blurIsFlutterSide: _blurIsFlutterSide,
+                          chromeBackdropKey: _chromeBackdropKey,
                         ),
-                      ),
+                        if (awaitingTargetSession)
+                          const Positioned.fill(
+                            child: AbsorbPointer(
+                              child: ColoredBox(
+                                color: Colors.transparent,
+                                child: Center(child: GlazeSpinner()),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
-                ],
+                  );
+                },
               ),
-            );
-          },
-        ),
       ),
     );
     if (!chatOpenMigrationEnabled &&
@@ -637,7 +664,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final awaitingMigrationPreference =
         !_migrationPreferenceConfirmed &&
-        (widget.forceNewSession || widget.initialSessionIndex != null);
+        (widget.forceNewSession || _hasInitialSession);
     return ChatOpenMigration(
       key: ValueKey(charId),
       onBlockingChanged: (blocking) {

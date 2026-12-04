@@ -73,6 +73,9 @@ class LedgerStage {
     StudioTurnConfigSnapshot? studioTurnConfig,
   }) async {
     if (!ctx.ref.mounted) return;
+    // The turn runner cannot rebuild or safely commit historical canon. Stop
+    // before stamping the current clock or triggering normal reconciliation.
+    if (isRegeneration || messages.lastOrNull?.id != targetMessage.id) return;
 
     final statusOwner = ctx.ref.read(postGenStatusProvider.notifier);
     PostGenStatusState? ownedRunningStatus;
@@ -176,6 +179,15 @@ class LedgerStage {
         return;
       }
 
+      final durable = await ctx.ref.read(chatRepoProvider).getById(sessionId);
+      final latest = durable?.messages.lastOrNull;
+      if (!isCurrent() ||
+          latest?.id != targetMessage.id ||
+          latest?.swipeId != targetMessage.swipeId ||
+          latest?.agentSwipeId != targetMessage.agentSwipeId) {
+        return;
+      }
+
       // Project the seeded opening clock immediately. The Ledger call may be
       // delayed by reconciliation or fail; a valid seed is still the current
       // story time until Ledger advances it.
@@ -204,7 +216,7 @@ class LedgerStage {
       }
 
       final recentHistory = extractRecentHistoryText(
-        messages,
+        durable!.messages,
         maxMessages: 10,
         excludeMessageId: targetMessage.id,
       );
@@ -350,6 +362,7 @@ class LedgerStage {
         ledgerBlocks: studioPreset?.blocks ?? const [],
         macroCtx: ledgerMacroCtx,
         engine: StudioLedgerEngine.currentReconciled,
+        isManualRerun: isManualRerun,
         operationIdentity: 'automatic:$genId',
         onAttemptStart: (phase, attempt, maxAttempts) {
           if (!ctx.ref.mounted || !isCurrent()) return;
@@ -370,6 +383,11 @@ class LedgerStage {
           }
         },
       );
+
+      if (result == LedgerRunResult.historicalTurnUnavailable) {
+        clearOwnedStatus();
+        return;
+      }
 
       _recordOperation(
         sessionId: sessionId,
@@ -505,16 +523,30 @@ class LedgerStage {
 
       final updated = await ctx.ref
           .read(chatRepoProvider)
-          .mutateMessage(
+          .mutateSession(
             sessionId: sessionId,
-            messageId: targetMessage.id,
             updatedAt: currentTimestampSeconds(),
-            mutate: (message) => stampGameTimeForVariation(
-              message,
-              swipeId: targetMessage.swipeId,
-              agentSwipeId: targetMessage.agentSwipeId,
-              time: display,
-            ),
+            mutate: (session) {
+              final tip = session.messages.lastOrNull;
+              if (!isCurrent() ||
+                  tip == null ||
+                  tip.id != targetMessage.id ||
+                  tip.swipeId != targetMessage.swipeId ||
+                  tip.agentSwipeId != targetMessage.agentSwipeId) {
+                return null;
+              }
+              return session.copyWith(
+                messages: [
+                  ...session.messages.take(session.messages.length - 1),
+                  stampGameTimeForVariation(
+                    tip,
+                    swipeId: targetMessage.swipeId,
+                    agentSwipeId: targetMessage.agentSwipeId,
+                    time: display,
+                  ),
+                ],
+              );
+            },
           );
       if (updated == null) return;
       ChatSessionService.updateCache(updated);

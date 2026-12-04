@@ -705,7 +705,7 @@ class MemoryConsolidationBatchService {
   }) => jsonEncode({
     'pack': pack.toJson(includeLocalEvidence: true),
     'response': response.toStrictJson(),
-    if (boundedStoryInput) 'boundedStoryInputVersion': 1,
+    if (boundedStoryInput) 'boundedStoryInputVersion': 3,
   });
 
   static String _encodeFailureDiagnostics(
@@ -763,7 +763,7 @@ class MemoryConsolidationBatchService {
       jobId: jobId,
       pack: pack,
       response: response,
-      boundedStoryInput: envelope['boundedStoryInputVersion'] == 1,
+      boundedStoryInput: envelope['boundedStoryInputVersion'] == 3,
     );
   }
 }

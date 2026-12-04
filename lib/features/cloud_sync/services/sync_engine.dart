@@ -264,21 +264,29 @@ class SyncEngine {
     final missingAvatarKeys = cloudManifest == null
         ? <String>{}
         : await _repairPreviouslySyncedAvatars(cloudManifest, previousManifest);
-    await _mergeCloudReconciliationState(cloudManifest, previousManifest);
-    // This aggregate is a union of applied jobs. On a push-first device,
-    // merge any cloud-only history before computing the final manifest; a
-    // local prefix must not replace a longer cloud history.
-    await _mergeCloudRewriteJobHistory(cloudManifest);
     onProgress(const SyncProgress(message: 'Building sync manifest...'));
     var localManifest = await _read(
       () => _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
     );
     if (cloudManifest != null) {
-      await _verifyRegistryForkOwners(
-        localManifest,
-        cloudManifest,
-        localManifest.entries.values,
-      );
+      await _verifyLegacyForkOwners(localManifest, cloudManifest, [
+        ...localManifest.entries.values,
+        // Push also imports merge-only data absent from the local manifest.
+        for (final entry in cloudManifest.entries.values)
+          if (!entry.deleted &&
+              localManifest.entries[entryKey('chat', entry.id)]?.deleted ==
+                  false &&
+              ((_reconciliationStateStore != null &&
+                      entry.type == 'reconciliation_state') ||
+                  (_rewriteJobHistoryStore != null &&
+                      entry.type == 'rewrite_job_history') ||
+                  (_memoryEventRegistryStore != null &&
+                      entry.type == 'memory_event_registry')))
+            entry,
+      ], pushing: true);
+      await _mergeCloudReconciliationState(cloudManifest, previousManifest);
+      // Merge cloud-only job history before publishing the local aggregate.
+      await _mergeCloudRewriteJobHistory(cloudManifest);
       await _mergeCloudMemoryEventRegistry(cloudManifest, previousManifest);
       // The registry union can change the aggregate hash used for upload.
       localManifest = await _read(
@@ -517,6 +525,15 @@ class SyncEngine {
         if (listingVerifiedMissing) {
           // Listing succeeded and the file is actually absent — repair it.
           // Falls through to the push task below.
+          if (entry.type != 'chat' && _isChatChild(entry.type)) {
+            await _verifyLegacyForkOwners(
+              localManifest,
+              cloudManifest!,
+              [entry],
+              pushing: true,
+              force: true,
+            );
+          }
         } else if (compactRepublishes < _maxCompactRepublishPerSync &&
             entry.type == 'reconciliation_state' &&
             await _needsCompactRepublish(entry.id)) {
@@ -928,6 +945,14 @@ class SyncEngine {
       pullEntries.add(cloudEntry);
     }
 
+    await _verifyLegacyForkOwners(localManifest, cloudManifest, [
+      ...pullEntries,
+      ...acceptedCloudEntries,
+      ...conflicts.map((c) => c.cloudEntry),
+    ]);
+    if (conflicts.isNotEmpty) {
+      await _saveCloudManifestForPendingPull(cloudManifest, conflicts);
+    }
     for (final c in conflicts) {
       _checkCurrent();
       onConflict(c);
@@ -952,8 +977,6 @@ class SyncEngine {
         onPhase: (message) =>
             onProgress(SyncProgress(current: 0, total: 0, message: message)),
       );
-    } else {
-      await _saveCloudManifestForPendingPull(cloudManifest);
     }
   }
 
@@ -961,12 +984,23 @@ class SyncEngine {
     required void Function(SyncProgress) onProgress,
     List<String>? resolvedAsCloud,
     bool pushLocalChanges = false,
+    List<SyncConflict> conflictsToResolve = const [],
   }) async {
     _checkCurrent();
     onProgress = _guardProgress(onProgress);
-    final cloudManifest =
-        await _loadCloudManifestForPendingPull() ??
-        await _downloadCloudManifest();
+    final pending = await _loadCloudManifestForPendingPull();
+    final guardedKeys = {
+      for (final key in resolvedAsCloud ?? const <String>[])
+        if (_isSessionEntity(key.split(':').first)) key,
+      for (final conflict in conflictsToResolve)
+        if (_isSessionEntity(conflict.type)) conflict.key,
+    };
+    final cloudManifest = guardedKeys.isEmpty && pending != null
+        ? pending
+        : await _downloadCloudManifest();
+    if (guardedKeys.isNotEmpty && (pending == null || cloudManifest == null)) {
+      throw StateError('Cloud conflict state is unavailable; pull again');
+    }
     if (cloudManifest == null) return;
     final previousManifest = await _read(_manifestBuilder.readLocalManifest);
     final localManifest = await _unorderedBridge.bridge(
@@ -983,6 +1017,31 @@ class SyncEngine {
     final pullEntries = <SyncManifestEntry>[];
     final acceptedCloudEntries = <SyncManifestEntry>[];
     final locallyRejectedRegistryTombstones = <SyncManifestEntry>[];
+
+    final verifiedPayloads = <String, Map<String, dynamic>>{};
+    final anchors = guardedKeys.isEmpty
+        ? const <String, dynamic>{}
+        : await _loadPendingConflictAnchors();
+    for (final key in guardedKeys) {
+      final saved = pending!.entries[key];
+      if (saved == null ||
+          saved.key != key ||
+          conflictsToResolve.any(
+            (conflict) =>
+                conflict.key == key &&
+                !_sameManifestEntry(conflict.cloudEntry, saved),
+          )) {
+        throw StateError('Saved cloud conflict changed; pull again');
+      }
+      final payload = await _verifyConflictCloudState(
+        saved,
+        pending.entries[entryKey('chat', saved.id)],
+        localManifest,
+        cloudManifest,
+        anchors[key],
+      );
+      if (payload != null) verifiedPayloads[key] = payload;
+    }
 
     for (final cloudEntry in cloudManifest.entries.values) {
       if (_coveredByChatDeletion(cloudEntry, cloudManifest.entries)) continue;
@@ -1076,6 +1135,12 @@ class SyncEngine {
         tombstone.key: tombstone,
     };
 
+    await _verifyLegacyForkOwners(localManifest, cloudManifest, [
+      ...pullEntries,
+      ...acceptedCloudEntries,
+      ...locallyRejectedRegistryTombstones,
+    ]);
+
     if (pullEntries.isNotEmpty) {
       await _applyPullEntries(
         pullEntries,
@@ -1084,6 +1149,7 @@ class SyncEngine {
         onProgress,
         acceptedCloudEntries: acceptedCloudEntries,
         baselineOverrides: baselineOverrides,
+        verifiedPayloads: verifiedPayloads,
       );
     } else {
       onProgress(
@@ -1116,6 +1182,7 @@ class SyncEngine {
     void Function(SyncProgress) onProgress, {
     List<SyncManifestEntry> acceptedCloudEntries = const [],
     Map<String, SyncManifestEntry> baselineOverrides = const {},
+    Map<String, Map<String, dynamic>> verifiedPayloads = const {},
   }) => SavedPreferencesWrites.run(
     [
       if (pullEntries.any((e) => e.type == 'local_storage')) ...[
@@ -1126,11 +1193,6 @@ class SyncEngine {
       ],
     ],
     () async {
-      await _verifyRegistryForkOwners(
-        localManifest,
-        cloudManifest,
-        pullEntries,
-      );
       final appliedEntries = <SyncManifestEntry>[];
       final deletedCloudChats = {
         for (final entry in cloudManifest.entries.values)
@@ -1196,10 +1258,12 @@ class SyncEngine {
               );
               appliedEntries.add(entry);
             } else if (entry.type == 'rewrite_job_history' && !entry.deleted) {
-              final cloudData = await SyncSerialization.readRequiredCloudEntity(
-                _adapter,
-                entry,
-              );
+              final cloudData =
+                  verifiedPayloads[entry.key] ??
+                  await SyncSerialization.readRequiredCloudEntity(
+                    _adapter,
+                    entry,
+                  );
               await _verifyMergeOnlyHash(
                 kind: 'Rewrite history',
                 entry: entry,
@@ -1224,10 +1288,12 @@ class SyncEngine {
               // A standalone cloud tombstone must not erase local records.
             } else if (entry.type == 'memory_event_registry' &&
                 !entry.deleted) {
-              final cloudData = await SyncSerialization.readRequiredCloudEntity(
-                _adapter,
-                entry,
-              );
+              final cloudData =
+                  verifiedPayloads[entry.key] ??
+                  await SyncSerialization.readRequiredCloudEntity(
+                    _adapter,
+                    entry,
+                  );
               await _verifyMergeOnlyHash(
                 kind: 'Merge-only',
                 entry: entry,
@@ -1262,6 +1328,7 @@ class SyncEngine {
               await _pullEntry(
                 entry,
                 deletedCloudChats: deletedCloudChats,
+                verifiedPayload: verifiedPayloads[entry.key],
                 onProgress: (message) {
                   _checkCurrent();
                   onProgress(
@@ -1647,11 +1714,46 @@ class SyncEngine {
   static const _pendingManifestKey = 'gz_sync_pending_pull_manifest';
   static const _maxCompactRepublishPerSync = 20;
 
-  Future<void> _saveCloudManifestForPendingPull(SyncManifest manifest) async {
+  Future<void> _saveCloudManifestForPendingPull(
+    SyncManifest manifest,
+    List<SyncConflict> conflicts,
+  ) async {
+    final anchors = <String, String>{};
+    for (final conflict in conflicts) {
+      final entry = conflict.cloudEntry;
+      if (!_isSessionEntity(entry.type)) continue;
+      final owner = manifest.entries[entryKey('chat', entry.id)];
+      final ownerData = await _readLiveConflictOwner(owner);
+      if (ownerData != null) _readCloudForkMarker(entry.id, ownerData);
+      final payload = entry.deleted
+          ? null
+          : entry.type == 'chat'
+          ? ownerData
+          : await SyncSerialization.readRequiredCloudEntity(_adapter, entry);
+      anchors[entry.key] = _conflictAnchor(ownerData, payload);
+    }
     final prefs = await _read(SharedPreferences.getInstance);
     await _commit(() async {
-      await prefs.setString(_pendingManifestKey, jsonEncode(manifest.toJson()));
+      await prefs.setString(
+        _pendingManifestKey,
+        jsonEncode({...manifest.toJson(), 'sessionConflictAnchors': anchors}),
+      );
     });
+  }
+
+  Future<Map<String, dynamic>> _loadPendingConflictAnchors() async {
+    final prefs = await _read(SharedPreferences.getInstance);
+    final raw = prefs.getString(_pendingManifestKey);
+    if (raw != null) {
+      try {
+        final json = jsonDecode(raw) as Map<String, dynamic>;
+        return (json['sessionConflictAnchors'] as Map<String, dynamic>?) ??
+            const {};
+      } catch (_) {
+        // Missing or malformed saved evidence cannot authorize resolution.
+      }
+    }
+    return const {};
   }
 
   Future<SyncManifest?> _loadCloudManifestForPendingPull() async {
@@ -1673,10 +1775,35 @@ class SyncEngine {
   }
 
   Future<void> resolveConflict(SyncConflict conflict, String choice) async {
+    var entry = conflict.cloudEntry;
+    Map<String, dynamic>? verifiedPayload;
+    if (_isSessionEntity(conflict.type) || _isSessionEntity(entry.type)) {
+      final pending = await _loadCloudManifestForPendingPull();
+      final saved = pending?.entries[conflict.key];
+      final cloud = await _downloadCloudManifest();
+      if (conflict.key != entry.key ||
+          conflict.type != entry.type ||
+          conflict.id != entry.id ||
+          !_sameManifestEntry(saved, entry) ||
+          cloud == null) {
+        throw StateError(
+          'Cloud conflict changed or is unavailable; pull again',
+        );
+      }
+      entry = saved!;
+      final local = await _read(() => _manifestBuilder.buildLocalManifest());
+      verifiedPayload = await _verifyConflictCloudState(
+        entry,
+        pending!.entries[entryKey('chat', entry.id)],
+        local,
+        cloud,
+        (await _loadPendingConflictAnchors())[conflict.key],
+      );
+    }
     final deferCloudApply =
         conflict.type == 'session_lorebook_overlays' && choice == 'cloud';
     if (choice == 'cloud' && !deferCloudApply) {
-      await _pullEntry(conflict.cloudEntry);
+      await _pullEntry(entry, verifiedPayload: verifiedPayload);
     }
 
     final rebuiltManifest = await _read(
@@ -1689,7 +1816,7 @@ class SyncEngine {
 
     if (choice == 'cloud' && !deferCloudApply) {
       // Align manifest with cloud so the same conflict does not reappear.
-      updatedEntries[conflict.key] = conflict.cloudEntry;
+      updatedEntries[conflict.key] = entry;
     } else if (choice == 'local' && rebuiltEntry != null) {
       updatedEntries[conflict.key] = rebuiltEntry.copyWith(
         updatedAt: conflict.localEntry.updatedAt,
@@ -1710,6 +1837,65 @@ class SyncEngine {
         ),
       ),
     );
+  }
+
+  static bool _sameManifestEntry(SyncManifestEntry? a, SyncManifestEntry? b) =>
+      jsonEncode(a?.toJson()) == jsonEncode(b?.toJson());
+
+  Future<Map<String, dynamic>?> _readLiveConflictOwner(
+    SyncManifestEntry? owner,
+  ) async => owner == null || owner.deleted
+      ? null
+      : SyncSerialization.readRequiredCloudEntity(_adapter, owner);
+
+  static String _conflictAnchor(
+    Map<String, dynamic>? owner,
+    Map<String, dynamic>? payload,
+  ) => SyncSerialization.computeSyncHash([owner, payload]);
+
+  Future<Map<String, dynamic>?> _verifyConflictCloudState(
+    SyncManifestEntry saved,
+    SyncManifestEntry? savedOwner,
+    SyncManifest local,
+    SyncManifest cloud,
+    Object? anchor,
+  ) async {
+    final ownerKey = entryKey('chat', saved.id);
+    final liveOwner = cloud.entries[ownerKey];
+    final needsOwner =
+        _isChatChild(saved.type) &&
+        (SyncConflictDetector.isCanonicalForkId(saved.id) || !saved.deleted);
+    if (!_sameManifestEntry(saved, cloud.entries[saved.key]) ||
+        !_sameManifestEntry(savedOwner, liveOwner) ||
+        saved.path != cloudPath(saved.type, saved.id) ||
+        (liveOwner != null &&
+            (liveOwner.key != ownerKey ||
+                liveOwner.path != cloudPath('chat', saved.id))) ||
+        (_isChatChild(saved.type) && liveOwner?.deleted == true) ||
+        (needsOwner && liveOwner == null)) {
+      throw StateError('Cloud conflict or chat owner changed; pull again');
+    }
+    final ownerData = await _readLiveConflictOwner(liveOwner);
+    if (ownerData != null) _readCloudForkMarker(saved.id, ownerData);
+    await _verifyLegacyForkOwners(local, cloud, [
+      saved,
+    ], checkedOwner: ownerData);
+    final data = saved.deleted
+        ? null
+        : saved.type == 'chat'
+        ? ownerData
+        : await SyncSerialization.readRequiredCloudEntity(_adapter, saved);
+    if (anchor != _conflictAnchor(ownerData, data)) {
+      throw StateError(
+        'Cloud conflict payload or chat owner changed; pull again',
+      );
+    }
+    if (data != null &&
+        saved.type == 'memory_book' &&
+        data['sessionId'] != saved.id) {
+      throw const FormatException('MemoryBook owner mismatch');
+    }
+    return data;
   }
 
   Future<bool> cloudHasData() async {
@@ -1846,6 +2032,7 @@ class SyncEngine {
     SyncManifestEntry entry, {
     void Function(String)? onProgress,
     Set<String> deletedCloudChats = const {},
+    Map<String, dynamic>? verifiedPayload,
   }) async {
     _checkCurrent();
     if (entry.deleted) {
@@ -1861,9 +2048,11 @@ class SyncEngine {
 
     // A missing or corrupt chat part must fail the task, not silently accept
     // its manifest hash while leaving the previous local conversation intact.
-    final cloudData = entry.type == 'chat'
-        ? await SyncSerialization.readRequiredCloudEntity(_adapter, entry)
-        : await SyncSerialization.readCloudEntity(_adapter, entry);
+    final cloudData =
+        verifiedPayload ??
+        (entry.type == 'chat' || entry.type == 'memory_book'
+            ? await SyncSerialization.readRequiredCloudEntity(_adapter, entry)
+            : await SyncSerialization.readCloudEntity(_adapter, entry));
     _checkCurrent();
     if (cloudData == null) return;
 
@@ -2309,10 +2498,17 @@ class SyncEngine {
           await _applyCloudPersona(id, data);
           break;
         case 'chat':
+          if (data['id'] != id) {
+            throw const FormatException('Chat owner mismatch');
+          }
           await _storeArrivedChat(data);
           break;
         case 'memory_book':
-          await _commit(() => _memoryBookRepo.put(MemoryBook.fromJson(data)));
+          final book = MemoryBook.fromJson(data);
+          if (book.sessionId != id) {
+            throw const FormatException('MemoryBook owner mismatch');
+          }
+          await _commit(() => _memoryBookRepo.put(book));
           break;
         case 'lorebooks':
           await _applyLorebooksWithEmbeddingCleanup(data);
@@ -2427,6 +2623,7 @@ class SyncEngine {
     } catch (_) {
       _checkCurrent();
       if (type == 'chat' ||
+          type == 'memory_book' ||
           type == 'lorebooks' ||
           type == 'extension_preset' ||
           type == 'tracker_snapshot' ||
@@ -2531,6 +2728,7 @@ class SyncEngine {
     var character = Character.fromJson(json);
     if (local != null) {
       character = character.copyWith(
+        currentSessionIndex: local.currentSessionIndex,
         avatarPath: local.avatarPath,
         gallery: data.containsKey('gallery')
             ? [
@@ -3232,51 +3430,81 @@ class SyncEngine {
     }
   }
 
-  // The routing ID alone is insufficient for a fork, including when one side
-  // lacks a registry. Verify both owners before changing either chat's data.
-  Future<void> _verifyRegistryForkOwners(
+  // Canonical new forks use separate paths for all entities and tombstones.
+  // Fail closed on ambiguous ownership for identifiable pre-canonical drafts.
+  Future<void> _verifyLegacyForkOwners(
     SyncManifest local,
     SyncManifest cloud,
-    Iterable<SyncManifestEntry> changed,
-  ) async {
-    if (_memoryEventRegistryStore == null) return;
-    final ids = {
-      for (final entry in changed)
-        if (entry.type == 'chat' ||
-            entry.type == 'memory_book' ||
-            entry.type == 'memory_event_registry')
-          entry.id,
-    };
-    for (final id in ids) {
-      final registryKey = entryKey('memory_event_registry', id);
-      if (local.entries[registryKey] == null &&
-          cloud.entries[registryKey] == null) {
-        continue;
+    Iterable<SyncManifestEntry> changed, {
+    bool pushing = false,
+    bool force = false,
+    Map<String, dynamic>? checkedOwner,
+  }) async {
+    final candidates = <String, List<SyncManifestEntry>>{};
+    for (final entry in changed) {
+      if (entry.type == 'chat' || _isChatChild(entry.type)) {
+        candidates.putIfAbsent(entry.id, () => []).add(entry);
       }
+    }
+    final store = _chatRepo;
+    for (final candidate in candidates.entries) {
+      final id = candidate.key;
+      if (SyncConflictDetector.isCanonicalForkId(id)) continue;
       final chatKey = entryKey('chat', id);
       final remoteChat = cloud.entries[chatKey];
-      if (remoteChat == null ||
-          remoteChat.deleted ||
-          local.entries[chatKey]?.deleted != false) {
+      final localChat = local.entries[chatKey];
+      final deletes = candidate.value.any((entry) => entry.deleted);
+      String? localFork;
+      if (localChat?.deleted == false) {
+        localFork = await _read(() async {
+          if (store is SyncLegacyForkOwnerStore) {
+            return (store as SyncLegacyForkOwnerStore).readLegacyForkInstance(
+              id,
+            );
+          }
+          return (await store.getById(
+            id,
+          ))?.sessionVars[SessionBranchIdentity.forkInstanceKey];
+        });
+      }
+      if (remoteChat == null || remoteChat.deleted) {
+        if (localFork != null && (remoteChat?.deleted == true || !pushing)) {
+          throw StateError('Cannot verify legacy fork deletion owner: $id');
+        }
         continue;
       }
-      final localChat = await _read(() => _chatRepo.getById(id));
-      if (localChat == null) continue;
-      final remoteData = await SyncSerialization.readRequiredCloudEntity(
-        _adapter,
-        remoteChat,
-      );
-      final remoteVars = remoteData['sessionVars'];
-      final key = SessionBranchIdentity.forkInstanceKey;
-      if (SessionBranchIdentity.validateForkInstance(
-            localChat.sessionVars[key],
-          ) !=
-          SessionBranchIdentity.validateForkInstance(
-            remoteVars is Map ? remoteVars[key] : null,
+      if (localChat == null && !(pushing && deletes)) continue;
+      if (pushing &&
+          !force &&
+          localFork == null &&
+          !deletes &&
+          candidate.value.every(
+            (entry) =>
+                cloud.entries[entry.key]?.deleted == false &&
+                cloud.entries[entry.key]?.hash ==
+                    local.entries[entry.key]?.hash,
           )) {
+        continue;
+      }
+      final remoteData =
+          checkedOwner ??
+          await SyncSerialization.readRequiredCloudEntity(_adapter, remoteChat);
+      final remoteFork = _readCloudForkMarker(id, remoteData);
+      if (localFork != remoteFork) {
         throw StateError('Conflicting cloud chat fork identity: $id');
       }
     }
+  }
+
+  static String? _readCloudForkMarker(String id, Map<String, dynamic> data) {
+    if (data['id'] != id) throw const FormatException('Chat owner mismatch');
+    final vars = data['sessionVars'];
+    if (vars != null && vars is! Map) {
+      throw const FormatException('Invalid chat owner metadata');
+    }
+    return SessionBranchIdentity.validateForkInstance(
+      (vars as Map?)?[SessionBranchIdentity.forkInstanceKey],
+    );
   }
 
   // The owner's deletion already cascades through these stores. Applying a
@@ -3284,8 +3512,12 @@ class SyncEngine {
   static bool _coveredByChatDeletion(
     SyncManifestEntry entry,
     Map<String, SyncManifestEntry> entries,
-  ) {
-    switch (entry.type) {
+  ) =>
+      _isChatChild(entry.type) &&
+      entries[entryKey('chat', entry.id)]?.deleted == true;
+
+  static bool _isChatChild(String type) {
+    switch (type) {
       case 'memory_book':
       case 'tracker_value':
       case 'tracker_snapshot':
@@ -3298,11 +3530,14 @@ class SyncEngine {
       case 'reconciliation_state':
       case 'rewrite_job_history':
       case 'memory_event_registry':
-        return entries[entryKey('chat', entry.id)]?.deleted == true;
+        return true;
       default:
         return false;
     }
   }
+
+  static bool _isSessionEntity(String type) =>
+      type == 'chat' || _isChatChild(type);
 
   Future<Map<String, dynamic>?> _readLocalStorage() async {
     final prefs = await _read(SharedPreferences.getInstance);

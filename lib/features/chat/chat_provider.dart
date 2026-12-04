@@ -581,13 +581,14 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
         () => _swipeCtrl.setGreeting(messageIndex, direction),
       );
 
-  Future<void> switchSession(int sessionIndex) {
+  Future<void> switchSession(int? sessionIndex, {String? sessionId}) {
     // The message an impersonation wrote stays in the composer of the chat it
     // was written for; another session's first message must not inherit its
     // instruction.
     _pendingImpersonationGuidance = null;
     return _runSessionChange(
-      (controller) => controller.switchSession(sessionIndex),
+      (controller) =>
+          controller.switchSession(sessionIndex, sessionId: sessionId),
     );
   }
 

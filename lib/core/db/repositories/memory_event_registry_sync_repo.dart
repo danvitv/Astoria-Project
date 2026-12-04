@@ -148,7 +148,7 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
             .get();
     return {
       '__memoryEventRegistry': true,
-      'schemaVersion': forkInstance == null ? 1 : 2,
+      'schemaVersion': 1,
       'sessionId': sessionId,
       'forkInstance': ?forkInstance,
       'events': events.map((row) => _portableEvidence(row.toJson())).toList(),
@@ -182,7 +182,8 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
     );
     if (sessionId.isEmpty ||
         data['__memoryEventRegistry'] != true ||
-        data['schemaVersion'] != (incomingFork == null ? 1 : 2) ||
+        (data['schemaVersion'] != 1 &&
+            !(data['schemaVersion'] == 2 && incomingFork != null)) ||
         data['sessionId'] != sessionId) {
       throw const FormatException('Invalid memory event registry payload');
     }
@@ -227,16 +228,31 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
         _verifyEvent(existing, event);
         if (existing == null) {
           await db.into(db.memoryEventRows).insert(event);
-        } else if (_incomingEventMetadataWins(existing, event)) {
-          await (db.update(
-            db.memoryEventRows,
-          )..where((row) => row.id.equals(event.id))).write(
-            MemoryEventRowsCompanion(
-              acceptedAt: Value(event.acceptedAt),
-              acceptedBy: Value(event.acceptedBy),
-              createdAt: Value(event.createdAt),
-            ),
-          );
+        } else {
+          final metadataWins = _incomingEventMetadataWins(existing, event);
+          final dropProof =
+              existing.forkEvidenceJson != null &&
+              existing.forkEvidenceJson != event.forkEvidenceJson;
+          if (metadataWins || dropProof) {
+            await (db.update(
+              db.memoryEventRows,
+            )..where((row) => row.id.equals(event.id))).write(
+              MemoryEventRowsCompanion(
+                acceptedAt: metadataWins
+                    ? Value(event.acceptedAt)
+                    : const Value.absent(),
+                acceptedBy: metadataWins
+                    ? Value(event.acceptedBy)
+                    : const Value.absent(),
+                createdAt: metadataWins
+                    ? Value(event.createdAt)
+                    : const Value.absent(),
+                forkEvidenceJson: dropProof
+                    ? const Value(null)
+                    : const Value.absent(),
+              ),
+            );
+          }
         }
       }
       for (final source in sources) {
@@ -255,12 +271,25 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
         _verifyLink(existing, link);
         if (existing == null) {
           await db.into(db.memoryEventLinkRows).insert(link);
-        } else if (link.acceptedAt < existing.acceptedAt) {
-          await (db.update(
-            db.memoryEventLinkRows,
-          )..where((row) => row.id.equals(link.id))).write(
-            MemoryEventLinkRowsCompanion(acceptedAt: Value(link.acceptedAt)),
-          );
+        } else {
+          final earlier = link.acceptedAt < existing.acceptedAt;
+          final dropProof =
+              existing.forkEvidenceJson != null &&
+              existing.forkEvidenceJson != link.forkEvidenceJson;
+          if (earlier || dropProof) {
+            await (db.update(
+              db.memoryEventLinkRows,
+            )..where((row) => row.id.equals(link.id))).write(
+              MemoryEventLinkRowsCompanion(
+                acceptedAt: earlier
+                    ? Value(link.acceptedAt)
+                    : const Value.absent(),
+                forkEvidenceJson: dropProof
+                    ? const Value(null)
+                    : const Value.absent(),
+              ),
+            );
+          }
         }
       }
       for (final item in invalidations) {
@@ -751,9 +780,9 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
 
   static Map<String, dynamic> _eventSemanticJson(MemoryEventRow event) =>
       Map<String, dynamic>.from(event.toJson())
-        ..removeWhere(
-          (key, value) => key == 'forkEvidenceJson' && value == null,
-        )
+        // Optional lineage proof is not part of fact identity. An older client
+        // can omit it. A merge can lose proof but never restore it to a row.
+        ..remove('forkEvidenceJson')
         ..remove('acceptedAt')
         ..remove('acceptedBy')
         ..remove('createdAt');
@@ -769,9 +798,11 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
   ) {
     if (existing == null) return;
     final local = Map<String, dynamic>.from(existing.toJson())
-      ..remove('acceptedAt');
+      ..remove('acceptedAt')
+      ..remove('forkEvidenceJson');
     final remote = Map<String, dynamic>.from(incoming.toJson())
-      ..remove('acceptedAt');
+      ..remove('acceptedAt')
+      ..remove('forkEvidenceJson');
     if (jsonEncode(local) != jsonEncode(remote)) {
       throw StateError(
         'Conflicting memory link identity '

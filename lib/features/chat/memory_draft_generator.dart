@@ -237,6 +237,15 @@ class MemoryDraftGenerator {
     final temperature = MemoryBookApiConfigResolver.temperatureFor(
       pipeline.memoryBookApi,
     );
+    final builtInTemplate = MemoryPromptPresets.resolve(
+      settings.promptPreset,
+      null,
+      ledgerRange != null,
+    );
+    final boundedStoryInput =
+        resolvedApi.config.hasBoundedStoryInput &&
+        template == builtInTemplate &&
+        historyText == MemoryDraftTranscriptBuilder.buildFromSources(messages);
 
     // Through the shared auxiliary client, not a bare transport call: it picks
     // the same chat transport per protocol, and it brings the retry policy
@@ -263,10 +272,24 @@ class MemoryDraftGenerator {
       ),
     );
     requireCurrent();
-    return MemoryDraftResponseParser.parse(
+    final generated = MemoryDraftResponseParser.parse(
       draft.copyWith(sourceManifest: manifest),
       result,
       ledgerRange: ledgerRange,
+    );
+    // The parser preserves the draft title. Only the planner's positional
+    // label (or no title) is safe to carry into an otherwise bounded result.
+    if (!boundedStoryInput ||
+        !MemoryDraftTranscriptBuilder.isPositionalTitle(generated.title)) {
+      return generated;
+    }
+    return generated.copyWith(
+      sourceManifest: manifest.bindGeneratedText(
+        title: generated.title,
+        content: generated.content,
+        ledgerRange: generated.ledgerRange,
+        keys: generated.keys,
+      ),
     );
   }
 }

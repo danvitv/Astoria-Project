@@ -32,4 +32,8 @@ class LedgerRunResult {
   static const LedgerRunResult disabled = LedgerRunResult(status: 'disabled');
   static const LedgerRunResult skipped = LedgerRunResult(status: 'skipped');
   static const LedgerRunResult aborted = LedgerRunResult(status: 'aborted');
+  static const LedgerRunResult historicalTurnUnavailable = LedgerRunResult(
+    status: 'skipped',
+    error: 'Ledger turn replay has no verified predecessor state.',
+  );
 }

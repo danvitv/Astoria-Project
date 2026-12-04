@@ -7,6 +7,7 @@ import '../../llm/memory_selector.dart';
 import '../../models/chat_message.dart';
 import '../../models/memory_book.dart';
 import '../../models/memory_entry_revisions.dart';
+import '../../models/memory_event_fork_evidence.dart';
 import '../../models/memory_source_manifest.dart';
 import '../../models/session_branch_identity.dart';
 import '../app_db.dart';
@@ -24,6 +25,7 @@ class MemoryEventPromptAnnotationLoader {
     required String branchId,
     required List<MemoryEntry> entries,
     required List<ChatMessage> history,
+    bool historical = false,
   }) async {
     if (sessionId.isEmpty || branchId != sessionId || entries.isEmpty) {
       return const {};
@@ -126,7 +128,6 @@ class MemoryEventPromptAnnotationLoader {
               row,
               persistedEntries,
               verifiedHistory: history,
-              sessionId: sessionId,
             ),
           )) {
         validEventIds.add(item.key);
@@ -138,6 +139,8 @@ class MemoryEventPromptAnnotationLoader {
       final sources = sourcesByEvent[eventId] ?? const <MemoryEventSourceRow>[];
       if (sources.isNotEmpty && validEventIds.contains(eventId)) continue;
       invalidEventIds.add(eventId);
+      // Absence from a historical prefix is not a durable invalidation.
+      if (historical) continue;
       await _recordInvalidation(
         sessionId: sessionId,
         branchId: branchId,
@@ -164,8 +167,9 @@ class MemoryEventPromptAnnotationLoader {
         .toSet();
     invalidEventIds.addAll(invalidatedEventIds);
     for (final link in links) {
-      if (invalidEventIds.contains(link.fromEventId) ||
-          invalidEventIds.contains(link.toEventId)) {
+      if (!historical &&
+          (invalidEventIds.contains(link.fromEventId) ||
+              invalidEventIds.contains(link.toEventId))) {
         await _recordInvalidation(
           sessionId: sessionId,
           branchId: branchId,
@@ -181,6 +185,24 @@ class MemoryEventPromptAnnotationLoader {
         .toSet();
     validEventIds.removeAll(invalidEventIds);
     final verifiedHistory = List<ChatMessage>.unmodifiable(history);
+    bool canShowEvent(MemoryEventRow event) =>
+        ((!historical && !event.id.startsWith('fork-event-')) ||
+            MemoryEventForkEvidence.verifies(
+              event.forkEvidenceJson,
+              history,
+            )) &&
+        (sourcesByEvent[event.id] ?? const <MemoryEventSourceRow>[]).every((
+          row,
+        ) {
+          final entry = persistedEntries[row.memoryEntryId];
+          return entry != null &&
+              (!MemoryEntryRevisions.isInherited(entry, sessionId) ||
+                  MemoryEntryRevisions.verifiesStoryAt(entry, verifiedHistory));
+        });
+    final visibleEndpointIds = linkedEndpoints
+        .where(canShowEvent)
+        .map((row) => row.id)
+        .toSet();
     final byEntry = <String, Map<String, MemoryEventPromptAnnotation>>{};
     for (final sourceRow in sourceRows) {
       final event = activeEvents[sourceRow.eventId];
@@ -189,6 +211,7 @@ class MemoryEventPromptAnnotationLoader {
           entry == null ||
           entry != selectedEntries[sourceRow.memoryEntryId] ||
           entry.status != 'active' ||
+          !canShowEvent(event) ||
           !validEventIds.contains(event.id)) {
         continue;
       }
@@ -201,7 +224,6 @@ class MemoryEventPromptAnnotationLoader {
             sourceRow,
             persistedEntries,
             verifiedHistory: verifiedHistory,
-            sessionId: sessionId,
           ) ||
           !_boundaryIsCurrent(event, manifest)) {
         continue;
@@ -209,14 +231,19 @@ class MemoryEventPromptAnnotationLoader {
       final validRelations = links
           .where(
             (link) =>
+                (!historical && !link.id.startsWith('fork-link-') ||
+                    MemoryEventForkEvidence.verifies(
+                      link.forkEvidenceJson,
+                      history,
+                    )) &&
                 !invalidatedLinkIds.contains(link.id) &&
                 !invalidEventIds.contains(link.fromEventId) &&
                 !invalidEventIds.contains(link.toEventId) &&
                 ((link.fromEventId == event.id &&
-                        activeEndpointIds.contains(link.toEventId) &&
+                        visibleEndpointIds.contains(link.toEventId) &&
                         validEventIds.contains(link.toEventId)) ||
                     (link.toEventId == event.id &&
-                        activeEndpointIds.contains(link.fromEventId) &&
+                        visibleEndpointIds.contains(link.fromEventId) &&
                         validEventIds.contains(link.fromEventId))) &&
                 activeEvents.containsKey(event.id),
           )
@@ -306,7 +333,6 @@ class MemoryEventPromptAnnotationLoader {
     MemoryEventSourceRow sourceRow,
     Map<String, MemoryEntry> entries, {
     required List<ChatMessage> verifiedHistory,
-    required String sessionId,
   }) {
     final entry = entries[sourceRow.memoryEntryId];
     if (entry == null || entry.status != 'active') return false;
@@ -321,7 +347,7 @@ class MemoryEventPromptAnnotationLoader {
         !manifest.invalidated &&
         manifest.originSessionId.isNotEmpty &&
         storedManifest != null &&
-        storedManifest == manifest &&
+        storedManifest.sameSourceIdentity(manifest) &&
         sourceRow.fingerprint ==
             MemoryEventRegistryRepo.sourceFingerprint(
               revision,

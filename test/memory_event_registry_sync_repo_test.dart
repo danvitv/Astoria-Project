@@ -84,6 +84,34 @@ void main() {
     expect((merged['sources'] as List), hasLength(2));
   });
 
+  test(
+    'schema v1 proof omission loses lineage without restoring it on merge',
+    () async {
+      final withProof = _payload('event', extraEvents: [_event('anchor')]);
+      (withProof['sources'] as List).add(_source('anchor'));
+      (withProof['events'] as List).first['forkEvidenceJson'] = '{"version":2}';
+      withProof['links'] = [
+        _link('event', 'anchor', acceptedAt: 10)
+          ..['forkEvidenceJson'] = '{"version":2}',
+      ];
+      await sourceSync.mergeBySessionId('session', withProof);
+      final wire = (await sourceSync.getBySessionId('session'))!;
+      expect(wire['schemaVersion'], 1);
+      // A v1 client understands the fact/link rows but drops unknown columns.
+      final olderWire = _clone(wire);
+      for (final collection in ['events', 'links']) {
+        for (final row in olderWire[collection] as List) {
+          (row as Map).remove('forkEvidenceJson');
+        }
+      }
+      expect(
+        await sourceSync.mergeBySessionId('session', olderWire),
+        olderWire,
+      );
+      expect(await sourceSync.mergeBySessionId('session', wire), olderWire);
+    },
+  );
+
   test('legacy event collision preserves both accepted variants', () async {
     await targetSync.mergeBySessionId('session', _payload('collision'));
     final incoming = _payload('new-event', extraEvents: [_event('collision')]);

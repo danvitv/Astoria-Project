@@ -321,6 +321,8 @@ class StudioLedgerService {
     StudioLedgerEngine engine = StudioLedgerEngine.currentReconciled,
     String? operationIdentity,
     LedgerAttemptCallback? onAttemptStart,
+    bool isRegeneration = false,
+    bool isManualRerun = false,
   }) {
     final request = LedgerTurnRequest(
       sessionId: sessionId,
@@ -339,6 +341,8 @@ class StudioLedgerService {
       commitSnapshot: commitSnapshot,
       engine: engine,
       onAttemptStart: onAttemptStart,
+      isRegeneration: isRegeneration,
+      isManualRerun: isManualRerun,
     );
     if (operationIdentity == null) {
       return _turnRunner.run(request);
@@ -352,6 +356,8 @@ class StudioLedgerService {
       finalAssistantText: finalAssistantText,
       recentHistoryText: recentHistoryText,
       forceEnabled: forceEnabled,
+      isRegeneration: isRegeneration,
+      isManualRerun: isManualRerun,
       commitSnapshot: commitSnapshot,
       engine: engine,
       settings: settings,

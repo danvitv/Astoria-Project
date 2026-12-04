@@ -18,6 +18,7 @@ import 'package:glaze_flutter/core/llm/transport/llm_capture_context.dart';
 import 'package:glaze_flutter/core/llm/vector_math.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/memory_entry_revisions.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 import 'package:glaze_flutter/core/state/memory_settings_provider.dart';
 
@@ -122,6 +123,19 @@ const _config = EmbeddingConfig(
   endpoint: 'https://synthetic.invalid/embeddings',
 );
 const _history = [ChatMessage(id: 'm1', role: 'user', content: 'the bridge')];
+
+MemoryEntry _qualifiedEntry() => MemoryEntryRevisions.initialize(
+  _entry.copyWith(
+    sourceManifest: MemorySourceManifest.capture('s', _history, ['m1'])
+        .bindGeneratedText(
+          title: _entry.title,
+          content: _entry.content,
+          ledgerRange: '',
+          keys: _entry.keys,
+        ),
+  ),
+  reason: 'approved_generation',
+);
 const _settings = MemoryGlobalSettings(vectorSearchEnabled: true);
 const _vectors = [
   EmbeddingChunk(text: 'query', vector: [1, 0]),
@@ -326,7 +340,8 @@ void main() {
     'injection keeps active revision, source invalidation and current-source fences',
     () async {
       final entries = [
-        _entry,
+        _qualifiedEntry(),
+        _entry.copyWith(id: 'old-early', content: 'bridge: later outcome'),
         _entry.copyWith(id: 'outside', messageIds: ['m2']),
         _entry.copyWith(id: 'manual', messageIds: []),
         _entry.copyWith(id: 'inactive', status: 'pending'),
@@ -364,10 +379,49 @@ void main() {
   );
 
   test(
+    'legacy inherited text stays out of normal child and historical prompts',
+    () async {
+      final inherited = _entry.copyWith(
+        id: 'old@s',
+        content: 'bridge: later outcome',
+      );
+      final safeInherited = _qualifiedEntry().copyWith(id: 'safe@s');
+      final service = _injection(
+        _Books(
+          MemoryBook(
+            id: 'book',
+            sessionId: 's',
+            entries: [_entry, inherited, safeInherited],
+          ),
+        ),
+        _Rows([]),
+        _Embedder(),
+        vectors: false,
+      );
+      final live = await service.buildCandidatesWithDiagnostics(
+        sessionId: 's',
+        history: _history,
+        currentText: 'bridge',
+      );
+      expect(
+        live.selection.entries.map((entry) => entry.id),
+        unorderedEquals(['a', 'safe@s']),
+      );
+      final historical = await service.buildCandidatesWithDiagnostics(
+        sessionId: 's',
+        history: _history,
+        currentText: 'bridge',
+        allowedSourceMessageIds: {'m1'},
+      );
+      expect(historical.selection.entries.map((entry) => entry.id), ['safe@s']);
+    },
+  );
+
+  test(
     'source-window exclusions remain visible in diagnostics, not injection',
     () async {
       final books = _Books(
-        const MemoryBook(id: 'book', sessionId: 's', entries: [_entry]),
+        MemoryBook(id: 'book', sessionId: 's', entries: [_qualifiedEntry()]),
       );
       final result =
           await _injection(

@@ -30,6 +30,9 @@ import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/character_knowledge_fact.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/ledger_settings.dart';
+import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/memory_entry_revisions.dart';
+import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 import 'package:glaze_flutter/core/models/pipeline_settings.dart';
 import 'package:glaze_flutter/core/models/studio_config.dart';
 import 'package:glaze_flutter/core/models/tracker.dart';
@@ -588,27 +591,64 @@ ${jsonEncode({
     },
   );
 
-  test('different normal swipe coordinates do not deduplicate', () async {
-    final endpoint = await _serveCounting(_response);
-    addTearDown(endpoint.close);
+  test(
+    'stale swipes neither join the current turn nor reach the model',
+    () async {
+      final endpoint = await _serveCounting(_response);
+      addTearDown(endpoint.close);
 
-    await Future.wait([
-      run(endpoint.url),
-      service.run(
-        sessionId: 'session',
-        settings: const PipelineSettings(),
-        ledgerBlocks: _ledgerBlocks,
-        config: _config(endpoint.url),
-        finalAssistantText: assistant.content,
-        recentHistoryText: 'Start',
-        messageId: 'a1',
-        swipeId: 1,
-        agentSwipeId: 0,
-      ),
-    ]);
+      final results = await Future.wait([
+        run(endpoint.url),
+        service.run(
+          sessionId: 'session',
+          settings: const PipelineSettings(),
+          ledgerBlocks: _ledgerBlocks,
+          config: _config(endpoint.url),
+          finalAssistantText: assistant.content,
+          recentHistoryText: 'Start',
+          messageId: 'a1',
+          swipeId: 1,
+          agentSwipeId: 0,
+        ),
+      ]);
 
-    expect(endpoint.count(), 2);
-  });
+      expect(results.first.status, 'ok');
+      expect(results.last.status, 'aborted');
+      expect(endpoint.count(), 1);
+    },
+  );
+
+  test(
+    'a turn that stops being latest during generation cannot commit',
+    () async {
+      final endpoint = await _serveDelayed(_repairResponse);
+      addTearDown(endpoint.close);
+      final pending = run(endpoint.url);
+      await endpoint.requestReceived;
+      final session = (await chats.getById('session'))!;
+      await chats.put(
+        session.copyWith(
+          messages: [
+            ...session.messages,
+            const ChatMessage(id: 'u2', role: 'user', content: 'Next turn'),
+          ],
+        ),
+      );
+      endpoint.release();
+
+      expect((await pending).status, 'aborted');
+      expect(await trackers.get('session', 'world:location'), isNull);
+      expect(
+        await snapshots.getByAnchor(
+          sessionId: 'session',
+          messageId: 'a1',
+          swipeId: 0,
+          agentSwipeId: 0,
+        ),
+        isNull,
+      );
+    },
+  );
 
   test('failed normal run releases its in-flight key', () async {
     final endpoint = await _serveCounting('', statusCode: 500);
@@ -1441,6 +1481,138 @@ ${jsonEncode({
     expect(userTurn, isNot(contains('вчерашнюю ночь')));
     expect(prompt, contains('There is no five-minute cap'));
   });
+
+  test(
+    'Ledger refuses historical turns and gates manual rerun keywords',
+    () async {
+      final old = (await chats.getById('session'))!;
+      final early = old.messages.first;
+      const later = ChatMessage(id: 'u2', role: 'user', content: 'Later turn');
+      const newest = ChatMessage(
+        id: 'a2',
+        role: 'assistant',
+        content: 'New reply',
+      );
+      await chats.put(old.copyWith(messages: [...old.messages, later, newest]));
+
+      MemorySourceManifest proof(ChatMessage message, String key) =>
+          MemorySourceManifest.capture(
+            'session',
+            [message],
+            [message.id],
+          ).bindGeneratedText(
+            title: '1-1',
+            content: 'Untouched body',
+            ledgerRange: '',
+            keys: [key],
+          );
+      MemoryEntry qualified(String id, ChatMessage message, String key) =>
+          MemoryEntryRevisions.initialize(
+            MemoryEntry(
+              id: id,
+              title: '1-1',
+              content: 'Untouched body',
+              keys: [key],
+              messageIds: [message.id],
+              sourceManifest: proof(message, key),
+            ),
+            reason: 'approved_generation',
+          );
+
+      final repo = container.read(_memoryBookRepoProvider);
+      final generated = MemoryDraft(
+        id: 'draft_edited',
+        title: '1-1',
+        content: 'Untouched body',
+        keys: const ['Original keyword'],
+        messageIds: [early.id],
+        sourceManifest: proof(early, 'Original keyword'),
+        status: 'pending_approval',
+      );
+      final edited = generated.copyWith(keys: ['KEYWORD-ONLY-LATER-OUTCOME']);
+      await repo.put(
+        MemoryBook(
+          id: 'book',
+          sessionId: 'session',
+          entries: [
+            qualified('safe@session', early, 'QUALIFIED-EARLY-KEYWORD'),
+            qualified('later-source', later, 'QUALIFIED-LATER-KEYWORD'),
+            const MemoryEntry(
+              id: 'legacy@session',
+              title: 'Legacy inherited',
+              keys: ['LEGACY-INHERITED-OUTCOME'],
+            ),
+          ],
+          pendingDrafts: [edited],
+        ),
+      );
+      final approved = (await repo.approveDraft('session', edited.id, edited))!;
+      final editedEntry = approved.entries.singleWhere(
+        (entry) => entry.id == 'mem_edited',
+      );
+      expect(editedEntry.content, generated.content);
+      expect(editedEntry.sourceManifest, generated.sourceManifest);
+      expect(
+        MemoryEntryRevisions.hasGeneratedStory(editedEntry.revisions.single),
+        isFalse,
+      );
+
+      final endpoint = await _serveSequence(List.filled(5, _repairResponse));
+      addTearDown(endpoint.close);
+      Future<LedgerRunResult> runTurn(
+        ChatMessage target, {
+        bool regeneration = false,
+        bool manual = false,
+      }) => service.run(
+        sessionId: 'session',
+        messageId: target.id,
+        swipeId: 0,
+        agentSwipeId: 0,
+        finalAssistantText: target.content,
+        recentHistoryText: '',
+        settings: const PipelineSettings(),
+        ledgerBlocks: _ledgerBlocks,
+        config: _config(endpoint.url),
+        isRegeneration: regeneration,
+        isManualRerun: manual,
+      );
+
+      expect(
+        await runTurn(assistant, regeneration: true),
+        LedgerRunResult.historicalTurnUnavailable,
+      );
+      expect(
+        await runTurn(newest, regeneration: true),
+        LedgerRunResult.historicalTurnUnavailable,
+      );
+      expect(
+        await runTurn(assistant, manual: true),
+        LedgerRunResult.historicalTurnUnavailable,
+      );
+      expect(endpoint.bodies(), isEmpty);
+      expect((await chats.getById('session'))!.messages, [
+        ...old.messages,
+        later,
+        newest,
+      ]);
+      expect(await trackers.get('session', 'world:location'), isNull);
+      expect((await runTurn(newest)).status, 'ok');
+      expect((await runTurn(newest, manual: true)).status, 'ok');
+      final prompts = endpoint.bodies().map((body) {
+        final request = jsonDecode(body) as Map<String, dynamic>;
+        return (request['messages'] as List).single['content'] as String;
+      }).toList();
+      expect(prompts, hasLength(2));
+      for (final prompt in prompts) {
+        expect(prompt, contains('QUALIFIED-EARLY-KEYWORD'));
+        expect(prompt, isNot(contains('LEGACY-INHERITED-OUTCOME')));
+      }
+      expect(prompts[0], contains('KEYWORD-ONLY-LATER-OUTCOME'));
+      expect(prompts[0], contains('QUALIFIED-LATER-KEYWORD'));
+      expect(prompts[1], isNot(contains('KEYWORD-ONLY-LATER-OUTCOME')));
+      expect(prompts[1], contains('QUALIFIED-LATER-KEYWORD'));
+    },
+  );
 
   group('structured output recovery', () {
     const malformed = '''

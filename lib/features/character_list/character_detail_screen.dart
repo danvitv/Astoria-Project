@@ -15,6 +15,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/models/character.dart';
+import '../../core/navigation/chat_session_location.dart';
 import '../../core/services/chat_import_export.dart';
 import '../../shared/widgets/glaze_spinner.dart';
 import '../catalog/catalog_models.dart';
@@ -685,7 +686,8 @@ class _CharacterDetailScreenState extends ConsumerState<CharacterDetailScreen> {
       if (!context.mounted) return;
       route = hasSessions ? '/chat/$cId?new=1' : '/chat/$cId';
     } else {
-      route = '/chat/$cId?session=${result.session!.sessionIndex}';
+      final target = result.session!;
+      route = chatSessionLocation(cId, target.sessionId, target.sessionIndex);
     }
     Navigator.of(context, rootNavigator: true).pop<String>(route);
   }
@@ -723,7 +725,8 @@ class _CharacterDetailScreenState extends ConsumerState<CharacterDetailScreen> {
         context,
         count == 0 ? 'no_results'.tr() : 'import_success'.tr(),
       );
-      if (count > 0 && sessionIndex != null) {
+      final sessionId = saveResult.sessionId;
+      if (count > 0 && sessionIndex != null && sessionId != null) {
         // The inner "Open chat" sheet was already popped (with the value
         // 'import') before _importChat ran, so only the outer
         // CharacterDetailScreen modal remains. Pop it once, returning the chat
@@ -734,7 +737,7 @@ class _CharacterDetailScreenState extends ConsumerState<CharacterDetailScreen> {
         Navigator.of(
           context,
           rootNavigator: true,
-        ).pop<String>('/chat/$charId?session=$sessionIndex');
+        ).pop<String>(chatSessionLocation(charId, sessionId, sessionIndex));
       }
     } catch (e) {
       if (mounted) {

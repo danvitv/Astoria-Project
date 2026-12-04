@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../shared/widgets/glaze_bottom_sheet.dart';
+import '../../../core/navigation/chat_session_location.dart';
 import '../chat_provider.dart';
 import '../bridge/chat_bridge_registry.dart';
 import '../editing_message_provider.dart';
@@ -114,7 +115,11 @@ void showMessageContextMenu({
               // A branch that kept the source card lands on that character's
               // next session index, not on 0.
               context.go(
-                '/chat/${branch.characterId}?session=${branch.sessionIndex}',
+                chatSessionLocation(
+                  branch.characterId,
+                  branch.id,
+                  branch.sessionIndex,
+                ),
               );
             }
           },

@@ -299,13 +299,35 @@ void main() {
       'branch copies retain snapshots and append independent history',
       () async {
         final book = (await repo.getBySessionId('session'))!;
-        await repo.put(
-          book.copyWith(
-            entries: [
-              book.entries.single.copyWith(messageIds: ['m1']),
-            ],
+        final qualified = MemoryEntryRevisions.initialize(
+          legacy.copyWith(
+            id: 'generated',
+            messageIds: const ['m1'],
+            sourceManifest:
+                MemorySourceManifest.capture(
+                  'session',
+                  [source],
+                  ['m1'],
+                ).bindGeneratedText(
+                  title: legacy.title,
+                  content: legacy.content,
+                  ledgerRange: '',
+                  keys: legacy.keys,
+                ),
           ),
+          reason: 'approved_generation',
         );
+        await repo.put(book.copyWith(entries: [qualified]));
+        await container
+            .read(chatRepoProvider)
+            .put(
+              const ChatSession(
+                id: 'branch',
+                characterId: 'character',
+                sessionIndex: 2,
+                messages: [source],
+              ),
+            );
         await repo.copyForSessionBranch(
           fromSessionId: 'session',
           toSessionId: 'branch',

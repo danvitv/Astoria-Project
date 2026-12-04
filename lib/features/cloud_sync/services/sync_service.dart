@@ -79,6 +79,7 @@ class SyncService {
   int? _lastSyncTime;
   final List<SyncConflict> _conflicts = [];
   final List<String> _resolvedAsCloud = [];
+  final List<SyncConflict> _resolvedConflicts = [];
   bool _resolvedAsLocal = false;
   Map<String, dynamic>? _accountInfo;
   bool _autoSyncEnabled = false;
@@ -103,8 +104,9 @@ class SyncService {
 
   Future<void> _writePreference(Future<bool> Function() original) async {
     _checkWorkflow();
-    if (!await original())
+    if (!await original()) {
       throw StateError('Cloud preference write not acknowledged');
+    }
     _acknowledgedPreferenceWrites++;
     try {
       _checkWorkflow();
@@ -226,6 +228,7 @@ class SyncService {
       () => !_disposed && epoch == _workflowEpoch && facts() == captured,
     );
   }
+
   List<SyncConflict> get conflicts => _conflicts;
   Map<String, dynamic>? get accountInfo => _accountInfo;
   bool get autoSyncEnabled => _autoSyncEnabled;
@@ -532,6 +535,7 @@ class SyncService {
         _lastError = null;
         _conflicts.clear();
         _resolvedAsCloud.clear();
+        _resolvedConflicts.clear();
         _resolvedAsLocal = false;
 
         try {
@@ -581,8 +585,9 @@ class SyncService {
     void Function(SyncProgress)? onProgress,
     bool? includeApiKeys,
   }) async {
-    if (_operationInProgress)
+    if (_operationInProgress) {
       throw StateError('Sync operation already in progress');
+    }
     await _workflow(() async {
       await fullPushWithConflictPreflight(
         onProgress: onProgress,
@@ -627,6 +632,7 @@ class SyncService {
         _checkWorkflow();
         _conflicts.clear();
         _resolvedAsCloud.clear();
+        _resolvedConflicts.clear();
         _status = SyncStatus.idle;
       } catch (e) {
         if (e is CloudOAuthRetiredCommit) rethrow;
@@ -652,6 +658,7 @@ class SyncService {
       } else {
         _resolvedAsLocal = true;
       }
+      _resolvedConflicts.addAll(conflicts);
       _conflicts.clear();
     } catch (e) {
       _lastError = e.toString();
@@ -673,27 +680,22 @@ class SyncService {
         _status = SyncStatus.syncing;
         _lastError = null;
         final conflicts = List<SyncConflict>.from(_conflicts);
-        if (choice == 'cloud') {
-          _resolvedAsCloud.addAll(
-            conflicts
-                .map((conflict) => conflict.key)
-                .where((key) => !_resolvedAsCloud.contains(key)),
-          );
-        } else {
-          _resolvedAsLocal = true;
-        }
-        _conflicts.clear();
-
+        final cloudChoices = {
+          ..._resolvedAsCloud,
+          if (choice == 'cloud')
+            for (final conflict in conflicts) conflict.key,
+        };
         try {
           await _engine.applyPendingPull(
             onProgress: onProgress,
-            resolvedAsCloud: _resolvedAsCloud.isNotEmpty
-                ? List.from(_resolvedAsCloud)
-                : null,
-            pushLocalChanges: _resolvedAsLocal,
+            resolvedAsCloud: cloudChoices.toList(),
+            pushLocalChanges: _resolvedAsLocal || choice == 'local',
+            conflictsToResolve: [..._resolvedConflicts, ...conflicts],
           );
           _checkWorkflow();
+          _conflicts.clear();
           _resolvedAsCloud.clear();
+          _resolvedConflicts.clear();
           _resolvedAsLocal = false;
           _lastSyncTime = DateTime.now().millisecondsSinceEpoch;
           final prefs = await SharedPreferences.getInstance();
@@ -738,6 +740,7 @@ class SyncService {
       } else {
         _resolvedAsLocal = true;
       }
+      _resolvedConflicts.add(conflict);
       _conflicts.removeWhere((c) => c.key == conflict.key);
     } catch (e) {
       if (e is CloudOAuthRetiredCommit) rethrow;
@@ -769,9 +772,11 @@ class SyncService {
                 ? List.from(_resolvedAsCloud)
                 : null,
             pushLocalChanges: _resolvedAsLocal,
+            conflictsToResolve: _resolvedConflicts,
           );
           _checkWorkflow();
           _resolvedAsCloud.clear();
+          _resolvedConflicts.clear();
           _resolvedAsLocal = false;
           _lastSyncTime = DateTime.now().millisecondsSinceEpoch;
           final prefs = await SharedPreferences.getInstance();
@@ -881,6 +886,7 @@ class SyncService {
     _accountInfo = null;
     _conflicts.clear();
     _resolvedAsCloud.clear();
+    _resolvedConflicts.clear();
     _lastSyncTime = null;
     _status = SyncStatus.idle;
     await _manifestBuilder.clearLocalManifest();

@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_config.dart';
 import '../models/chat_message.dart';
+import '../models/memory_book.dart';
+import '../models/memory_entry_revisions.dart';
 import '../state/active_selection_provider.dart';
 import '../state/db_provider.dart';
 import '../state/global_regex_provider.dart';
@@ -117,7 +119,18 @@ class PromptInputsCollector {
     final memoryBook = session != null
         ? await _ref.read(memoryBookRepoProvider).getBySessionId(session.id)
         : null;
-    final memoryEntries = memoryBook?.entries ?? [];
+    final memoryEntries = memoryBook == null || session == null
+        ? const <MemoryEntry>[]
+        : memoryBook.entries
+              .where(
+                (entry) =>
+                    !MemoryEntryRevisions.isInherited(entry, session.id) ||
+                    MemoryEntryRevisions.verifiesStoryAt(
+                      entry,
+                      session.messages,
+                    ),
+              )
+              .toList();
 
     final memorySettings = _ref.read(memoryGlobalSettingsProvider);
 

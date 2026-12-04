@@ -250,8 +250,10 @@ class MemoryInjectionService {
               e.source != 'studio_ledger' &&
               e.sourceManifest?.invalidated != true &&
               (allowedSourceMessageIds == null ||
-                  (e.messageIds.isNotEmpty &&
-                      e.messageIds.every(allowedSourceMessageIds.contains))),
+                  e.messageIds.every(allowedSourceMessageIds.contains)) &&
+              (allowedSourceMessageIds == null &&
+                      !MemoryEntryRevisions.isInherited(e, sessionId) ||
+                  MemoryEntryRevisions.verifiesStoryAt(e, history)),
         )
         .toList();
     if (activeEntries.isEmpty) return finish(const MemorySelection());

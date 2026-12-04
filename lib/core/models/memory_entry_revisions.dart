@@ -1,6 +1,8 @@
 import 'package:collection/collection.dart';
 
 import 'memory_book.dart';
+import 'chat_message.dart';
+import 'memory_source_manifest.dart';
 
 /// Operations for the append-only text history of one MemoryBook entry.
 class MemoryEntryRevisions {
@@ -84,6 +86,41 @@ class MemoryEntryRevisions {
     } on StateError {
       return false;
     }
+  }
+
+  /// Historical prompts need positive evidence for the active prose, not only
+  /// links to messages. Metadata edits may create a new revision; a manual or
+  /// restored revision never inherits the approval of the generated text.
+  static bool hasGeneratedStory(MemoryEntryRevision revision) =>
+      revision.version == 1 &&
+      revision.reason == 'approved_generation' &&
+      revision.sourceManifest?.verifiesGeneratedText(
+            title: revision.title,
+            content: revision.content,
+            ledgerRange: revision.ledgerRange,
+            keys: revision.keys,
+          ) ==
+          true;
+
+  /// Branch copies have always used this suffix, including copies made before
+  /// chronology evidence existed. Exclude their prose without rewriting it.
+  static bool isInherited(MemoryEntry entry, String sessionId) =>
+      entry.id.endsWith('@$sessionId');
+
+  static bool verifiesStoryAt(MemoryEntry entry, List<ChatMessage> history) {
+    final revision = entry.revisions.lastOrNull;
+    final manifest = entry.sourceManifest;
+    return revision != null &&
+        isUsable(entry) &&
+        manifest != null &&
+        revision.sourceManifest == manifest &&
+        const ListEquality<String>().equals(
+          entry.messageIds,
+          revision.messageIds,
+        ) &&
+        hasGeneratedStory(revision) &&
+        manifest.validate(entry.messageIds, history) ==
+            MemorySourceValidity.verified;
   }
 
   /// Normalizes a legacy or newly-created entry and appends a snapshot when

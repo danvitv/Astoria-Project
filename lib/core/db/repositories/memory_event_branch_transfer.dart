@@ -7,10 +7,8 @@ extension MemoryEventBranchTransfer on MemoryEventRegistryRepo {
   Future<void> copyAcceptedForForkInTransaction({
     required ChatSession parent,
     required ChatSession child,
+    required String forkInstance,
   }) async {
-    final forkInstance = SessionBranchIdentity.validateForkInstance(
-      child.sessionVars[SessionBranchIdentity.forkInstanceKey],
-    );
     final parentIdentity = SessionBranchIdentity.resolve(
       sessionId: parent.id,
       sessionVars: parent.sessionVars,
@@ -19,7 +17,7 @@ extension MemoryEventBranchTransfer on MemoryEventRegistryRepo {
       sessionId: child.id,
       sessionVars: child.sessionVars,
     );
-    if (forkInstance == null ||
+    if (child.id != 'fork-$forkInstance' ||
         parentIdentity == null ||
         childIdentity == null ||
         childIdentity.parentSessionId != parent.id ||

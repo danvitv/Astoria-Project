@@ -54,6 +54,11 @@ class AuxApiConfig {
 
   final List<ExtraRequestParameter> extraRequestParameters;
 
+  /// Arbitrary provider parameters may add instructions or refer to external
+  /// conversation state. The caller cannot certify those requests as bounded.
+  bool get hasBoundedStoryInput =>
+      !extraRequestParameters.any((parameter) => parameter.enabled);
+
   const AuxApiConfig({
     this.savedConnectionId,
     this.savedConnectionAuth,

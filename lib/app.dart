@@ -299,10 +299,7 @@ class _GlazeAppState extends ConsumerState<GlazeApp>
   /// Opens the chat for a tapped notification: the *session* the message landed
   /// in, scrolled to and flashing that message (mirrors Vue's openChat msgId).
   ///
-  /// The payload carries a session id, while the route selects a session by its
-  /// index, so the id is resolved through the repo first. Without it the tap
-  /// opened whichever session that character last had active — for a reply that
-  /// arrived in another session, the wrong chat with no message to scroll to.
+  /// Carry the exact ID even when two chats have the same display number.
   Future<void> _openChatFromNotification(
     NotificationNavigationData data,
   ) async {
@@ -312,8 +309,9 @@ class _GlazeAppState extends ConsumerState<GlazeApp>
     int? sessionIndex;
     if (sessionId != null && sessionId.isNotEmpty) {
       try {
-        final session = await ref.read(chatRepoProvider).getById(sessionId);
-        sessionIndex = session?.sessionIndex;
+        sessionIndex = await ref
+            .read(chatRepoProvider)
+            .getSessionIndex(sessionId);
       } catch (error, stackTrace) {
         debugPrint(
           'NOTIF: could not resolve session $sessionId — $error\n$stackTrace',
@@ -323,6 +321,7 @@ class _GlazeAppState extends ConsumerState<GlazeApp>
     }
 
     final query = <String, String>{
+      if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
       if (sessionIndex != null) 'session': '$sessionIndex',
       if (msgId != null && msgId.isNotEmpty) 'msg': msgId,
     };

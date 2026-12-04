@@ -53,8 +53,9 @@ class ChatSessionService {
       _cache.clear();
       _cacheAccessOrder.clear();
     } else {
-      final keysToRemove = _cache.keys
-          .where((k) => k.startsWith('${charId}_'))
+      final keysToRemove = _cache.values
+          .where((session) => session.characterId == charId)
+          .map((session) => session.id)
           .toList();
       for (final k in keysToRemove) {
         _cache.remove(k);
@@ -84,6 +85,7 @@ class ChatSessionService {
       persona: persona,
       stampUpdatedAt: false,
     );
+    await _rememberSession(session);
     updateCache(session);
     return session;
   }
@@ -93,23 +95,36 @@ class ChatSessionService {
     final repo = _ref.read(chatRepoProvider);
     final character = await charRepo.getById(charId);
     final currentIdx = character?.currentSessionIndex ?? 0;
-    final directId = '${charId}_$currentIdx';
+    final selectedId = await _readRememberedSession(charId);
     final result = await repo
         .readSessionSelection<({ChatSession? session, bool repairIndex})>((
           hydrate,
         ) async {
-          // Rebinding can leave this id attached to a different card. Do not
-          // deserialize that card's transcript just to check ownership.
-          if (await repo.getCharacterIdBySessionId(directId) == charId) {
-            return (session: await hydrate(directId), repairIndex: false);
+          if (selectedId != null &&
+              await repo.getCharacterIdBySessionId(selectedId) == charId &&
+              await repo.getSessionIndex(selectedId) == currentIdx) {
+            return (session: await hydrate(selectedId), repairIndex: false);
           }
 
-          // The recorded index points at a session that is gone. Pick the most
-          // recent survivor from metadata, then hydrate only that transcript.
+          final atIndex = await repo.getSessionIdsAtIndex(charId, currentIdx);
+          if (atIndex.length == 1) {
+            return (session: await hydrate(atIndex.single), repairIndex: false);
+          }
+
+          // A stale or ambiguous numeric preference cannot identify a chat.
+          // Pick the most recent survivor, then remember its exact identity.
           final sessions = await repo.getMetadataByCharacterId(charId);
           if (sessions.isEmpty) return (session: null, repairIndex: false);
-          final fallback = sessions.reduce(
-            (a, b) => _lastActivityMs(b) > _lastActivityMs(a) ? b : a,
+          final candidates = atIndex.isEmpty
+              ? sessions
+              : sessions.where((session) => session.sessionIndex == currentIdx);
+          final fallback = candidates.reduce(
+            (a, b) =>
+                _lastActivityMs(b) > _lastActivityMs(a) ||
+                    (_lastActivityMs(b) == _lastActivityMs(a) &&
+                        b.sessionId.compareTo(a.sessionId) < 0)
+                ? b
+                : a,
           );
           return (
             session: await hydrate(fallback.sessionId),
@@ -117,8 +132,11 @@ class ChatSessionService {
           );
         });
     final session = result.session;
-    if (session != null && result.repairIndex) {
-      await saveCurrentSessionIndex(charId, session.sessionIndex);
+    if (session != null) {
+      if (result.repairIndex) {
+        await saveCurrentSessionIndex(charId, session.sessionIndex);
+      }
+      if (session.id != selectedId) await _rememberSession(session);
     }
     return session;
   }
@@ -129,41 +147,51 @@ class ChatSessionService {
     math.max(0, session.originTimestamp),
   );
 
-  Future<ChatSession> switchToSession(String charId, int sessionIndex) async {
-    final cacheKey = '${charId}_$sessionIndex';
-
-    final cached = _cache[cacheKey];
-    if (cached != null &&
-        cached.characterId == charId &&
-        cached.sessionIndex == sessionIndex) {
-      _touchCacheKey(cacheKey);
-      await saveCurrentSessionIndex(charId, sessionIndex);
-      return cached;
-    }
-
+  Future<ChatSession> switchToSession(
+    String charId,
+    int? sessionIndex, {
+    String? sessionId,
+  }) async {
     final repo = _ref.read(chatRepoProvider);
     final epoch = _cacheEpoch;
     final session = await repo.readSessionSelection<ChatSession?>((
       hydrate,
     ) async {
-      if (await repo.getCharacterIdBySessionId(cacheKey) == charId &&
-          await repo.getSessionIndex(cacheKey) == sessionIndex) {
-        return hydrate(cacheKey);
+      final String target;
+      if (sessionId != null) {
+        if (await repo.getCharacterIdBySessionId(sessionId) != charId) {
+          return null;
+        }
+        target = sessionId;
+      } else {
+        if (sessionIndex == null) return null;
+        final ids = await repo.getSessionIdsAtIndex(charId, sessionIndex);
+        if (ids.length > 1) {
+          throw StateError(
+            'Multiple chats share this number. Select one in history.',
+          );
+        }
+        if (ids.isEmpty) return null;
+        target = ids.single;
       }
-      final sessions = await repo.getMetadataByCharacterId(charId);
-      final target = sessions
-          .where((s) => s.sessionIndex == sessionIndex)
-          .firstOrNull;
-      return target == null ? null : hydrate(target.sessionId);
+      final cached = _cache[target];
+      if (cached != null && cached.characterId == charId) {
+        _touchCacheKey(target);
+        return cached;
+      }
+      return hydrate(target);
     });
     if (session == null) {
-      throw StateError('Session $charId#$sessionIndex not found');
+      throw StateError(
+        'Session $charId#${sessionId ?? sessionIndex} not found',
+      );
     }
 
     // Only cache explicitly opened sessions. Warming adjacent entries used to
     // deserialize up to two complete, unopened transcripts on every switch.
     if (_ref.mounted && epoch == _cacheEpoch) updateCache(session);
-    await saveCurrentSessionIndex(charId, sessionIndex);
+    await saveCurrentSessionIndex(charId, session.sessionIndex);
+    await _rememberSession(session);
     return session;
   }
 
@@ -187,6 +215,7 @@ class ChatSessionService {
       persona: persona,
       stampUpdatedAt: true,
     );
+    await _rememberSession(session);
     updateCache(session);
     return session;
   }
@@ -226,11 +255,9 @@ class ChatSessionService {
   /// Inserts a branch that keeps the source card: a plain extra session on
   /// that character, carrying the retained slice instead of a fresh greeting.
   ///
-  /// Runs inside [branchSession]'s transaction, so it claims the index the
-  /// same way [_insertNewSession] does — insert-if-absent, stepping forward
-  /// while the id is taken — and moves the character's current session onto
-  /// the branch the user is about to be sent to.
+  /// The display index is local allocation metadata, not the fork's identity.
   Future<ChatSession> _insertBranchSession({
+    required String branchSessionId,
     required Character character,
     required ChatSession source,
     required List<ChatMessage> retainedMessages,
@@ -238,23 +265,21 @@ class ChatSessionService {
   }) async {
     final repo = _ref.read(chatRepoProvider);
     final charRepo = _ref.read(characterRepoProvider);
-    var index = await _nextSessionIndex(character.id);
-    while (true) {
-      final session = ChatSession(
-        id: '${character.id}_$index',
-        characterId: character.id,
-        sessionIndex: index,
-        messages: retainedMessages,
-        sessionVars: sessionVars,
-        authorsNote: source.authorsNote,
-        updatedAt: currentTimestampSeconds(),
-      );
-      if (await repo.insertIfAbsent(session)) {
-        await charRepo.setCurrentSessionIndex(character.id, index);
-        return session;
-      }
-      index++;
+    final index = await _nextSessionIndex(character.id);
+    final session = ChatSession(
+      id: branchSessionId,
+      characterId: character.id,
+      sessionIndex: index,
+      messages: retainedMessages,
+      sessionVars: sessionVars,
+      authorsNote: source.authorsNote,
+      updatedAt: currentTimestampSeconds(),
+    );
+    if (!await repo.insertIfAbsent(session)) {
+      throw StateError('Branch chat identity already exists');
     }
+    await charRepo.setCurrentSessionIndex(character.id, index);
+    return session;
   }
 
   Future<ChatSession> branchSession(
@@ -289,12 +314,18 @@ class ChatSessionService {
         0,
         durableIndex + 1,
       );
-      final sessionVars = {
-        ...durableSource.sessionVars,
+      final forkInstance = SessionBranchIdentity.newForkInstance();
+      // Disjoint from legacy `${characterId}_${numericIndex}` IDs.
+      final branchSessionId = 'fork-$forkInstance';
+      final branchVars = {
+        ...SessionBranchIdentity.childSessionVars(
+          parentSessionVars: durableSource.sessionVars,
+          parentSessionId: durableSource.id,
+          branchSessionId: branchSessionId,
+          forkMessage: durableSource.messages[durableIndex],
+        ),
         'branchedAt': DateTime.now().millisecondsSinceEpoch.toString(),
-        SessionBranchIdentity.forkInstanceKey:
-            SessionBranchIdentity.newForkInstance(),
-      };
+      }..remove(SessionBranchIdentity.forkInstanceKey);
       // A branch only needs a card of its own once the Card Rewriter can have
       // moved this session's card away from the character it points at. With
       // no rewrite behind it the branch is a plain extra session on the same
@@ -306,34 +337,22 @@ class ChatSessionService {
       );
       final branchResult = forksCard
           ? await branchRepo.createInTransaction(
+              branchSessionId: branchSessionId,
               sourceCharacter: character,
               sourceSession: durableSource,
               retainedMessages: retainedMessages,
-              sessionVars: sessionVars,
+              sessionVars: branchVars,
             )
           : null;
       final branch =
           branchResult?.session ??
           await _insertBranchSession(
+            branchSessionId: branchSessionId,
             character: character,
             source: durableSource,
             retainedMessages: retainedMessages,
-            sessionVars: sessionVars,
+            sessionVars: branchVars,
           );
-      final branchVars = {
-        ...SessionBranchIdentity.childSessionVars(
-          parentSessionVars: durableSource.sessionVars,
-          parentSessionId: durableSource.id,
-          branchSessionId: branch.id,
-          forkMessage: durableSource.messages[durableIndex],
-        ),
-        SessionBranchIdentity.forkInstanceKey:
-            sessionVars[SessionBranchIdentity.forkInstanceKey]!,
-      };
-      await repo.updateSessionVarsJson(
-        branch.id,
-        (vars) => {...vars, ...branchVars},
-      );
       final messageIds = branch.messages.map((message) => message.id).toSet();
       await _ref
           .read(characterSessionBaselineRepoProvider)
@@ -357,7 +376,8 @@ class ChatSessionService {
           .read(memoryEventRegistryRepoProvider)
           .copyAcceptedForForkInTransaction(
             parent: durableSource,
-            child: branch.copyWith(sessionVars: branchVars),
+            child: branch,
+            forkInstance: forkInstance,
           );
       await _ref
           .read(studioConfigRepoProvider)
@@ -461,6 +481,7 @@ class ChatSessionService {
     } catch (error) {
       debugPrint('[ChatSessionService] branch preference copy error: $error');
     }
+    await _rememberSession(session);
     updateCache(session);
     unawaited(_ref.read(sessionLorebookEmbeddingWorkerProvider).drain());
     return session;
@@ -569,6 +590,30 @@ class ChatSessionService {
     }
   }
 
+  static String _selectionKey(String charId) => 'local_chat_selection:$charId';
+
+  Future<String?> _readRememberedSession(String charId) async {
+    try {
+      final prefs = await TrackedSharedPreferences.getInstance();
+      return prefs.getString(_selectionKey(charId));
+    } catch (e) {
+      debugPrint('[ChatSessionService] read session selection error: $e');
+      return null;
+    }
+  }
+
+  Future<void> _rememberSession(ChatSession session) async {
+    try {
+      final prefs = await TrackedSharedPreferences.getInstance();
+      final key = _selectionKey(session.characterId);
+      if (prefs.getString(key) != session.id) {
+        await prefs.setString(key, session.id);
+      }
+    } catch (e) {
+      debugPrint('[ChatSessionService] save session selection error: $e');
+    }
+  }
+
   /// The index a new session gets. Session ids are `${charId}_$index`, so an
   /// index handed out twice means two different chats share an id — the second
   /// one inherits whatever the first left behind (cache entries, and the
@@ -582,17 +627,14 @@ class ChatSessionService {
   /// new one.
   Future<int> _nextSessionIndex(String charId) async {
     final repo = _ref.read(chatRepoProvider);
-    final sessions = await repo.getByCharacterId(charId);
+    final maxExisting = await repo.getMaxSessionIndex(charId);
     // No sessions at all → start over at 0, the index `createInitialSession`
     // uses. `currentSessionIndex` defaults to 0 and so cannot tell "never had
     // a chat" from "was on chat #1"; it is only a usable high-water mark while
     // at least one session survives.
-    if (sessions.isEmpty) return 0;
+    if (maxExisting == null) return 0;
     final character = await _ref.read(characterRepoProvider).getById(charId);
     final lastKnownIndex = character?.currentSessionIndex ?? 0;
-    final maxExisting = sessions
-        .map((s) => s.sessionIndex)
-        .reduce((a, b) => a > b ? a : b);
     return (maxExisting > lastKnownIndex ? maxExisting : lastKnownIndex) + 1;
   }
 }

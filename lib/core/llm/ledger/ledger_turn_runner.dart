@@ -8,7 +8,9 @@ import '../../db/repositories/ledger_debug_run_repo.dart';
 import '../../db/repositories/memory_book_repo.dart';
 import '../../models/agent_operation_record.dart';
 import '../../models/character_knowledge_fact.dart';
+import '../../models/chat_message.dart';
 import '../../models/memory_book.dart';
+import '../../models/memory_entry_revisions.dart';
 import '../../models/pipeline_settings.dart';
 import '../../models/studio_config.dart';
 import '../../models/studio_ledger_export.dart';
@@ -52,6 +54,8 @@ class LedgerTurnRequest {
     required this.macroCtx,
     required this.commitSnapshot,
     required this.engine,
+    this.isRegeneration = false,
+    this.isManualRerun = false,
     this.onAttemptStart,
   });
 
@@ -70,6 +74,8 @@ class LedgerTurnRequest {
   final MacroContext? macroCtx;
   final bool commitSnapshot;
   final StudioLedgerEngine engine;
+  final bool isRegeneration;
+  final bool isManualRerun;
   final LedgerAttemptCallback? onAttemptStart;
 }
 
@@ -133,7 +139,9 @@ class LedgerTurnRunner {
       agentSwipeId: request.agentSwipeId,
     );
     final result = await _runTraced(trace, request);
-    unawaited(_runDiagnostics.recordDebugRun(trace, result));
+    if (result != LedgerRunResult.historicalTurnUnavailable) {
+      unawaited(_runDiagnostics.recordDebugRun(trace, result));
+    }
     return result;
   }
 
@@ -164,15 +172,46 @@ class LedgerTurnRunner {
         return LedgerRunResult.aborted;
       }
 
+      final session = await _canonAuthority.chatRepo.getById(request.sessionId);
+      final history = session?.messages;
+      if (request.isRegeneration ||
+          (history != null &&
+              history.isNotEmpty &&
+              history.last.id != request.messageId)) {
+        // Ordinary turn generation has no verified predecessor-state loader
+        // or safe historical committer. Reconciliation has its own path.
+        return LedgerRunResult.historicalTurnUnavailable;
+      }
+      if (history == null ||
+          history.isEmpty ||
+          history.where((message) => message.id == request.messageId).length !=
+              1 ||
+          history.last.swipeId != request.swipeId ||
+          history.last.agentSwipeId != request.agentSwipeId) {
+        return LedgerRunResult.aborted;
+      }
+
+      Future<bool> isTurnCurrent() async {
+        if (!await _canonAuthority.passesCurrentnessGuard(
+          request.isStillCurrent,
+        )) {
+          return false;
+        }
+        final current = await _canonAuthority.chatRepo.getById(
+          request.sessionId,
+        );
+        final tip = current?.messages.lastOrNull;
+        return tip?.id == request.messageId &&
+            tip?.swipeId == request.swipeId &&
+            tip?.agentSwipeId == request.agentSwipeId;
+      }
+
       // ── 2. Load prompt base (committed canon + live manual overrides) ────
       final canon = await _canonAuthority.load(request.sessionId);
       final promptTrackers = _canonAuthority.projectPromptTrackers(
         canon.context,
       );
-      final book = await _bookRepo.getBySessionId(request.sessionId);
-      final recentEntries =
-          book?.entries.where((e) => e.status == 'active').take(20).toList() ??
-          const <MemoryEntry>[];
+      final recentEntries = await _loadMemoryEntries(request, history);
       final entityAliases = await _knowledgeFactRepo.getEntityAliases(
         request.sessionId,
       );
@@ -199,10 +238,8 @@ class LedgerTurnRunner {
         request.messageId,
       );
       if (token.isCancelled ||
-          !await _canonAuthority.passesCurrentnessGuard(
-            request.isStillCurrent,
-          ) ||
-          !await _canonAuthority.isStillCurrent(request.sessionId, canon)) {
+          !await _canonAuthority.isStillCurrent(request.sessionId, canon) ||
+          !await isTurnCurrent()) {
         return LedgerRunResult.aborted;
       }
       final rawPrompt = _promptFactory.buildLedgerPrompt(
@@ -267,7 +304,7 @@ class LedgerTurnRunner {
               sessionId: request.sessionId,
               canon: canon,
               token: token,
-              isStillCurrent: request.isStillCurrent,
+              isStillCurrent: isTurnCurrent,
               target: LedgerTarget(
                 messageId: request.messageId,
                 swipeId: request.swipeId,
@@ -371,13 +408,8 @@ class LedgerTurnRunner {
 
       if (parseResult.failure.isRepairable) {
         if (token.isCancelled ||
-            await _canonAuthority.passesCurrentnessGuard(
-                  request.isStillCurrent,
-                ) ==
-                false) {
-          return LedgerRunResult.aborted;
-        }
-        if (!await _canonAuthority.isStillCurrent(request.sessionId, canon)) {
+            !await _canonAuthority.isStillCurrent(request.sessionId, canon) ||
+            !await isTurnCurrent()) {
           return LedgerRunResult.aborted;
         }
         if (_outputRecovery.isOversizedRepairInput(effectiveResponse)) {
@@ -414,6 +446,7 @@ class LedgerTurnRunner {
           reasoningEffort: request.config.reasoningEffort,
           omitReasoning: request.config.omitReasoning,
           omitReasoningEffort: request.config.omitReasoningEffort,
+          isRetryCurrent: isTurnCurrent,
           onAttemptStart: (attempt, maxAttempts) => request.onAttemptStart
               ?.call(LedgerAttemptPhase.parserRepair, attempt, maxAttempts),
           captureContext: LlmCaptureContext(
@@ -592,7 +625,7 @@ class LedgerTurnRunner {
           cleanupOps: cleanupOps,
           facts: facts,
           token: token,
-          isStillCurrent: request.isStillCurrent,
+          isStillCurrent: isTurnCurrent,
           commitSnapshot: request.commitSnapshot,
         ),
       );
@@ -643,5 +676,32 @@ class LedgerTurnRunner {
         elapsedMs: sw.elapsedMilliseconds,
       );
     }
+  }
+
+  Future<List<MemoryEntry>> _loadMemoryEntries(
+    LedgerTurnRequest request,
+    List<ChatMessage> history,
+  ) async {
+    final book = await _bookRepo.getBySessionId(request.sessionId);
+    if (book == null) return const [];
+    final active = book.entries.where(
+      (entry) =>
+          entry.status == 'active' &&
+          MemoryEntryRevisions.isUsable(entry) &&
+          entry.sourceManifest?.invalidated != true,
+    );
+    if (active.isEmpty) return const [];
+    bool inherited(MemoryEntry entry) =>
+        MemoryEntryRevisions.isInherited(entry, request.sessionId);
+
+    final prefix = history.sublist(0, history.length - 1);
+    return active
+        .where(
+          (entry) =>
+              (!request.isManualRerun && !inherited(entry)) ||
+              MemoryEntryRevisions.verifiesStoryAt(entry, prefix),
+        )
+        .take(20)
+        .toList();
   }
 }

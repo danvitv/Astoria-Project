@@ -20,6 +20,9 @@ class SyncConflict {
 }
 
 class SyncConflictDetector {
+  static final _canonicalForkId = RegExp(r'^fork-[0-9a-f]{32}$');
+
+  static bool isCanonicalForkId(String id) => _canonicalForkId.hasMatch(id);
   static bool needsConflict(
     SyncManifestEntry? localEntry,
     SyncManifestEntry cloudEntry,
@@ -48,6 +51,11 @@ class SyncConflictDetector {
       case 'chat':
         final idx =
             localEntity?['sessionIndex'] ?? cloudEntity?['sessionIndex'];
+        if (isCanonicalForkId(id)) {
+          final label = characterName ?? 'Chat';
+          final number = idx == null ? '' : ' — #$idx';
+          return '$label$number · $id';
+        }
         if (characterName != null && idx != null) {
           return '$characterName — Chat #$idx';
         }

@@ -19,6 +19,8 @@ import 'package:glaze_flutter/core/models/character_session_baseline.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/session_branch_identity.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/memory_entry_revisions.dart';
+import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 import 'package:glaze_flutter/core/models/lorebook.dart';
 import 'package:glaze_flutter/core/models/persona.dart';
 import 'package:glaze_flutter/core/models/preset.dart';
@@ -163,17 +165,35 @@ void main() {
       await container
           .read(memoryBookRepoProvider)
           .put(
-            const MemoryBook(
+            MemoryBook(
               id: 'memorybook_c1_0',
               sessionId: 'c1_0',
-              settings: MemoryBookSettings(enabled: false, batchSize: 9),
+              settings: const MemoryBookSettings(enabled: false, batchSize: 9),
               lastProcessedMessageCount: 3,
               entries: [
-                MemoryEntry(id: 'kept', messageIds: ['m0', 'm1']),
-                MemoryEntry(id: 'future', messageIds: ['m2']),
-                MemoryEntry(id: 'manual-unprovenanced'),
+                MemoryEntryRevisions.initialize(
+                  MemoryEntry(
+                    id: 'kept',
+                    content: 'Early facts.',
+                    messageIds: const ['m0', 'm1'],
+                    sourceManifest:
+                        MemorySourceManifest.capture(
+                          current.id,
+                          current.messages.take(2).toList(),
+                          const ['m0', 'm1'],
+                        ).bindGeneratedText(
+                          title: '',
+                          content: 'Early facts.',
+                          ledgerRange: '',
+                          keys: const [],
+                        ),
+                  ),
+                  reason: 'approved_generation',
+                ),
+                const MemoryEntry(id: 'future', messageIds: ['m2']),
+                const MemoryEntry(id: 'manual-unprovenanced'),
               ],
-              pendingDrafts: [
+              pendingDrafts: const [
                 MemoryDraft(id: 'kept-draft', messageIds: ['m1']),
                 MemoryDraft(id: 'future-draft', messageIds: ['m2']),
               ],
@@ -312,7 +332,7 @@ void main() {
       // No rewrite ran in the source session, so the branch keeps its card
       // and is just the character's next session.
       expect(branch.characterId, 'c1');
-      expect(branch.id, 'c1_2');
+      expect(branch.id, matches(r'^fork-[0-9a-f]{32}$'));
       expect(branch.sessionIndex, 2);
       final branchIdentity = SessionBranchIdentity.resolve(
         sessionId: branch.id,
@@ -563,7 +583,7 @@ void main() {
     // The variant is the source session's own card: a shared one would let a
     // rewrite in the branch edit the card the source session is still using.
     expect(branch.characterId, isNot('c1'));
-    expect(branch.id, '${branch.characterId}_0');
+    expect(branch.id, matches(r'^fork-[0-9a-f]{32}$'));
     final forked = await container
         .read(characterRepoProvider)
         .getById(branch.characterId);

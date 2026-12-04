@@ -10,6 +10,7 @@ import '../../models/memory_book.dart';
 import '../../models/chat_message.dart';
 import '../../models/memory_consolidation.dart';
 import '../../models/memory_entry_revisions.dart';
+import '../../models/memory_event_fork_evidence.dart';
 import '../../models/memory_source_manifest.dart';
 import '../../models/session_branch_identity.dart';
 import 'embedding_repo.dart';
@@ -117,9 +118,19 @@ class MemoryConsolidationPackBuilder {
       eventIds,
       existingIds: events.map((event) => event.id).toSet(),
     );
-    final links = await MemoryEventRegistryRepo(
-      db,
-    ).getActiveLinks(sessionId: sessionId, branchId: branchId);
+    final links =
+        (await MemoryEventRegistryRepo(
+              db,
+            ).getActiveLinks(sessionId: sessionId, branchId: branchId))
+            .where(
+              (link) =>
+                  !link.id.startsWith('fork-link-') ||
+                  MemoryEventForkEvidence.verifies(
+                    link.forkEvidenceJson,
+                    history,
+                  ),
+            )
+            .toList();
     final sourceRows = events.isEmpty
         ? const <MemoryEventSourceRow>[]
         : await (db.select(db.memoryEventSourceRows)..where(
@@ -151,7 +162,12 @@ class MemoryConsolidationPackBuilder {
     }
     for (final event in events) {
       final sources = sourceByEvent[event.id];
-      if (incompleteEventIds.contains(event.id) ||
+      if (event.id.startsWith('fork-event-') &&
+              !MemoryEventForkEvidence.verifies(
+                event.forkEvidenceJson,
+                history,
+              ) ||
+          incompleteEventIds.contains(event.id) ||
           sources == null ||
           sources.map((source) => source.memoryEntryId).toSet().length !=
               sources.length ||
@@ -467,6 +483,10 @@ class MemoryConsolidationPackBuilder {
     required String ref,
   }) {
     if (entry == null || entry.status != 'active') return null;
+    if (MemoryEntryRevisions.isInherited(entry, sessionId) &&
+        !MemoryEntryRevisions.verifiesStoryAt(entry, history)) {
+      return null;
+    }
     final revision = _activeRevision(entry);
     if (revision == null) return null;
     final manifest = revision.sourceManifest;
@@ -505,6 +525,10 @@ class MemoryConsolidationPackBuilder {
     required List<ChatMessage> history,
   }) {
     if (entry == null || entry.status != 'active') return null;
+    if (MemoryEntryRevisions.isInherited(entry, sessionId) &&
+        !MemoryEntryRevisions.verifiesStoryAt(entry, history)) {
+      return null;
+    }
     final revision = MemoryEntryRevisions.find(entry, row.revisionId);
     if (revision == null || revision.id != entry.activeRevisionId) return null;
     final manifest = revision.sourceManifest;
@@ -514,7 +538,7 @@ class MemoryConsolidationPackBuilder {
         manifest.validate(revision.messageIds, history) !=
             MemorySourceValidity.verified ||
         storedManifest == null ||
-        storedManifest != manifest ||
+        !storedManifest.sameSourceIdentity(manifest) ||
         row.fingerprint !=
             MemoryEventRegistryRepo.sourceFingerprint(
               revision,

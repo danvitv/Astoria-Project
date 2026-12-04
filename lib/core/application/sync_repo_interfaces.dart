@@ -27,6 +27,11 @@ abstract class SyncChatStore {
   Future<void> delete(String id);
 }
 
+/// Cheap read for the draft format that used a reusable chat ID plus a marker.
+abstract interface class SyncLegacyForkOwnerStore {
+  Future<String?> readLegacyForkInstance(String sessionId);
+}
+
 /// A store that creates an arriving chat in its native message storage.
 /// Without it a chat is stored as one JSON array and goes through the storage
 /// migration the first time it is opened.

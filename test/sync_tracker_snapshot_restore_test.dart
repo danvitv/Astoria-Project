@@ -375,7 +375,7 @@ void main() {
         {_sessionId},
       ]);
       final local = await world.manifestProvider.readLocalManifest();
-      expect(local.version, 17);
+      expect(local.version, SyncManifest.currentVersion);
       expect(local.trackerSnapshotRestoreHashes, isEmpty);
       expect(local.acceptedLocalHashes, isNot(contains(_snapshotKey)));
 
@@ -397,7 +397,7 @@ void main() {
       await world.engine.pushEntities(onProgress: (_) {});
 
       final pushed = await world.manifestProvider.readLocalManifest();
-      expect(pushed.version, 17);
+      expect(pushed.version, SyncManifest.currentVersion);
       expect(
         pushed.trackerSnapshotRestoreHashes,
         previous.trackerSnapshotRestoreHashes,
@@ -547,7 +547,8 @@ void main() {
 
       expect(conflicts.map((c) => c.key), [_snapshotKey]);
       expect(world.snapshots.data[_sessionId], hasLength(48));
-      expect(world.cloud.downloadCalls, isNot(contains(_snapshotPath)));
+      // Capture the conflict's exact cloud payload without applying it.
+      expect(world.cloud.downloadCalls, contains(_snapshotPath));
     },
   );
 
@@ -697,7 +698,10 @@ void main() {
       await world.engine.applyPendingPull(onProgress: (_) {});
 
       expect(world.snapshots.data[_sessionId], hasLength(108));
-      expect(world.cloud.downloadCalls, [_snapshotPath]);
+      expect(world.cloud.downloadCalls, [
+        cloudPath('chat', _sessionId),
+        _snapshotPath,
+      ]);
       expect(
         (await world.manifestProvider.readLocalManifest())
             .trackerSnapshotRestoreHashes,

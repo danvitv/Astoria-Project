@@ -100,15 +100,8 @@ class ChatActionsService {
     final currentSessionId = _ref.read(chatProvider(charId)).value?.session?.id;
     final needsSwitch = currentSessionId != sessionId;
 
-    if (needsSwitch) {
-      final sessions = await notifier.getSessions();
-      final target = sessions.where((s) => s.id == sessionId).firstOrNull;
-      if (target != null) {
-        await notifier.switchSession(target.sessionIndex);
-      }
-    }
-
     try {
+      if (needsSwitch) await notifier.switchSession(null, sessionId: sessionId);
       final filePath = await exportChat(charId);
       if (filePath.isEmpty) return; // user cancelled the save dialog
       if (context.mounted) {

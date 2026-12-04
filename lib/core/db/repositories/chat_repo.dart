@@ -63,7 +63,8 @@ typedef _SendStorageProof = ({
   ({int incarnation, int revision}) sourceVersion,
 });
 
-class ChatRepo implements SyncChatStore, SyncChatCreationStore {
+class ChatRepo
+    implements SyncChatStore, SyncChatCreationStore, SyncLegacyForkOwnerStore {
   static final _sendStorage = Expando<_SendStorageProof>();
   static final _appendedStorage = Expando<_SendStorageProof>();
 
@@ -256,6 +257,36 @@ class ChatRepo implements SyncChatStore, SyncChatCreationStore {
               ..where(sessions.sessionId.equals(sessionId)))
             .getSingleOrNull();
     return row?.read(sessions.sessionIndex);
+  }
+
+  /// Metadata-only lookup using the existing character index. Two matches
+  /// are enough to reject an ambiguous legacy numeric route.
+  Future<List<String>> getSessionIdsAtIndex(
+    String characterId,
+    int index,
+  ) async {
+    final sessions = _db.chatSessions;
+    final rows =
+        await (_db.selectOnly(sessions)
+              ..addColumns([sessions.sessionId])
+              ..where(
+                sessions.characterId.equals(characterId) &
+                    sessions.sessionIndex.equals(index),
+              )
+              ..limit(2))
+            .get();
+    return rows.map((row) => row.read(sessions.sessionId)!).toList();
+  }
+
+  Future<int?> getMaxSessionIndex(String characterId) async {
+    final sessions = _db.chatSessions;
+    final maxIndex = sessions.sessionIndex.max();
+    final row =
+        await (_db.selectOnly(sessions)
+              ..addColumns([maxIndex])
+              ..where(sessions.characterId.equals(characterId)))
+            .getSingle();
+    return row.read(maxIndex);
   }
 
   Future<List<({String sessionId, String characterId, int sessionIndex})>>
@@ -1227,6 +1258,19 @@ ORDER BY $orderBy
       ..where(_db.chatSessions.sessionId.equals(sessionId));
     final row = await query.getSingleOrNull();
     return row?.read(_db.chatSessions.characterId);
+  }
+
+  @override
+  Future<String?> readLegacyForkInstance(String sessionId) async {
+    final sessions = _db.chatSessions;
+    final row =
+        await (_db.selectOnly(sessions)
+              ..addColumns([sessions.sessionVarsJson])
+              ..where(sessions.sessionId.equals(sessionId)))
+            .getSingleOrNull();
+    return SessionBranchIdentity.forkInstanceFromJson(
+      row?.read(sessions.sessionVarsJson),
+    );
   }
 
   Future<ChatSession?> _mutateSession({

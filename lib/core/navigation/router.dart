@@ -309,6 +309,7 @@ GoRouter buildRouter(
             final sessionIdx = int.tryParse(
               state.uri.queryParameters['session'] ?? '',
             );
+            final sessionId = state.uri.queryParameters['sessionId'];
             final isNew = state.uri.queryParameters['new'] == '1';
             final targetMsgId = state.uri.queryParameters['msg'];
             return _adaptivePage(
@@ -316,6 +317,7 @@ GoRouter buildRouter(
               child: ChatScreen(
                 charId: charId,
                 initialSessionIndex: sessionIdx,
+                initialSessionId: sessionId,
                 forceNewSession: isNew,
                 targetMessageId: (targetMsgId != null && targetMsgId.isNotEmpty)
                     ? targetMsgId

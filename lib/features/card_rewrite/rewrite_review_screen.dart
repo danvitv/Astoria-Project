@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/db/repositories/manual_rewrite_job_repo.dart';
 import '../../core/db/app_db.dart' show RewriteJobRow;
 import '../../core/models/character.dart';
+import '../../core/navigation/chat_session_location.dart';
 import '../../core/services/card_rewriter/card_rewriter_contracts.dart';
 import '../../core/state/db_provider.dart';
 import '../../shared/theme/app_colors.dart';
@@ -163,9 +164,9 @@ class _RewriteReviewScreenState extends ConsumerState<RewriteReviewScreen> {
         : ref
               .watch(rewriteSessionIndexProvider(job.chatSessionId))
               .whenOrNull(data: (value) => value);
-    final backLocation = sessionIndex == null
+    final backLocation = job == null || sessionIndex == null
         ? '/chat/$charId'
-        : '/chat/$charId?session=$sessionIndex';
+        : chatSessionLocation(charId, job.chatSessionId, sessionIndex);
     return GlazeScaffold(
       title: 'rewrite_title'.tr(),
       onBack: () => context.go(backLocation),
@@ -723,7 +724,11 @@ class _ApplyFooter extends ConsumerWidget {
                     .getById(snapshot.job.chatSessionId);
                 if (session != null && context.mounted) {
                   context.go(
-                    '/chat/${session.characterId}?session=${session.sessionIndex}',
+                    chatSessionLocation(
+                      session.characterId,
+                      session.id,
+                      session.sessionIndex,
+                    ),
                   );
                 }
               }

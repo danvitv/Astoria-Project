@@ -593,6 +593,7 @@ class PromptPayloadBuilder {
               branchId: session.id,
               entries: memorySelection.entries,
               history: session.messages,
+              historical: historicalWindow != null,
             );
         memorySelection = memorySelection.withEventAnnotations(annotations);
       }

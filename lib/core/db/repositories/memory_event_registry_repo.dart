@@ -487,7 +487,9 @@ class MemoryEventRegistryRepo {
         if (entry == null ||
             entry.status != 'active' ||
             entry.sourceManifest?.invalidated == true ||
-            !MemoryEntryRevisions.isUsable(entry)) {
+            !MemoryEntryRevisions.isUsable(entry) ||
+            (MemoryEntryRevisions.isInherited(entry, event.sessionId) &&
+                !MemoryEntryRevisions.verifiesStoryAt(entry, history))) {
           return false;
         }
         final revision = MemoryEntryRevisions.find(entry, source.revisionId);
@@ -632,7 +634,7 @@ class MemoryEventRegistryRepo {
                   sourceAgentSwipeId: source.sourceAgentSwipeId,
                 ),
                 sourceManifestJson: Value(
-                  jsonEncode(revision.sourceManifest!.toJson()),
+                  jsonEncode(revision.sourceManifest!.toSourceIdentityJson()),
                 ),
                 messageIdsJson: Value(jsonEncode(source.messageIds)),
                 sourceSwipeId: Value(source.sourceSwipeId),
@@ -845,7 +847,7 @@ class MemoryEventRegistryRepo {
             'keyParagraphs': revision.keyParagraphs,
             'ledgerRange': revision.ledgerRange,
             'messageIds': revision.messageIds,
-            'sourceManifest': revision.sourceManifest?.toJson(),
+            'sourceManifest': revision.sourceManifest?.toSourceIdentityJson(),
             'sourceSwipeId': sourceSwipeId,
             'sourceAgentSwipeId': sourceAgentSwipeId,
           }),
@@ -903,7 +905,14 @@ class MemoryEventRegistryRepo {
         entries[row.memoryEntryId],
         history,
       );
-      if (revision == null) return false;
+      if (revision == null ||
+          (MemoryEntryRevisions.isInherited(
+                entries[row.memoryEntryId]!,
+                event.sessionId,
+              ) &&
+              !MemoryEntryRevisions.hasGeneratedStory(revision))) {
+        return false;
+      }
       manifests.add(revision.sourceManifest!);
     }
     return boundaryMatchesSources(event, manifests);
@@ -927,7 +936,8 @@ class MemoryEventRegistryRepo {
         manifest == null ||
         manifest.originSessionId.isEmpty ||
         manifest != entry.sourceManifest ||
-        _decodeManifest(row.sourceManifestJson) != manifest ||
+        _decodeManifest(row.sourceManifestJson)?.sameSourceIdentity(manifest) !=
+            true ||
         messageIds == null ||
         !const ListEquality<String>().equals(messageIds, revision.messageIds) ||
         !const ListEquality<String>().equals(entry.messageIds, messageIds) ||

@@ -99,6 +99,25 @@ at most 10 sequential active entries, produce a reviewable draft, and apply only
 with an immutable before/after snapshot that supports rollback and branch-safe
 copying. No consolidation model call or automatic trigger is part of this branch.
 
+## Forks and generated Memory Book text
+
+A message manifest identifies the source messages, but cannot date prose added
+by an editor. For historical selection and new forks, the app verifies that the
+active revision still matches the approved output, including keywords, of a
+request built from the stamped transcript and a built-in template. Studio
+Ledger applies the same check to inherited entries and to Memory Book context
+on a manual rerun of the latest turn. Ordinary Ledger generation refuses older
+turns and regeneration because that path has no verified predecessor state;
+historical reconciliation has its own path. Custom input and older records
+without that evidence remain usable in ordinary Memory Book review. New forks
+omit unproven entries and reset unproven drafts so they can be generated again.
+
+Accepted events and their links can be copied only if the evidence for the
+whole consolidation request, including uncited inputs, fits the child transcript.
+This check governs inheritance; the evidence does not prove that the model's
+interpretation is correct. A historical cutoff does not invalidate the live
+registry.
+
 ## Verification
 
 Regression coverage includes partial and unknown clocks, historical beliefs,
@@ -106,4 +125,8 @@ alive-then/dead-now framing, all three packing modes, tiny budgets, memory macro
 placement, Raw Recall source edits, historical card and lorebook checkpoints,
 future fact supersession, reconciliation cleanup, request-prefix collection,
 legacy revision migration, immutable history, stale editor rejection, and
-restoration as a new revision.
+restoration as a new revision. Focused fork tests cover edited and uncited
+future text, and Ledger tests cover manual reruns and refusal of historical
+turn generation.
+Missing-endpoint recovery cannot backfill a historical turn through a manual
+rerun; it reports the same limitation.

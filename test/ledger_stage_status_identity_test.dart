@@ -25,10 +25,12 @@ import 'package:glaze_flutter/features/chat/state/post_gen_status_provider.dart'
 class _PendingLedger extends Fake implements StudioLedgerService {
   final calls = <Completer<LedgerRunResult>>[];
   final started = [Completer<void>(), Completer<void>()];
+  final manualFlags = <bool>[];
 
   @override
   dynamic noSuchMethod(Invocation invocation) {
     if (invocation.memberName == #run) {
+      manualFlags.add(invocation.namedArguments[#isManualRerun] as bool);
       final result = Completer<LedgerRunResult>();
       calls.add(result);
       started[calls.length - 1].complete();
@@ -72,6 +74,7 @@ void main() {
         sessionIndex: 0,
         messages: [assistant],
       );
+      await container.read(chatRepoProvider).put(session);
       late AsyncValue<ChatState> state = const AsyncData(
         ChatState(session: session),
       );
@@ -106,21 +109,25 @@ void main() {
           model: 'test',
         ),
       );
-      Future<void> run() => stage.run(
+      Future<void> run({bool isRegeneration = false}) => stage.run(
         sessionId: 's',
         messages: session.messages,
         genId: 1,
         finalAssistantText: assistant.content,
         targetMessage: assistant,
         isManualRerun: true,
+        isRegeneration: isRegeneration,
         studioTurnConfig: config,
       );
 
+      await run(isRegeneration: true);
+      expect(service.calls, isEmpty);
       final old = run();
       await service.started[0].future;
       final oldStatus = container.read(postGenStatusProvider);
       final newer = run();
       await service.started[1].future;
+      expect(service.manualFlags, [true, true]);
       final newStatus = container.read(postGenStatusProvider);
       expect(newStatus.isSameRun(oldStatus), isFalse);
 

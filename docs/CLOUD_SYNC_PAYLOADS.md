@@ -148,6 +148,15 @@ do not currently clean up their chunk directories.
 
 ## Chat deletion, restoration, and missing journals
 
+New forks use an independent `fork-…` chat ID. Sync keys the chat, MemoryBook,
+accepted Memory registry and deletion records by that ID; the displayed session
+number can coincide across devices and is not a sync identity. Legacy IDs are
+left intact. When a checkpoint-era fork has an identifiable owner but a legacy
+sync record cannot establish the same owner, sync refuses the ambiguous change.
+If the cloud entry or owning chat changes while a session conflict is open,
+the client asks for a fresh pull instead of applying the saved choice to a
+different version.
+
 Push retains an explicit chat tombstone in the cloud manifest. A pull that
 accepts it deletes through the local session cascade before importing surviving
 data. If a local edit keeps the deletion in conflict, dependent entries must
@@ -162,6 +171,14 @@ or trigger compact republication under that hash; sync reports the verified
 missing file instead.
 
 ## Compatibility and deployment
+
+The accepted Memory registry still writes schema 1. Older readers may drop
+optional lineage evidence while preserving accepted events and links; absence
+of that evidence does not confer inheritance eligibility. Registry source hashes
+and stored source manifests keep their original message-evidence format, so
+dropping the newer MemoryBook text proof does not make those sources stale.
+Current clients open forks by exact ID. An older client's numeric navigation can
+be ambiguous when independent forks share a display number.
 
 Updated readers accept plain and paged journals in supported schemas 1–3.
 Portable gzip headers and retained legacy page descriptors use the same version-2

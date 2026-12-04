@@ -143,6 +143,7 @@ class DefaultStudioLedgerExecutor implements StudioLedgerExecutor {
       macroCtx: macroCtx,
       isStillCurrent: isStillCurrent,
       commitSnapshot: true,
+      isManualRerun: true,
       engine: engine,
       operationIdentity:
           'manual:${target.id}:${target.swipeId}:${target.agentSwipeId}',
@@ -231,12 +232,26 @@ class ManualStudioLedgerService {
     required String sessionId,
     required ChatMessage target,
   }) => _withSessionMutation(sessionId, () async {
-    final turnConfigFuture = _resolveTurnConfig(sessionId);
+    final pipeline = readPipelineSettings();
+    final activeApiConfig = readActiveApiConfig();
     final session = await chatRepo.getById(sessionId);
     if (session == null) throw StateError('Session not found');
     final startedAt = DateTime.now().millisecondsSinceEpoch;
+    if (session.messages.isNotEmpty &&
+        session.messages.last.id != target.id &&
+        session.messages.any((message) => message.id == target.id)) {
+      return ManualStudioLedgerResult(
+        target: target,
+        result: LedgerRunResult.historicalTurnUnavailable,
+        startedAtMs: startedAt,
+      );
+    }
     final isTargetCurrent = _targetOwnershipGuard(sessionId, target);
-    final turnConfig = await turnConfigFuture;
+    final turnConfig = await _loadTurnConfig(
+      sessionId,
+      pipeline: pipeline,
+      activeApiConfig: activeApiConfig,
+    );
     _requireLedgerEnabled(turnConfig);
     final AuxApiConfig ledgerConfig;
     try {
@@ -271,6 +286,13 @@ class ManualStudioLedgerService {
         engine: StudioLedgerEngine.currentReconciled,
       ),
     );
+    if (result == LedgerRunResult.historicalTurnUnavailable) {
+      return ManualStudioLedgerResult(
+        target: target,
+        result: result,
+        startedAtMs: startedAt,
+      );
+    }
     if (!await isTargetCurrent()) {
       await _writeAbortedDiagnostic(sessionId, target, 'during the run');
       return _abortedManualResult(target, startedAt);
@@ -542,9 +564,18 @@ class ManualStudioLedgerService {
     }
   }
 
-  Future<StudioTurnConfigSnapshot> _resolveTurnConfig(String sessionId) async {
-    final pipeline = readPipelineSettings();
-    final activeApiConfig = readActiveApiConfig();
+  Future<StudioTurnConfigSnapshot> _resolveTurnConfig(String sessionId) async =>
+      _loadTurnConfig(
+        sessionId,
+        pipeline: readPipelineSettings(),
+        activeApiConfig: readActiveApiConfig(),
+      );
+
+  Future<StudioTurnConfigSnapshot> _loadTurnConfig(
+    String sessionId, {
+    required PipelineSettings pipeline,
+    required ApiConfig? activeApiConfig,
+  }) async {
     final apiConfigs = List<ApiConfig>.unmodifiable(await loadApiConfigs());
     final preset = await presetRepo.getById(await loadActivePresetId());
     return StudioTurnConfigSnapshot(

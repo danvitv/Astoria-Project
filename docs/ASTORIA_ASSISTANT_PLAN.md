@@ -67,6 +67,12 @@ probe auth or trigger repair. Separately confirmed
 repair/retry needs an exact native owner seam. Keep collision-safe identities,
 timestamp units, source-currentness and existing secret exclusions intact.
 
+Memory fork chronology and sync ownership are covered in
+[Memory temporal context](MEMORY_TEMPORAL_CONTEXT.md#forks-and-generated-memory-book-text)
+and [cloud sync payloads](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals).
+Participant and witness semantics, bounded additional source reads, and accepted
+event revision history remain separate consolidation slices.
+
 Remaining Recall scope includes excerpt-level ranking evidence if needed, other
 Studio agent lanes and provider/device verification. Never reconstruct missing
 historical data from current settings. The Studio Main Writer routing counts do

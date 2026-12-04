@@ -6,6 +6,10 @@ import 'memory_source_manifest.dart';
 /// Complete transitive story input of a reviewed request. Null means some
 /// input was not bounded; cited sources alone never supply this evidence.
 abstract final class MemoryEventForkEvidence {
+  // Earlier versions did not cover all prompt-visible source text, including
+  // Memory Book keywords. They cannot authorize inheritance or a new proof.
+  static const _chronologyVersion = 3;
+
   static String? encode(
     List<ChatMessage> history,
     Iterable<MemorySourceStamp> sources,
@@ -27,7 +31,7 @@ abstract final class MemoryEventForkEvidence {
     }
     if (ordered.length != byId.length) return null;
     return jsonEncode({
-      'version': 1,
+      'version': _chronologyVersion,
       'messages': [for (final stamp in ordered) stamp.toJson()],
     });
   }
@@ -36,7 +40,7 @@ abstract final class MemoryEventForkEvidence {
     if (json == null) return null;
     try {
       final data = jsonDecode(json);
-      if (data is! Map || data['version'] != 1) return null;
+      if (data is! Map || data['version'] != _chronologyVersion) return null;
       final raw = data['messages'];
       if (raw is! List || raw.isEmpty) return null;
       final stamps = [

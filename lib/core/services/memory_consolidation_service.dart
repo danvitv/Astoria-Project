@@ -42,7 +42,7 @@ class MemoryConsolidationService {
   // Extra provider parameters can inject instructions or reference an earlier
   // conversation outside these messages. Such calls remain reviewable locally.
   static bool hasBoundedStoryInput(AuxApiConfig config) =>
-      !config.extraRequestParameters.any((parameter) => parameter.enabled);
+      config.hasBoundedStoryInput;
 
   final MemoryConsolidationCall _call;
 

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../app_db.dart';
 import '../database_transaction_guard.dart';
 import '../tables.dart';
+import '../../llm/memory_draft_transcript_builder.dart';
 import '../../models/memory_book.dart';
 import '../../models/memory_entry_revisions.dart';
 import '../../models/memory_source_manifest.dart';
@@ -15,6 +16,7 @@ import '../../state/memory_settings_provider.dart';
 import '../../utils/time_helpers.dart';
 import '../../application/sync_repo_interfaces.dart';
 import 'chat_repo.dart';
+import 'chat_message_storage_repo.dart';
 import 'memory_catalog_repo.dart';
 import 'memory_event_registry_repo.dart';
 import 'support_repo.dart';
@@ -940,6 +942,8 @@ class MemoryBookRepo extends DatabaseAccessor<AppDatabase>
     }),
   );
 
+  /// New forks keep only chronology-qualified prose. Legacy forks are left
+  /// intact on disk; prompt/review readers gate the old inherited entries.
   Future<void> copyForSessionBranch({
     required String fromSessionId,
     required String toSessionId,
@@ -947,6 +951,9 @@ class MemoryBookRepo extends DatabaseAccessor<AppDatabase>
   }) => _trackSetupBookWrite(() async {
     final source = await getBySessionId(fromSessionId);
     if (source == null) return;
+    final history = await ChatMessageStorageRepo(
+      attachedDatabase,
+    ).loadMessagesBySessionId(toSessionId);
     bool isRetained(List<String> sourceIds) =>
         sourceIds.isNotEmpty && sourceIds.every(messageIds.contains);
     await put(
@@ -954,12 +961,49 @@ class MemoryBookRepo extends DatabaseAccessor<AppDatabase>
         id: 'memorybook_$toSessionId',
         sessionId: toSessionId,
         entries: source.entries
-            .where((entry) => isRetained(entry.messageIds))
+            .where(
+              (entry) =>
+                  history != null &&
+                  isRetained(entry.messageIds) &&
+                  MemoryEntryRevisions.verifiesStoryAt(entry, history),
+            )
             .map((entry) => entry.copyWith(id: '${entry.id}@$toSessionId'))
             .toList(),
         pendingDrafts: source.pendingDrafts
             .where((draft) => isRetained(draft.messageIds))
-            .map((draft) => draft.copyWith(id: '${draft.id}@$toSessionId'))
+            .map((draft) {
+              final title =
+                  MemoryDraftTranscriptBuilder.isPositionalTitle(draft.title)
+                  ? draft.title
+                  : '';
+              final manifest = draft.sourceManifest;
+              if (history != null &&
+                  manifest?.verifiesGeneratedText(
+                        title: title,
+                        content: draft.content,
+                        ledgerRange: draft.ledgerRange,
+                        keys: draft.keys,
+                      ) ==
+                      true &&
+                  manifest!.validate(draft.messageIds, history) ==
+                      MemorySourceValidity.verified) {
+                return draft.copyWith(id: '${draft.id}@$toSessionId');
+              }
+              // Keep the work item, but require a new generation from the
+              // child transcript rather than copying unbounded prose/errors.
+              return draft.copyWith(
+                id: '${draft.id}@$toSessionId',
+                title: title,
+                content: '',
+                keys: const [],
+                keyParagraphs: const {},
+                ledgerRange: '',
+                sourceManifest: null,
+                status: 'pending_generation',
+                generatedAt: null,
+                error: null,
+              );
+            })
             .toList(),
         // Derived indexes are intentionally not copied. Reprocessing the
         // retained history is safer than inheriting an opaque source cursor.

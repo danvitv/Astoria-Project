@@ -6,7 +6,6 @@ import '../../llm/character_tokens.dart';
 import '../../models/character.dart';
 import '../../models/chat_message.dart';
 import '../../services/card_rewriter/card_rewriter_contracts.dart';
-import '../../utils/id_generator.dart';
 import '../../utils/time_helpers.dart';
 import '../app_db.dart';
 import 'session_canon_checkpoint_repo.dart';
@@ -68,6 +67,7 @@ class ChatSessionBranchRepo {
   }
 
   Future<ChatSessionBranchResult> createInTransaction({
+    required String branchSessionId,
     required Character sourceCharacter,
     required ChatSession sourceSession,
     required List<ChatMessage> retainedMessages,
@@ -90,7 +90,9 @@ class ChatSessionBranchRepo {
             .getSingle();
     final now = currentTimestampSeconds();
     final character = snapshot.copyWith(
-      id: generateId(),
+      // The variant is also created independently across devices; it must not
+      // collide and subsequently cascade a character deletion into both forks.
+      id: 'card-$branchSessionId',
       avatarPath: sourceCharacter.avatarPath,
       gallery: const [],
       fav: false,
@@ -119,7 +121,7 @@ class ChatSessionBranchRepo {
         );
 
     final session = ChatSession(
-      id: '${character.id}_0',
+      id: branchSessionId,
       characterId: character.id,
       sessionIndex: 0,
       messages: retainedMessages,

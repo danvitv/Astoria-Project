@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +29,40 @@ void main() {
   );
   final sources = [first, second];
   final manifest = MemorySourceManifest.capture('s', sources, ['a', 'b']);
+
+  test(
+    'pre-keyword generation hash still identifies sources but cannot certify text',
+    () {
+      final oldHash = sha256
+          .convert(
+            utf8.encode(
+              jsonEncode([
+                'bounded-memory-draft/v1',
+                's',
+                manifest.messages.map((message) => message.toJson()).toList(),
+                '1-2',
+                'Mara waits.',
+                '',
+              ]),
+            ),
+          )
+          .toString();
+      final old = MemorySourceManifest.fromJson({
+        ...manifest.toJson(),
+        'generatedTextHash': oldHash,
+      });
+      expect(old.validate(['a', 'b'], sources), MemorySourceValidity.verified);
+      expect(
+        old.verifiesGeneratedText(
+          title: '1-2',
+          content: 'Mara waits.',
+          ledgerRange: '',
+          keys: const [],
+        ),
+        isFalse,
+      );
+    },
+  );
 
   test(
     'manifest survives full book JSON and distinguishes missing provenance',
@@ -232,7 +267,7 @@ void main() {
     );
 
     test(
-      'late generated text stays reviewable and branch copy retains evidence',
+      'late generation stays reviewable locally but is not inherited on IDs alone',
       () async {
         final repo = container.read(memoryBookRepoProvider);
         await container
@@ -276,10 +311,10 @@ void main() {
           toSessionId: 'branch',
           messageIds: {'a', 'b'},
         );
-        expect(
-          (await repo.getBySessionId('branch'))!.entries.single.sourceManifest,
-          manifest,
-        );
+        final copied = (await repo.getBySessionId('branch'))!;
+        expect(copied.entries, isEmpty);
+        expect(copied.pendingDrafts.single.content, isEmpty);
+        expect(copied.pendingDrafts.single.sourceManifest, isNull);
       },
     );
   });

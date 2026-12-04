@@ -68,7 +68,9 @@ final class NativeMemoryConsumerFixture {
         personaConnectionsProvider.overrideWith(
           (_) => const PersonaConnections(),
         ),
-        globalRegexProvider.overrideWith(_SyntheticGlobalRegex.new),
+        globalRegexProvider.overrideWith(
+          () => _SyntheticGlobalRegex(() => regexes),
+        ),
         studioRegexProvider.overrideWith(_SyntheticStudioRegex.new),
         globalVarsProvider.overrideWith((_) => <String, String>{}),
         memoryGlobalSettingsProvider.overrideWith(
@@ -88,6 +90,7 @@ final class NativeMemoryConsumerFixture {
   late final NativeMemorySyntheticCharacterRepo character;
   late final ProviderContainer container;
   late final AuxLlmClient llm;
+  List<PresetRegex> regexes = [];
   final _gates = <NativeSourceHeldGate>[];
   final _pending = <Future<void>>[];
 
@@ -161,8 +164,11 @@ final class _SyntheticApiList extends ApiListNotifier {
 }
 
 final class _SyntheticGlobalRegex extends GlobalRegexNotifier {
+  _SyntheticGlobalRegex(this.readScripts);
+  final List<PresetRegex> Function() readScripts;
+
   @override
-  Future<List<PresetRegex>> build() async => [];
+  Future<List<PresetRegex>> build() async => readScripts();
 }
 
 final class _SyntheticStudioRegex extends StudioRegexNotifier {

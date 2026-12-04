@@ -1721,6 +1721,40 @@ void main() {
     );
   });
 
+  test(
+    'push-first refuses cloud-only rewrite history of a different fork',
+    () async {
+      const id = 'legacy_1';
+      final cloud = FakeCloudAdapter();
+      final sourceHistory = FakeRewriteJobHistoryStore();
+      final source = SyncWorld(
+        cloudAdapter: cloud,
+        rewriteJobHistoryStore: sourceHistory,
+      );
+      final ordinary = makeChat(id, index: 1);
+      await source.chats.put(
+        ordinary.copyWith(
+          sessionVars: {SessionBranchIdentity.forkInstanceKey: 'a' * 32},
+        ),
+      );
+      sourceHistory.data[id] = fakeRewriteHistory(id, ['cloud-job']);
+      await source.engine.pushEntities(onProgress: (_) {});
+
+      final targetHistory = FakeRewriteJobHistoryStore();
+      final target = SyncWorld(
+        cloudAdapter: cloud,
+        rewriteJobHistoryStore: targetHistory,
+      );
+      await target.chats.put(ordinary);
+      await expectLater(
+        target.engine.pushEntities(onProgress: (_) {}),
+        throwsStateError,
+      );
+      expect(targetHistory.data, isEmpty);
+      expect(target.chats.data[id], ordinary);
+    },
+  );
+
   /// One chat whose published history is one job behind the local one and
   /// whose published file is already the local copy: a push uploaded the
   /// file and stopped before the manifest that describes it.
@@ -2009,6 +2043,67 @@ void main() {
   });
 
   test(
+    'independent canonical forks sync and delete by ID without registries',
+    () async {
+      const first = 'fork-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const second = 'fork-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      final cloud = FakeCloudAdapter();
+      final a = SyncWorld(cloudAdapter: cloud);
+      final b = SyncWorld(cloudAdapter: cloud);
+      final firstBook = makeMemoryBook(first);
+      final secondBook = makeMemoryBook(second);
+      await a.chats.put(makeChat(first, index: 2));
+      await a.memoryBooks.put(firstBook);
+      await b.chats.put(makeChat(second, index: 2));
+      await b.memoryBooks.put(secondBook);
+      await a.engine.pushEntities(onProgress: (_) {});
+      final before = SyncManifest.fromJson(
+        jsonDecode(cloud.files[cloudPath('manifest', 'manifest')]!)
+            as Map<String, dynamic>,
+      );
+      await b.engine.pullEntities(
+        onProgress: (_) {},
+        onConflict: (c) => fail(c.key),
+      );
+      expect(b.chats.data.values.map((chat) => chat.sessionIndex), [2, 2]);
+      expect(b.memoryBooks.data, {first: firstBook, second: secondBook});
+      await b.engine.pushEntities(onProgress: (_) {});
+      await a.engine.pullEntities(
+        onProgress: (_) {},
+        onConflict: (c) => fail(c.key),
+      );
+      final after = SyncManifest.fromJson(
+        jsonDecode(cloud.files[cloudPath('manifest', 'manifest')]!)
+            as Map<String, dynamic>,
+      );
+      expect(
+        after.entries[entryKey('chat', first)]!.hash,
+        before.entries[entryKey('chat', first)]!.hash,
+      );
+      expect(
+        after.entries[entryKey('chat', second)]!.hash,
+        isNot(after.entries[entryKey('chat', first)]!.hash),
+      );
+
+      await b.sessionDeletions.deleteSession(first);
+      await b.memoryBooks.deleteBySessionId(first);
+      await SyncDeletionTracker.record('chat', first);
+      await SyncDeletionTracker.record('memory_book', first);
+      await b.engine.pushEntities(onProgress: (_) {});
+      await a.engine.pullEntities(
+        onProgress: (_) {},
+        onConflict: (c) => fail(c.key),
+      );
+      expect(a.chats.data.keys, [second]);
+      expect(a.memoryBooks.data[second], secondBook);
+      expect(cloud.files, isNot(contains(cloudPath('chat', first))));
+      expect(cloud.files, isNot(contains(cloudPath('memory_book', first))));
+      expect(cloud.files, contains(cloudPath('chat', second)));
+      expect(cloud.files, contains(cloudPath('memory_book', second)));
+    },
+  );
+
+  test(
     'push and pull refuse a colliding registry owner without replacing data',
     () async {
       const id = 'fork-collision';
@@ -2069,6 +2164,227 @@ void main() {
       expect(registry.data[id], localRegistry);
     },
   );
+
+  test(
+    'draft owners without registries cannot mix books or apply an ambiguous tombstone',
+    () async {
+      const id = 'legacy_1';
+      const marker = SessionBranchIdentity.forkInstanceKey;
+      final cloud = FakeCloudAdapter();
+      final a = SyncWorld(cloudAdapter: cloud);
+      final b = SyncWorld(cloudAdapter: cloud);
+      final initial = makeChat(id, index: 1);
+      final local = initial.copyWith(sessionVars: {marker: 'b' * 32});
+      await a.chats.put(initial.copyWith(sessionVars: {marker: 'a' * 32}));
+      await a.memoryBooks.put(makeMemoryBook(id));
+      await b.chats.put(local);
+      await a.engine.pushEntities(onProgress: (_) {});
+      await expectLater(
+        b.engine.pushEntities(onProgress: (_) {}),
+        throwsStateError,
+      );
+      await expectLater(
+        b.engine.pullEntities(onProgress: (_) {}, onConflict: (_) {}),
+        throwsStateError,
+      );
+      expect(b.memoryBooks.data, isEmpty);
+
+      final manifestPath = cloudPath('manifest', 'manifest');
+      final manifest = SyncManifest.fromJson(
+        jsonDecode(cloud.files[manifestPath]!) as Map<String, dynamic>,
+      );
+      final key = entryKey('chat', id);
+      cloud.files[manifestPath] = jsonEncode(
+        manifest
+            .copyWith(
+              entries: {
+                ...manifest.entries,
+                key: manifest.entries[key]!.copyWith(deleted: true),
+              },
+            )
+            .toJson(),
+      );
+      await expectLater(
+        b.engine.pullEntities(onProgress: (_) {}, onConflict: (_) {}),
+        throwsStateError,
+      );
+      expect(b.chats.data[id], local);
+    },
+  );
+
+  test(
+    'unmarked local chat cannot overwrite or import a marked cloud book',
+    () async {
+      const id = 'legacy_1';
+      final cloud = FakeCloudAdapter();
+      final a = SyncWorld(cloudAdapter: cloud);
+      final b = SyncWorld(cloudAdapter: cloud);
+      final ordinary = makeChat(id, index: 1);
+      await a.chats.put(
+        ordinary.copyWith(
+          sessionVars: {SessionBranchIdentity.forkInstanceKey: 'a' * 32},
+        ),
+      );
+      final cloudBook = makeMemoryBook(id).copyWith(
+        entries: [const MemoryEntry(id: 'a', title: 'A', content: 'Cloud')],
+      );
+      await a.memoryBooks.put(cloudBook);
+      await a.engine.pushEntities(onProgress: (_) {});
+      await b.chats.put(ordinary);
+      final localBook = makeMemoryBook(id);
+      await b.memoryBooks.put(localBook);
+      await expectLater(
+        b.engine.pushEntities(onProgress: (_) {}),
+        throwsStateError,
+      );
+      await expectLater(
+        b.engine.pullEntities(onProgress: (_) {}, onConflict: (_) {}),
+        throwsStateError,
+      );
+      expect(b.memoryBooks.data[id], localBook);
+      expect(b.chats.data[id], ordinary);
+      expect(
+        jsonDecode(cloud.files[cloudPath('memory_book', id)]!)['entries'],
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'unchanged ordinary chats and books need only the cloud manifest',
+    () async {
+      const id = 'ordinary_1';
+      final world = SyncWorld();
+      await world.chats.put(makeChat(id, index: 1));
+      await world.memoryBooks.put(makeMemoryBook(id));
+      await world.engine.pushEntities(onProgress: (_) {});
+      world.cloud.downloadCalls.clear();
+      await world.engine.pullEntities(
+        onProgress: (_) {},
+        onConflict: (c) => fail(c.key),
+      );
+      await world.engine.pushEntities(onProgress: (_) {});
+      final manifestPath = cloudPath('manifest', 'manifest');
+      expect(world.cloud.downloadCalls, [manifestPath, manifestPath]);
+    },
+  );
+
+  for (final change in [
+    'entry',
+    'manifest missing',
+    'owner missing',
+    'owner payload',
+    'book payload',
+    'none',
+  ]) {
+    test('fork MemoryBook conflict rechecks $change', () async {
+      const id = 'fork-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final cloud = FakeCloudAdapter();
+      final source = SyncWorld(cloudAdapter: cloud);
+      final target = SyncWorld(cloudAdapter: cloud);
+      final chat = makeChat(id, index: 1);
+      final book = makeMemoryBook(id).copyWith(
+        entries: [const MemoryEntry(id: 'a', title: 'A', content: 'Cloud')],
+      );
+      await source.chats.put(chat);
+      await source.memoryBooks.put(book);
+      await source.engine.pushEntities(onProgress: (_) {});
+      await target.chats.put(chat);
+      final localBook = makeMemoryBook(id, updatedAt: 2000000000);
+      await target.memoryBooks.put(localBook);
+      final baseline = await target.manifestProvider.buildLocalManifest();
+      await target.manifestProvider.writeLocalManifest(
+        baseline.copyWith(lastSync: 1),
+      );
+      final conflicts = <SyncConflict>[];
+      await target.engine.pullEntities(
+        onProgress: (_) {},
+        onConflict: conflicts.add,
+      );
+      final conflict = conflicts.singleWhere((c) => c.type == 'memory_book');
+      final manifestPath = cloudPath('manifest', 'manifest');
+      final manifest = SyncManifest.fromJson(
+        jsonDecode(cloud.files[manifestPath]!) as Map<String, dynamic>,
+      );
+      final ownerPath = cloudPath('chat', id);
+      switch (change) {
+        case 'entry':
+          cloud.files[manifestPath] = jsonEncode(
+            manifest
+                .copyWith(
+                  entries: {
+                    ...manifest.entries,
+                    conflict.key: conflict.cloudEntry.copyWith(
+                      hash: 'different',
+                    ),
+                  },
+                )
+                .toJson(),
+          );
+        case 'manifest missing':
+          cloud.files.remove(manifestPath);
+        case 'owner missing':
+          cloud.files.remove(ownerPath);
+        case 'owner payload':
+          cloud.files[ownerPath] = jsonEncode(
+            chat.copyWith(sessionVars: {'hiddenChange': 'new'}).toJson(),
+          );
+        case 'book payload':
+          cloud.files[conflict.cloudEntry.path] = jsonEncode(
+            localBook.toJson(),
+          );
+      }
+      if (change == 'none') {
+        await target.engine.resolveConflict(conflict, 'cloud');
+        final imported = target.memoryBooks.data[id]!.entries.single;
+        expect(imported.id, book.entries.single.id);
+        expect(imported.content, book.entries.single.content);
+      } else {
+        final before = (await target.manifestProvider.readLocalManifest())
+            .toJson();
+        await expectLater(
+          target.engine.resolveConflict(conflict, 'cloud'),
+          throwsA(anything),
+        );
+        await expectLater(
+          target.engine.resolveConflict(conflict, 'local'),
+          throwsA(anything),
+        );
+        await expectLater(
+          target.engine.applyPendingPull(
+            onProgress: (_) {},
+            resolvedAsCloud: [conflict.key],
+          ),
+          throwsA(anything),
+        );
+        expect(target.memoryBooks.data[id], localBook);
+        expect(
+          (await target.manifestProvider.readLocalManifest()).toJson(),
+          before,
+        );
+      }
+    });
+  }
+
+  test('same-number fork labels distinguish identities without chat text', () {
+    const first = 'fork-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const second = 'fork-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab';
+    String label(String id) => SyncConflictDetector.getConflictName(
+      'chat',
+      {
+        'sessionIndex': 1,
+        'messages': ['Private transcript'],
+        'sessionVars': {'sessionName': 'Private title'},
+      },
+      null,
+      id,
+      characterName: 'Character',
+    );
+    expect(label(first), contains(first));
+    expect(label(second), contains(second));
+    expect(label(first), isNot(label(second)));
+    expect(label(first), isNot(contains('Private')));
+  });
 
   test('pull imports a memory event registry after its owning chat', () async {
     const sessionId = 'registry-pull-session';

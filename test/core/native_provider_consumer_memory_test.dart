@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
 import 'package:glaze_flutter/core/models/pipeline_settings.dart';
+import 'package:glaze_flutter/core/models/preset.dart';
 
 import 'native_provider_consumer_memory_fixture.dart';
 
@@ -61,6 +62,15 @@ void main() {
       final result = await _generate(f, token: CancelToken());
       expect(result.content, contains('Visible text'));
       expect(result.sourceManifest, isNotNull);
+      expect(
+        result.sourceManifest!.verifiesGeneratedText(
+          title: result.title,
+          content: result.content,
+          ledgerRange: result.ledgerRange,
+          keys: result.keys,
+        ),
+        isTrue,
+      );
       expect(f.source.wire.wires.length, 1);
       expect(
         f.source.wire.wires.single.headers.values.join(),
@@ -69,6 +79,40 @@ void main() {
       expect(
         f.source.wire.wires.single.body.toString(),
         isNot(contains(nativeCanary)),
+      );
+    }),
+  );
+
+  test(
+    'regex-added story context is sent but cannot certify generated prose',
+    () => _withFixture((f) async {
+      f.regexes = const [
+        PresetRegex(
+          id: 'memory-regex',
+          name: 'Memory regex',
+          regex: 'Synthetic history',
+          replacement: 'Synthetic history with uncited later outcome',
+          memoryBookRetrieval: true,
+        ),
+      ];
+      await f.source.wire.store(purposes: {NativeProviderPurpose.memoryBooks});
+      f.source.wire.response = nativeTransportJson('openai');
+      f.source.wire.contentType = 'application/json';
+      final result = await _generate(f);
+      expect(
+        f.source.wire.wires.single.body.toString(),
+        contains('uncited later outcome'),
+      );
+      final manifest = result.sourceManifest!;
+      expect(manifest.validate(result.messageIds, _messages).name, 'verified');
+      expect(
+        manifest.verifiesGeneratedText(
+          title: result.title,
+          content: result.content,
+          ledgerRange: result.ledgerRange,
+          keys: result.keys,
+        ),
+        isFalse,
       );
     }),
   );

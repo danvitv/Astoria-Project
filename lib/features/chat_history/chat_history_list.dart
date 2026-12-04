@@ -12,6 +12,7 @@ import '../../shared/utils/avatar_image.dart';
 import '../../shared/widgets/glass_surface.dart';
 import '../../shared/widgets/glaze_bottom_sheet.dart';
 import '../../core/models/character.dart';
+import '../../core/navigation/chat_session_location.dart';
 import '../../core/state/character_provider.dart'
     show
         avatarVersionProvider,
@@ -487,8 +488,13 @@ class _SessionTileState extends ConsumerState<_SessionTile>
   ) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () =>
-          context.go('/chat/${info.characterId}?session=${info.sessionIndex}'),
+      onTap: () => context.go(
+        chatSessionLocation(
+          info.characterId,
+          info.sessionId,
+          info.sessionIndex,
+        ),
+      ),
       child: Tooltip(
         message: info.fullCharacterName,
         preferBelow: false,
@@ -731,7 +737,9 @@ class _SessionTileState extends ConsumerState<_SessionTile>
       ref.read(chatHistorySelectionProvider.notifier).toggle(info.sessionId);
       return;
     }
-    context.go('/chat/${info.characterId}?session=${info.sessionIndex}');
+    context.go(
+      chatSessionLocation(info.characterId, info.sessionId, info.sessionIndex),
+    );
   }
 
   /// Long press — and right-click, its desktop equivalent. On the full-screen
@@ -762,9 +770,7 @@ class _SessionTileState extends ConsumerState<_SessionTile>
     if (selected) {
       return BoxDecoration(
         color: context.cs.primary.withValues(alpha: 0.12),
-        border: Border(
-          left: BorderSide(color: context.cs.primary, width: 3),
-        ),
+        border: Border(left: BorderSide(color: context.cs.primary, width: 3)),
       );
     }
     if (!unread) return null;

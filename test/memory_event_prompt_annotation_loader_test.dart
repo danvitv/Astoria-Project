@@ -177,6 +177,31 @@ void main() {
     expect(annotations, isEmpty);
   });
 
+  test('historical cutoff does not invalidate live events or links', () async {
+    final (entry, history) = await seed();
+    await acceptLinkedEvents(entry);
+    expect(
+      await loader.load(
+        sessionId: 'session-1',
+        branchId: 'session-1',
+        entries: [entry],
+        history: const [],
+        historical: true,
+      ),
+      isEmpty,
+    );
+    expect(await db.select(db.memoryEventInvalidationRows).get(), isEmpty);
+    expect(
+      (await loader.load(
+        sessionId: 'session-1',
+        branchId: 'session-1',
+        entries: [entry],
+        history: history,
+      ))[entry.id],
+      hasLength(2),
+    );
+  });
+
   test('does not annotate a stale in-memory selection snapshot', () async {
     final (entry, history) = await seed();
     await acceptLinkedEvents(entry);

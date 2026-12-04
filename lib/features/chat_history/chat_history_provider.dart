@@ -270,7 +270,9 @@ class ChatHistoryNotifier extends AsyncNotifier<List<ChatSessionInfo>> {
       final studioConfig = await ref
           .read(studioConfigRepoProvider)
           .getBySessionId(sessionId);
-      final charId = _characterIdOf(sessionId);
+      final charId = await ref
+          .read(chatRepoProvider)
+          .getCharacterIdBySessionId(sessionId);
       await ref.read(sessionDeletionRepoProvider).deleteSession(sessionId);
       ChatSessionService.clearCache();
       // The chat screen may still be bound to the row that just went away. Left
@@ -315,20 +317,6 @@ class ChatHistoryNotifier extends AsyncNotifier<List<ChatSessionInfo>> {
     }
   }
 
-  /// Character a session belongs to. Read from the loaded list when possible;
-  /// otherwise derived from the id, which is always `${charId}_$sessionIndex`
-  /// (character ids never end in `_<digits>`). Null when neither resolves.
-  String? _characterIdOf(String sessionId) {
-    for (final info in state.value ?? const <ChatSessionInfo>[]) {
-      if (info.sessionId == sessionId) return info.characterId;
-    }
-    final separator = sessionId.lastIndexOf('_');
-    if (separator <= 0) return null;
-    final suffix = sessionId.substring(separator + 1);
-    if (suffix.isEmpty || int.tryParse(suffix) == null) return null;
-    return sessionId.substring(0, separator);
-  }
-
   Future<void> clearChat(String sessionId) async {
     if (!ref.mounted || sessionId.isEmpty) return;
     final settle = ref
@@ -353,12 +341,17 @@ class ChatHistoryNotifier extends AsyncNotifier<List<ChatSessionInfo>> {
     final mutations = ref.read(chatSourceMutationRegistryProvider);
     final admission = mutations.beginObservedMutation(sessionId: sessionId);
     try {
-      final updated = await ref.read(chatRepoProvider).renameSession(
-        sessionId: sessionId,
-        name: newName,
-      );
-      if (!ref.mounted || updated == null ||
-          !identical(admission.checkpoint, mutations.sessionCheckpoint(sessionId))) return;
+      final updated = await ref
+          .read(chatRepoProvider)
+          .renameSession(sessionId: sessionId, name: newName);
+      if (!ref.mounted ||
+          updated == null ||
+          !identical(
+            admission.checkpoint,
+            mutations.sessionCheckpoint(sessionId),
+          )) {
+        return;
+      }
       ChatSessionService.updateCache(updated);
       final durableName = updated.sessionVars['sessionName'];
       state = state.whenData(
