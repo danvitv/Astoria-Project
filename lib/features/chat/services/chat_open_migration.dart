@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
@@ -22,12 +23,12 @@ const chatOpenLedgerMigrationEnabled = bool.fromEnvironment(
 );
 const chatOpenManifestStorageEnabled = lorebookEntrySnapshotsEnabled;
 
-// Enabled on Android for manual rollout; disable with
-// `ASTORIA_DB_COMPACTION=false` if the previously observed rebuild abort recurs.
-const chatOpenCompactionEnabled = bool.fromEnvironment(
-  'ASTORIA_DB_COMPACTION',
-  defaultValue: true,
-);
+// Keep automatic VACUUM off by default on Android after the phone abort.
+// An explicit build flag can override the platform default for diagnostics.
+const _compactionOverride = bool.fromEnvironment('ASTORIA_DB_COMPACTION');
+const _compactionForced = bool.hasEnvironment('ASTORIA_DB_COMPACTION');
+bool get chatOpenCompactionEnabled =>
+    _compactionForced ? _compactionOverride : !Platform.isAndroid;
 
 typedef ChatOpenMigrationRunner =
     Future<ChatMessageMigrationStatus> Function(
