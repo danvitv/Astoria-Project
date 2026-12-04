@@ -197,6 +197,7 @@ class MemoryEventRows extends Table {
   IntColumn get revision => integer().withDefault(const Constant(1))();
   IntColumn get acceptedAt => integer()();
   TextColumn get acceptedBy => text().withDefault(const Constant('user'))();
+  TextColumn get forkEvidenceJson => text().nullable()();
   IntColumn get createdAt => integer()();
 
   @override
@@ -247,6 +248,7 @@ class MemoryEventLinkRows extends Table {
   TextColumn get status => text().withDefault(const Constant('active'))();
   IntColumn get revision => integer().withDefault(const Constant(1))();
   IntColumn get acceptedAt => integer()();
+  TextColumn get forkEvidenceJson => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};

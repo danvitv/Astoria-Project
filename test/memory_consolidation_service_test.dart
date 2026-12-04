@@ -1,7 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/llm/aux_llm_client.dart';
-import 'package:glaze_flutter/core/llm/game_time.dart';
 import 'package:glaze_flutter/core/models/memory_consolidation.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 import 'package:glaze_flutter/core/services/memory_consolidation_service.dart';
@@ -51,15 +50,9 @@ void main() {
   );
 
   test('package prompt fences scene-scoped conditions in story time', () {
-    final messages = MemoryConsolidationService.buildPackageMessages(
-      pack,
-      gameTime: const GameTimeState(time: '17:52', date: '23.04.2026', day: 13),
-    );
+    final messages = MemoryConsolidationService.buildPackageMessages(pack);
 
-    expect(
-      messages.first['content'],
-      contains('Current story point: day 13 | 23.04.2026 | 17:52'),
-    );
+    expect(messages.first['content'], isNot(contains('Current story point:')));
     expect(messages.first['content'], contains('scene-scoped condition'));
     expect(messages.first['content'], contains('similarity alone is not'));
     expect(messages.first['content'], contains('proposedEventAllocations'));

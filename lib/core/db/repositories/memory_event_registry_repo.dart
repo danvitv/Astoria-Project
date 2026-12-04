@@ -7,10 +7,15 @@ import 'package:drift/drift.dart';
 import '../../models/memory_book.dart';
 import '../../models/chat_message.dart';
 import '../../models/memory_entry_revisions.dart';
+import '../../models/memory_consolidation.dart';
+import '../../models/memory_event_fork_evidence.dart';
 import '../../models/memory_source_manifest.dart';
 import '../../models/session_branch_identity.dart';
 import '../app_db.dart';
 import 'chat_message_storage_repo.dart';
+
+part 'memory_event_branch_transfer.dart';
+part 'memory_event_request_evidence.dart';
 
 class MemoryEventSourceInput {
   final String id;
@@ -108,6 +113,28 @@ class MemoryEventRegistryRepo {
     'confirms',
     'independent_similarity',
   };
+
+  /// The boundary stamp must be among the event's verified sources. The
+  /// ordinal is model metadata, not a durable index into the transcript.
+  static bool boundaryMatchesSources(
+    MemoryEventRow event,
+    Iterable<MemorySourceManifest> manifests,
+  ) {
+    if (event.boundaryMessageId == null) {
+      return event.boundarySwipeId == null &&
+          event.boundaryAgentSwipeId == null &&
+          event.boundaryOrdinal == null;
+    }
+    return (event.boundaryOrdinal ?? -1) >= 0 &&
+        manifests
+            .expand((manifest) => manifest.messages)
+            .any(
+              (stamp) =>
+                  stamp.messageId == event.boundaryMessageId &&
+                  stamp.swipeId == event.boundarySwipeId &&
+                  stamp.agentSwipeId == event.boundaryAgentSwipeId,
+            );
+  }
 
   Future<List<MemoryEventRow>> getActiveEvents({
     required String sessionId,
@@ -316,9 +343,7 @@ class MemoryEventRegistryRepo {
               history != null &&
               entries != null &&
               await _hasCurrentEventSources(
-                eventId: event.id,
-                sessionId: sessionId,
-                branchId: branchId,
+                event: event,
                 entries: entries,
                 history: history,
               );
@@ -399,6 +424,22 @@ class MemoryEventRegistryRepo {
     List<MemoryEventLinkInput> links = const [],
     required bool Function() isCurrent,
     String acceptedBy = 'user',
+    MemoryConsolidationSourcePack? boundedRequest,
+  }) => _accept(
+    event: event,
+    links: links,
+    isCurrent: isCurrent,
+    acceptedBy: acceptedBy,
+    boundedRequest: boundedRequest,
+  );
+
+  Future<bool> _accept({
+    required MemoryEventInput event,
+    List<MemoryEventLinkInput> links = const [],
+    required bool Function() isCurrent,
+    required String acceptedBy,
+    MemoryConsolidationSourcePack? boundedRequest,
+    String? packageEvidence,
   }) async {
     _validateEvent(event, links);
     final normalizedAcceptedBy = acceptedBy.trim();
@@ -432,6 +473,14 @@ class MemoryEventRegistryRepo {
 
       final entries = await _readEntries(event.sessionId);
       if (entries == null || !isCurrent()) return false;
+      final forkEvidence = boundedRequest == null
+          ? packageEvidence
+          : await _captureRequestEvidence(
+              boundedRequest,
+              event.sessionId,
+              entries,
+              history,
+            );
       final sourceMessageIds = <String>{};
       for (final source in event.sources) {
         final entry = entries[source.memoryEntryId];
@@ -492,6 +541,13 @@ class MemoryEventRegistryRepo {
               }))) {
         return false;
       }
+      final expectedStamps = MemoryEventForkEvidence.decode(
+        forkEvidence,
+      )?.map((stamp) => stamp.messageId).toSet();
+      final verifiedForkEvidence =
+          expectedStamps?.containsAll(sourceMessageIds) == true
+          ? forkEvidence
+          : null;
       for (final link in links) {
         final ids = {link.fromEventId, link.toEventId};
         if (!ids.contains(event.id)) return false;
@@ -509,9 +565,7 @@ class MemoryEventRegistryRepo {
             endpoints.length != 1 ||
             endpoints.single.id != otherId ||
             !await _hasCurrentEventSources(
-              eventId: otherId,
-              sessionId: event.sessionId,
-              branchId: event.branchId,
+              event: endpoints.single,
               entries: entries,
               history: history,
             )) {
@@ -553,6 +607,7 @@ class MemoryEventRegistryRepo {
               boundaryOrdinal: Value(event.boundaryOrdinal),
               acceptedAt: now,
               acceptedBy: Value(normalizedAcceptedBy),
+              forkEvidenceJson: Value(verifiedForkEvidence),
               createdAt: now,
             ),
           );
@@ -597,6 +652,7 @@ class MemoryEventRegistryRepo {
                 toEventId: link.toEventId,
                 relation: link.relation,
                 acceptedAt: now,
+                forkEvidenceJson: Value(verifiedForkEvidence),
               ),
             );
       }
@@ -611,6 +667,7 @@ class MemoryEventRegistryRepo {
     required List<MemoryEventLinkInput> links,
     required bool Function() isCurrent,
     String acceptedBy = 'user',
+    MemoryConsolidationSourcePack? boundedRequest,
   }) async {
     try {
       return await db.transaction(() async {
@@ -667,11 +724,28 @@ class MemoryEventRegistryRepo {
           return false;
         }
 
+        String? forkEvidence;
+        if (boundedRequest != null) {
+          final owner = events.first.sessionId;
+          final entries = await _readEntries(owner);
+          final history = await ChatMessageStorageRepo(
+            db,
+          ).loadMessagesBySessionId(owner);
+          if (entries != null && history != null) {
+            forkEvidence = await _captureRequestEvidence(
+              boundedRequest,
+              owner,
+              entries,
+              history,
+            );
+          }
+        }
         for (final event in events) {
-          if (!await accept(
+          if (!await _accept(
             event: event,
             isCurrent: isCurrent,
             acceptedBy: acceptedBy,
+            packageEvidence: forkEvidence,
           )) {
             throw const _PackageAcceptAborted();
           }
@@ -712,9 +786,7 @@ class MemoryEventRegistryRepo {
           }
           for (final endpoint in endpoints) {
             if (!await _hasCurrentEventSources(
-              eventId: endpoint.id,
-              sessionId: events.first.sessionId,
-              branchId: events.first.branchId,
+              event: endpoint,
               entries: entries,
               history: history,
             )) {
@@ -736,6 +808,7 @@ class MemoryEventRegistryRepo {
                   toEventId: link.toEventId,
                   relation: link.relation,
                   acceptedAt: now,
+                  forkEvidenceJson: Value(forkEvidence),
                 ),
               );
         }
@@ -801,70 +874,76 @@ class MemoryEventRegistryRepo {
   }
 
   Future<bool> _hasCurrentEventSources({
-    required String eventId,
-    required String sessionId,
-    required String branchId,
+    required MemoryEventRow event,
     required Map<String, MemoryEntry> entries,
     required List<ChatMessage> history,
   }) async {
     if ((await _invalidatedIds(
-      sessionId,
-      branchId,
+      event.sessionId,
+      event.branchId,
       'event',
-    )).contains(eventId)) {
+    )).contains(event.id)) {
       return false;
     }
     final rows =
         await (db.select(db.memoryEventSourceRows)..where(
               (row) =>
-                  row.eventId.equals(eventId) &
-                  row.sessionId.equals(sessionId) &
-                  row.branchId.equals(branchId),
+                  row.eventId.equals(event.id) &
+                  row.sessionId.equals(event.sessionId) &
+                  row.branchId.equals(event.branchId),
             ))
             .get();
     if (rows.isEmpty) return false;
     final memoryEntryIds = <String>{};
+    final manifests = <MemorySourceManifest>[];
     for (final row in rows) {
       if (!memoryEntryIds.add(row.memoryEntryId)) return false;
-      final entry = entries[row.memoryEntryId];
-      if (entry == null ||
-          entry.status != 'active' ||
-          !MemoryEntryRevisions.isUsable(entry)) {
-        return false;
-      }
-      final revision = MemoryEntryRevisions.find(entry, row.revisionId);
-      final manifest = revision?.sourceManifest;
-      final storedManifest = _decodeManifest(row.sourceManifestJson);
-      final messageIds = _decodeStringList(row.messageIdsJson);
-      if (revision == null ||
-          revision.id != entry.activeRevisionId ||
-          manifest == null ||
-          manifest.invalidated ||
-          manifest != entry.sourceManifest ||
-          storedManifest != manifest ||
-          messageIds == null ||
-          !const ListEquality<String>().equals(
-            messageIds,
-            revision.messageIds,
-          ) ||
-          !const ListEquality<String>().equals(
-            entry.messageIds,
-            revision.messageIds,
-          ) ||
-          manifest.validate(messageIds, history) !=
-              MemorySourceValidity.verified ||
-          row.sourceSwipeId != entry.sourceSwipeId ||
-          row.sourceAgentSwipeId != entry.sourceAgentSwipeId ||
-          row.fingerprint !=
-              _fingerprint(
-                revision,
-                sourceSwipeId: row.sourceSwipeId,
-                sourceAgentSwipeId: row.sourceAgentSwipeId,
-              )) {
-        return false;
-      }
+      final revision = _currentSourceRevision(
+        row,
+        entries[row.memoryEntryId],
+        history,
+      );
+      if (revision == null) return false;
+      manifests.add(revision.sourceManifest!);
     }
-    return true;
+    return boundaryMatchesSources(event, manifests);
+  }
+
+  static MemoryEntryRevision? _currentSourceRevision(
+    MemoryEventSourceRow row,
+    MemoryEntry? entry,
+    List<ChatMessage> history,
+  ) {
+    if (entry == null ||
+        entry.status != 'active' ||
+        !MemoryEntryRevisions.isUsable(entry)) {
+      return null;
+    }
+    final revision = MemoryEntryRevisions.find(entry, row.revisionId);
+    final manifest = revision?.sourceManifest;
+    final messageIds = _decodeStringList(row.messageIdsJson);
+    if (revision == null ||
+        revision.id != entry.activeRevisionId ||
+        manifest == null ||
+        manifest.originSessionId.isEmpty ||
+        manifest != entry.sourceManifest ||
+        _decodeManifest(row.sourceManifestJson) != manifest ||
+        messageIds == null ||
+        !const ListEquality<String>().equals(messageIds, revision.messageIds) ||
+        !const ListEquality<String>().equals(entry.messageIds, messageIds) ||
+        manifest.validate(messageIds, history) !=
+            MemorySourceValidity.verified ||
+        row.sourceSwipeId != entry.sourceSwipeId ||
+        row.sourceAgentSwipeId != entry.sourceAgentSwipeId ||
+        row.fingerprint !=
+            _fingerprint(
+              revision,
+              sourceSwipeId: row.sourceSwipeId,
+              sourceAgentSwipeId: row.sourceAgentSwipeId,
+            )) {
+      return null;
+    }
+    return revision;
   }
 
   static MemorySourceManifest? _decodeManifest(String json) {

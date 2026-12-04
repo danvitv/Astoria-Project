@@ -39,6 +39,7 @@ class MemoryConsolidationAcceptanceService {
     required MemoryConsolidationSourcePack pack,
     required bool Function() isCurrent,
     String acceptedBy = 'user',
+    bool boundedStoryInput = false,
   }) async {
     final canonical = MemoryConsolidationPackageParser.parse(
       jsonEncode(response.toStrictJson()),
@@ -50,6 +51,7 @@ class MemoryConsolidationAcceptanceService {
       links: canonical.toRegistryLinks(pack),
       isCurrent: isCurrent,
       acceptedBy: acceptedBy,
+      boundedRequest: boundedStoryInput ? pack : null,
     );
     if (!accepted) {
       throw const MemoryConsolidationStaleException();
@@ -62,6 +64,7 @@ class MemoryConsolidationAcceptanceService {
     required MemoryConsolidationSourcePack pack,
     required bool Function() isCurrent,
     String acceptedBy = 'user',
+    bool boundedStoryInput = false,
   }) async {
     if (response.contract != MemoryConsolidationResponseParser.contract ||
         response.version != MemoryConsolidationResponseParser.version ||
@@ -86,6 +89,7 @@ class MemoryConsolidationAcceptanceService {
       links: change.links,
       isCurrent: isCurrent,
       acceptedBy: acceptedBy,
+      boundedRequest: boundedStoryInput ? pack : null,
     );
     if (!accepted) {
       throw StateError(

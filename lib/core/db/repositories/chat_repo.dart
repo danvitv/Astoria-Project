@@ -14,6 +14,7 @@ import 'session_deletion_queries.dart';
 import 'support_repo.dart';
 import '../../models/support_models.dart';
 import '../../models/chat_message.dart';
+import '../../models/session_branch_identity.dart';
 import '../../utils/time_helpers.dart';
 import '../../application/sync_repo_interfaces.dart';
 import '../../application/session_deletion_store.dart';
@@ -521,6 +522,14 @@ ORDER BY $orderBy
           // sessions use insertIfAbsent below.
           await _db.into(_db.chatSessions).insert(_toCompanion(session));
           return;
+        }
+        if (SessionBranchIdentity.forkInstanceFromJson(
+              existing.sessionVarsJson,
+            ) !=
+            SessionBranchIdentity.validateForkInstance(
+              session.sessionVars[SessionBranchIdentity.forkInstanceKey],
+            )) {
+          throw StateError('Conflicting chat fork identity');
         }
         final storage = await _messageStorage.load(existing);
         if (!storage.isRowBacked) {
@@ -1605,6 +1614,10 @@ ORDER BY $orderBy
 
       final current = _decodeJsonMap(row.sessionVarsJson);
       final updated = update(Map<String, dynamic>.from(current));
+      final forkKey = SessionBranchIdentity.forkInstanceKey;
+      if (updated[forkKey] != current[forkKey]) {
+        throw StateError('Cannot change a chat fork identity');
+      }
       await (_db.update(
         _db.chatSessions,
       )..where((t) => t.sessionId.equals(sessionId))).write(
@@ -1654,9 +1667,11 @@ ORDER BY $orderBy
     if (removed.isEmpty && changed.isEmpty) return raw;
     final vars = _decodeJsonMap(raw);
     for (final key in removed) {
+      if (key == SessionBranchIdentity.forkInstanceKey) continue;
       vars.remove(key);
     }
     for (final entry in changed) {
+      if (entry.key == SessionBranchIdentity.forkInstanceKey) continue;
       vars[entry.key] = entry.value;
     }
     return vars.isEmpty ? null : jsonEncode(vars);

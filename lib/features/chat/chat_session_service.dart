@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/db/repositories/memory_event_registry_repo.dart';
 import '../../core/models/character.dart';
 import '../../core/models/chat_message.dart';
 import '../../core/models/persona.dart';
@@ -291,6 +292,8 @@ class ChatSessionService {
       final sessionVars = {
         ...durableSource.sessionVars,
         'branchedAt': DateTime.now().millisecondsSinceEpoch.toString(),
+        SessionBranchIdentity.forkInstanceKey:
+            SessionBranchIdentity.newForkInstance(),
       };
       // A branch only needs a card of its own once the Card Rewriter can have
       // moved this session's card away from the character it points at. With
@@ -317,12 +320,16 @@ class ChatSessionService {
             retainedMessages: retainedMessages,
             sessionVars: sessionVars,
           );
-      final branchVars = SessionBranchIdentity.childSessionVars(
-        parentSessionVars: durableSource.sessionVars,
-        parentSessionId: durableSource.id,
-        branchSessionId: branch.id,
-        forkMessage: durableSource.messages[durableIndex],
-      );
+      final branchVars = {
+        ...SessionBranchIdentity.childSessionVars(
+          parentSessionVars: durableSource.sessionVars,
+          parentSessionId: durableSource.id,
+          branchSessionId: branch.id,
+          forkMessage: durableSource.messages[durableIndex],
+        ),
+        SessionBranchIdentity.forkInstanceKey:
+            sessionVars[SessionBranchIdentity.forkInstanceKey]!,
+      };
       await repo.updateSessionVarsJson(
         branch.id,
         (vars) => {...vars, ...branchVars},
@@ -345,6 +352,12 @@ class ChatSessionService {
             fromSessionId: current.id,
             toSessionId: branch.id,
             messageIds: messageIds,
+          );
+      await _ref
+          .read(memoryEventRegistryRepoProvider)
+          .copyAcceptedForForkInTransaction(
+            parent: durableSource,
+            child: branch.copyWith(sessionVars: branchVars),
           );
       await _ref
           .read(studioConfigRepoProvider)

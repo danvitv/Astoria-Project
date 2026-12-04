@@ -104,12 +104,12 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test(
-    'fresh v148 has every declared index and the historical capture contract',
+    'fresh schema has every declared index and the historical capture contract',
     () async {
       final db = _memoryDb();
       addTearDown(db.close);
       final entities = await _integrityEntities(db);
-      expect(db.schemaVersion, 148);
+      expect(db.schemaVersion, 149);
       expect(db.allTables, hasLength(77));
       expect(
         entities.keys,
@@ -120,6 +120,42 @@ void main() {
         ),
       );
       await _assertCaptureContract(db);
+    },
+  );
+
+  test(
+    'v148 accepted registry rows gain nullable fork evidence without backfill',
+    () async {
+      final dir = _fixtureDirectory('astoria_v149_');
+      final file = File('${dir.path}/fixture.db');
+      addTearDown(() => dir.delete(recursive: true));
+      final old = AppDatabase.forTesting(NativeDatabase(file));
+      await old.customSelect('SELECT 1').get();
+      await old.customStatement(
+        'ALTER TABLE memory_event_rows DROP COLUMN fork_evidence_json',
+      );
+      await old.customStatement(
+        'ALTER TABLE memory_event_link_rows DROP COLUMN fork_evidence_json',
+      );
+      await old.customStatement(
+        "INSERT INTO memory_event_rows (id, session_id, branch_id, kind, description, state, accepted_at, created_at) VALUES ('event', 'chat', 'chat', 'promise', 'A promise', 'open', 1, 1)",
+      );
+      await old.customStatement(
+        "INSERT INTO memory_event_link_rows (id, session_id, branch_id, from_event_id, to_event_id, relation, accepted_at) VALUES ('link', 'chat', 'chat', 'event', 'other', 'confirms', 1)",
+      );
+      await old.customStatement('PRAGMA user_version = 148');
+      await old.close();
+
+      final upgraded = AppDatabase.forTesting(NativeDatabase(file));
+      addTearDown(upgraded.close);
+      final event = await upgraded.select(upgraded.memoryEventRows).getSingle();
+      final link = await upgraded
+          .select(upgraded.memoryEventLinkRows)
+          .getSingle();
+      expect(event.id, 'event');
+      expect(event.forkEvidenceJson, isNull);
+      expect(link.id, 'link');
+      expect(link.forkEvidenceJson, isNull);
     },
   );
 
@@ -157,7 +193,7 @@ void main() {
       expect(
         (await upgraded.customSelect('PRAGMA user_version').getSingle())
             .read<int>('user_version'),
-        148,
+        upgraded.schemaVersion,
       );
       expect(
         (await upgraded

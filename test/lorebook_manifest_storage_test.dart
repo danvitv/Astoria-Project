@@ -613,7 +613,7 @@ void main() {
     expect(
       (await upgraded.customSelect('PRAGMA user_version').getSingle())
           .read<int>('user_version'),
-      148,
+      149,
     );
     expect(
       await upgraded.customSelect(

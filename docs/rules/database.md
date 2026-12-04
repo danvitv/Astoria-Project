@@ -104,7 +104,7 @@ integrity helpers are split into these `app_db.dart` parts:
 All schema changes must update the registration/migration path in
 `app_db.dart`. Bump the schema version and add a guarded `from -> to` migration
 step; never modify existing column types without a migration. The current
-schema is **v148**. The full declared-index and integrity-trigger pass introduced
+schema is **v149**. The full declared-index and integrity-trigger pass introduced
 in v136 still runs after all historical upgrade steps
 (also after fresh creation). Required unique-index creation fails closed on
 duplicates or other SQL/storage errors; it never silently skips enforcement.
@@ -264,6 +264,8 @@ Selected migration history (the upgrade parts are authoritative):
   lifecycle without rewriting transcripts during schema upgrade.
 - v147: adds compact reconciliation state storage, checkpoints and transitions.
 - v148: adds content-addressed lorebook entry snapshots for manifest evidence.
+- v149: adds nullable fork evidence to accepted Memory event and link rows.
+  Existing rows keep their local status and are not backfilled for inheritance.
 
 Character `depthPrompt` / depth / role and `world` round-trip through the V2
 `extensions.depth_prompt` and `extensions.world` keys, not dedicated columns.

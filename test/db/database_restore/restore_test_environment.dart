@@ -7,5 +7,5 @@ final restoreTestScratchPath = Directory.systemTemp.resolveSymbolicLinksSync();
 Directory get restoreTestScratchRoot => Directory(restoreTestScratchPath);
 
 // Keep exact expectations independent of the compiled database under test.
-const restoreTestSchemaVersion = 148;
+const restoreTestSchemaVersion = 149;
 const restoreTestTableCount = 77;

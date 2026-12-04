@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'chat_message.dart';
 
@@ -17,6 +18,30 @@ final class SessionBranchIdentity {
   static const rootSessionIdKey = '__memoryBranchRootSessionId';
   static const parentSessionIdKey = '__memoryBranchParentSessionId';
   static const forkStampKey = '__memoryBranchForkStamp';
+  static const forkInstanceKey = '__memoryBranchForkInstance';
+
+  static String newForkInstance() {
+    final random = Random.secure();
+    return List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
+  static String? forkInstanceFromJson(String? varsJson) {
+    final vars = varsJson == null || varsJson.isEmpty
+        ? null
+        : jsonDecode(varsJson);
+    return validateForkInstance(vars is Map ? vars[forkInstanceKey] : null);
+  }
+
+  static String? validateForkInstance(Object? value) {
+    if (value == null) return null;
+    if (value is! String || !RegExp(r'^[0-9a-f]{32}$').hasMatch(value)) {
+      throw const FormatException('Invalid fork instance identity');
+    }
+    return value;
+  }
 
   final String branchId;
   final String rootSessionId;

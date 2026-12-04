@@ -300,7 +300,7 @@ void main() {
     expect(harness.transport.calls, 1);
     expect(
       harness.transport.lastMessages!.first['content'],
-      contains('Current story point: day 13 | 23.04.2026 | 17:52'),
+      isNot(contains('23.04.2026')),
     );
     expect(
       harness.transport.lastMessages!.last['content'],
@@ -329,6 +329,18 @@ void main() {
     );
     expect(await harness.eventCount(), 2);
     expect(await harness.linkCount(), 1);
+    expect(
+      (await harness.db.select(harness.db.memoryEventRows).get()).every(
+        (event) => event.forkEvidenceJson != null,
+      ),
+      isTrue,
+    );
+    expect(
+      (await harness.db.select(harness.db.memoryEventLinkRows).get())
+          .single
+          .forkEvidenceJson,
+      isNotNull,
+    );
     expect((await harness.job(job.id))!.status, 'completed');
     expect(
       (await harness.jobRepo.getItems(

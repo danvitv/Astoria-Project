@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 
 import '../../application/sync_repo_interfaces.dart';
 import '../../models/memory_source_manifest.dart';
+import '../../models/session_branch_identity.dart';
 import '../../utils/time_helpers.dart';
 import '../app_db.dart';
 import 'memory_event_registry_repo.dart';
@@ -111,66 +112,77 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
   }
 
   @override
-  Future<Map<String, dynamic>?> getBySessionId(String sessionId) =>
-      db.transaction(() async {
-        final events =
-            await (db.select(db.memoryEventRows)
-                  ..where((row) => row.sessionId.equals(sessionId))
-                  ..orderBy([(row) => OrderingTerm.asc(row.id)]))
-                .get();
-        if (events.isEmpty) return null;
-        final sources =
-            await (db.select(db.memoryEventSourceRows)
-                  ..where((row) => row.sessionId.equals(sessionId))
-                  ..orderBy([(row) => OrderingTerm.asc(row.id)]))
-                .get();
-        final links =
-            await (db.select(db.memoryEventLinkRows)
-                  ..where((row) => row.sessionId.equals(sessionId))
-                  ..orderBy([(row) => OrderingTerm.asc(row.id)]))
-                .get();
-        final invalidations =
-            await (db.select(db.memoryEventInvalidationRows)
-                  ..where((row) => row.sessionId.equals(sessionId))
-                  ..orderBy([
-                    (row) => OrderingTerm.asc(row.targetType),
-                    (row) => OrderingTerm.asc(row.targetId),
-                    (row) => OrderingTerm.asc(row.reason),
-                  ]))
-                .get();
-        return {
-          '__memoryEventRegistry': true,
-          'schemaVersion': 1,
-          'sessionId': sessionId,
-          'events': events.map((row) => row.toJson()).toList(),
-          'sources': sources.map((row) => row.toJson()).toList(),
-          'links': links.map((row) => row.toJson()).toList(),
-          // Drift's local auto-increment key has no cross-device identity. The
-          // DB unique tuple below is the portable append-only identity.
-          'invalidations': invalidations
-              .map(
-                (row) => {
-                  'sessionId': row.sessionId,
-                  'branchId': row.branchId,
-                  'targetType': row.targetType,
-                  'targetId': row.targetId,
-                  'causeMemoryEntryId': row.causeMemoryEntryId,
-                  'reason': row.reason,
-                  'createdAt': row.createdAt,
-                },
-              )
-              .toList(),
-        };
-      });
+  Future<Map<String, dynamic>?> getBySessionId(
+    String sessionId,
+  ) => db.transaction(() async {
+    final events =
+        await (db.select(db.memoryEventRows)
+              ..where((row) => row.sessionId.equals(sessionId))
+              ..orderBy([(row) => OrderingTerm.asc(row.id)]))
+            .get();
+    if (events.isEmpty) return null;
+    final owner = await (db.select(
+      db.chatSessions,
+    )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
+    final forkInstance = SessionBranchIdentity.forkInstanceFromJson(
+      owner?.sessionVarsJson,
+    );
+    final sources =
+        await (db.select(db.memoryEventSourceRows)
+              ..where((row) => row.sessionId.equals(sessionId))
+              ..orderBy([(row) => OrderingTerm.asc(row.id)]))
+            .get();
+    final links =
+        await (db.select(db.memoryEventLinkRows)
+              ..where((row) => row.sessionId.equals(sessionId))
+              ..orderBy([(row) => OrderingTerm.asc(row.id)]))
+            .get();
+    final invalidations =
+        await (db.select(db.memoryEventInvalidationRows)
+              ..where((row) => row.sessionId.equals(sessionId))
+              ..orderBy([
+                (row) => OrderingTerm.asc(row.targetType),
+                (row) => OrderingTerm.asc(row.targetId),
+                (row) => OrderingTerm.asc(row.reason),
+              ]))
+            .get();
+    return {
+      '__memoryEventRegistry': true,
+      'schemaVersion': forkInstance == null ? 1 : 2,
+      'sessionId': sessionId,
+      'forkInstance': ?forkInstance,
+      'events': events.map((row) => _portableEvidence(row.toJson())).toList(),
+      'sources': sources.map((row) => row.toJson()).toList(),
+      'links': links.map((row) => _portableEvidence(row.toJson())).toList(),
+      // Drift's local auto-increment key has no cross-device identity. The
+      // DB unique tuple below is the portable append-only identity.
+      'invalidations': invalidations
+          .map(
+            (row) => {
+              'sessionId': row.sessionId,
+              'branchId': row.branchId,
+              'targetType': row.targetType,
+              'targetId': row.targetId,
+              'causeMemoryEntryId': row.causeMemoryEntryId,
+              'reason': row.reason,
+              'createdAt': row.createdAt,
+            },
+          )
+          .toList(),
+    };
+  });
 
   @override
   Future<Map<String, dynamic>> mergeBySessionId(
     String sessionId,
     Map<String, dynamic> data,
   ) async {
+    final incomingFork = SessionBranchIdentity.validateForkInstance(
+      data['forkInstance'],
+    );
     if (sessionId.isEmpty ||
         data['__memoryEventRegistry'] != true ||
-        data['schemaVersion'] != 1 ||
+        data['schemaVersion'] != (incomingFork == null ? 1 : 2) ||
         data['sessionId'] != sessionId) {
       throw const FormatException('Invalid memory event registry payload');
     }
@@ -190,6 +202,10 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
       )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
       if (owner == null) {
         throw StateError('Memory event registry has no owning chat');
+      }
+      if (SessionBranchIdentity.forkInstanceFromJson(owner.sessionVarsJson) !=
+          incomingFork) {
+        throw StateError('Conflicting memory registry fork identity');
       }
       final resolved = await _resolveLegacyEventCollisions(
         events: events,
@@ -735,9 +751,17 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
 
   static Map<String, dynamic> _eventSemanticJson(MemoryEventRow event) =>
       Map<String, dynamic>.from(event.toJson())
+        ..removeWhere(
+          (key, value) => key == 'forkEvidenceJson' && value == null,
+        )
         ..remove('acceptedAt')
         ..remove('acceptedBy')
         ..remove('createdAt');
+
+  static Map<String, dynamic> _portableEvidence(Map<String, dynamic> json) =>
+      json..removeWhere(
+        (key, value) => key == 'forkEvidenceJson' && value == null,
+      );
 
   static void _verifyLink(
     MemoryEventLinkRow? existing,

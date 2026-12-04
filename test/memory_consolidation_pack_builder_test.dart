@@ -250,11 +250,29 @@ void main() {
     ]);
   });
 
-  test('does not include an obligation whose source became stale', () async {
+  test('does not include an obligation if even one source is stale', () async {
     final requested = entry('requested');
     final obligation = entry('obligation');
-    await seedBook([requested, obligation]);
-    await acceptOpenEvent(obligation, 'event-open');
+    final otherSource = entry('other-source');
+    await seedBook([requested, obligation, otherSource]);
+    expect(
+      await registry.accept(
+        event: MemoryEventInput(
+          id: 'event-open',
+          sessionId: 'session-1',
+          branchId: 'session-1',
+          kind: 'promise',
+          description: 'This fact needs both sources.',
+          state: 'open',
+          sources: [
+            sourceFor(obligation, 'event-open-obligation'),
+            sourceFor(otherSource, 'event-open-other'),
+          ],
+        ),
+        isCurrent: () => true,
+      ),
+      isTrue,
+    );
 
     final invalidatedManifest = obligation.sourceManifest!.invalidate();
     final staleRevision = obligation.revisions.single.copyWith(
@@ -269,7 +287,13 @@ void main() {
     )..where((row) => row.sessionId.equals('session-1'))).write(
       MemoryBookRowsCompanion(
         entriesJson: Value(
-          jsonEncode([requested, stale].map((item) => item.toJson()).toList()),
+          jsonEncode(
+            [
+              requested,
+              stale,
+              otherSource,
+            ].map((item) => item.toJson()).toList(),
+          ),
         ),
       ),
     );

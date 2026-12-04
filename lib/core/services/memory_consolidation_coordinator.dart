@@ -13,10 +13,15 @@ import 'memory_consolidation_service.dart';
 
 /// One reviewed consolidation run: immutable pack plus its parsed model draft.
 final class MemoryConsolidationDraft {
-  const MemoryConsolidationDraft({required this.pack, required this.response});
+  const MemoryConsolidationDraft({
+    required this.pack,
+    required this.response,
+    this.boundedStoryInput = false,
+  });
 
   final MemoryConsolidationSourcePack pack;
   final MemoryConsolidationResponse response;
+  final bool boundedStoryInput;
 }
 
 /// Coordinates pack creation, network drafting, and explicit reviewed acceptance.
@@ -71,7 +76,13 @@ final class MemoryConsolidationCoordinator {
       isCurrent: isCurrent,
       cancelToken: cancelToken,
     );
-    return MemoryConsolidationDraft(pack: pack, response: response);
+    return MemoryConsolidationDraft(
+      pack: pack,
+      response: response,
+      boundedStoryInput: MemoryConsolidationService.hasBoundedStoryInput(
+        config,
+      ),
+    );
   }
 
   Future<bool> acceptReviewed({
@@ -83,6 +94,7 @@ final class MemoryConsolidationCoordinator {
     pack: draft.pack,
     isCurrent: isCurrent,
     acceptedBy: acceptedBy,
+    boundedStoryInput: draft.boundedStoryInput,
   );
 
   /// Resolves the same saved/custom MemoryBook source used by draft generation,

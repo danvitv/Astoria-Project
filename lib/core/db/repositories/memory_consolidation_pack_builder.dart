@@ -133,7 +133,7 @@ class MemoryConsolidationPackBuilder {
               .get();
 
     final sourceByEvent = <String, List<MemoryConsolidationSource>>{};
-    final unavailableOpenObligations = <String>{};
+    final incompleteEventIds = <String>{};
     for (final sourceRow in sourceRows) {
       final entry = entries[sourceRow.memoryEntryId];
       final source = _sourceFromRow(
@@ -144,19 +144,28 @@ class MemoryConsolidationPackBuilder {
         history: history,
       );
       if (source == null) {
-        final event = events.firstWhereOrNull(
-          (candidate) => candidate.id == sourceRow.eventId,
-        );
-        if (event != null && _isOpenObligation(event)) {
-          unavailableOpenObligations.add(event.id);
-        }
+        incompleteEventIds.add(sourceRow.eventId);
         continue;
       }
       sourceByEvent.putIfAbsent(sourceRow.eventId, () => []).add(source);
     }
+    for (final event in events) {
+      final sources = sourceByEvent[event.id];
+      if (incompleteEventIds.contains(event.id) ||
+          sources == null ||
+          sources.map((source) => source.memoryEntryId).toSet().length !=
+              sources.length ||
+          !MemoryEventRegistryRepo.boundaryMatchesSources(
+            event,
+            sources.map((source) => source.sourceManifest),
+          )) {
+        sourceByEvent.remove(event.id);
+      }
+    }
 
     final open = events.where(_isOpenObligation).toList();
     final allOpenIds = open.map((event) => event.id).toSet();
+    final unavailableOpenObligations = <String>{};
     final directIds = <String>{};
     for (final link in links) {
       directIds
@@ -313,6 +322,12 @@ class MemoryConsolidationPackBuilder {
       sources: selectedSources,
       candidates: candidates,
       unexaminedOpenObligationIds: unexaminedIds,
+      frozenLinkIds: [
+        for (final link in links)
+          if (selectedEventIds.contains(link.fromEventId) &&
+              selectedEventIds.contains(link.toEventId))
+            link.id,
+      ],
     );
   }
 
@@ -456,7 +471,7 @@ class MemoryConsolidationPackBuilder {
     if (revision == null) return null;
     final manifest = revision.sourceManifest;
     if (manifest == null ||
-        !_validManifest(entry, revision, manifest, sessionId) ||
+        !_validManifest(entry, revision, manifest) ||
         manifest.validate(revision.messageIds, history) !=
             MemorySourceValidity.verified) {
       return null;
@@ -495,7 +510,7 @@ class MemoryConsolidationPackBuilder {
     final manifest = revision.sourceManifest;
     final storedManifest = _decodeManifest(row.sourceManifestJson);
     if (manifest == null ||
-        !_validManifest(entry, revision, manifest, sessionId) ||
+        !_validManifest(entry, revision, manifest) ||
         manifest.validate(revision.messageIds, history) !=
             MemorySourceValidity.verified ||
         storedManifest == null ||
@@ -563,10 +578,9 @@ class MemoryConsolidationPackBuilder {
   static bool _validManifest(
     MemoryEntry entry,
     MemoryEntryRevision revision,
-    MemorySourceManifest? manifest,
-    String sessionId,
+    MemorySourceManifest manifest,
   ) =>
-      manifest != null &&
+      manifest == entry.sourceManifest &&
       manifest.originSessionId.isNotEmpty &&
       !manifest.invalidated &&
       revision.messageIds.length == manifest.messages.length &&

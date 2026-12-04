@@ -11,6 +11,7 @@ import 'package:glaze_flutter/core/models/api_config.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/gallery_entry.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/core/models/session_branch_identity.dart';
 import 'package:glaze_flutter/core/models/lorebook.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
 import 'package:glaze_flutter/core/models/persona.dart';
@@ -2006,6 +2007,68 @@ void main() {
       contains('$cloudBase/memory_event_registry'),
     );
   });
+
+  test(
+    'push and pull refuse a colliding registry owner without replacing data',
+    () async {
+      const id = 'fork-collision';
+      final chat = makeChat(id);
+      final key = SessionBranchIdentity.forkInstanceKey;
+      final source = SyncWorld(
+        memoryEventRegistryStore: FakeMemoryEventRegistryStore(),
+      );
+      await source.chats.put(
+        chat.copyWith(sessionVars: {key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}),
+      );
+      await source.engine.pushEntities(onProgress: (_) {});
+
+      final registry = FakeMemoryEventRegistryStore();
+      final target = SyncWorld(memoryEventRegistryStore: registry);
+      final local = chat.copyWith(
+        sessionVars: {key: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'},
+      );
+      await target.chats.put(local);
+      final localRegistry = fakeMemoryEventRegistry(id, ['local-only']);
+      registry.data[id] = localRegistry;
+      target.cloud.files.addAll(source.cloud.files);
+      final chatPath = cloudPath('chat', id);
+      final cloudBefore = target.cloud.files[chatPath];
+      await expectLater(
+        target.engine.pushEntities(onProgress: (_) {}),
+        throwsStateError,
+      );
+      expect(target.cloud.files[chatPath], cloudBefore);
+
+      // The source now has its own registry, and both chats still share their
+      // routing ID and metadata hash despite different fork instances.
+      final chatEntry = (SyncManifest.fromJson(
+        jsonDecode(source.cloud.files[cloudPath('manifest', 'manifest')]!)
+            as Map<String, dynamic>,
+      )).entries[entryKey('chat', id)]!;
+      final remoteRegistry = fakeMemoryEventRegistry(id, ['remote-only']);
+      final registryEntry = SyncManifestEntry(
+        type: 'memory_event_registry',
+        id: id,
+        path: cloudPath('memory_event_registry', id),
+        updatedAt: 1000,
+        hash: SyncSerialization.computeSyncHash(remoteRegistry),
+      );
+      target.cloud.files[registryEntry.path] = jsonEncode(remoteRegistry);
+      target.cloud.files[cloudPath('manifest', 'manifest')] = jsonEncode(
+        SyncManifest(
+          deviceId: 'other',
+          createdAt: 1,
+          entries: {chatEntry.key: chatEntry, registryEntry.key: registryEntry},
+        ).toJson(),
+      );
+      await expectLater(
+        target.engine.pullEntities(onProgress: (_) {}, onConflict: (_) {}),
+        throwsStateError,
+      );
+      expect(target.chats.data[id], local);
+      expect(registry.data[id], localRegistry);
+    },
+  );
 
   test('pull imports a memory event registry after its owning chat', () async {
     const sessionId = 'registry-pull-session';

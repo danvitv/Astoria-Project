@@ -464,7 +464,7 @@ void main() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.read<int>('user_version'), 148);
+      expect(version.read<int>('user_version'), upgraded.schemaVersion);
       final indexes =
           (await upgraded
                   .customSelect(

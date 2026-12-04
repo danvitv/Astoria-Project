@@ -8,8 +8,6 @@ import '../db/app_db.dart';
 import '../db/repositories/memory_consolidation_job_repo.dart';
 import '../db/repositories/memory_consolidation_pack_builder.dart';
 import '../db/repositories/memory_event_registry_repo.dart';
-import '../db/repositories/tracker_repo.dart';
-import '../llm/game_time.dart';
 import '../llm/memory_book_api_config_resolver.dart';
 import '../llm/memory_consolidation_batch_planner.dart';
 import '../llm/memory_consolidation_package_parser.dart';
@@ -31,11 +29,13 @@ final class MemoryConsolidationPackageReview {
     required this.jobId,
     required this.pack,
     required this.response,
+    this.boundedStoryInput = false,
   });
 
   final String jobId;
   final MemoryConsolidationSourcePack pack;
   final MemoryConsolidationPackageResponse response;
+  final bool boundedStoryInput;
 }
 
 /// One bounded slice of the initial book scan: the entries that would be
@@ -388,7 +388,6 @@ class MemoryConsolidationBatchService {
     onClaimed?.call(job.id);
     final items = await jobRepo.getItems(job.id);
     MemoryConsolidationSourcePack? requestedPack;
-    GameTimeState? requestedGameTime;
     String? requestedModel;
     String? requestedProtocol;
     int? requestedMaxTokens;
@@ -454,10 +453,6 @@ class MemoryConsolidationBatchService {
       if (!frozen) {
         throw StateError('Lease was lost while freezing the source pack.');
       }
-      final gameTime = GameTimeState.fromTrackers(
-        await TrackerRepo(db).getBySessionId(job.sessionId),
-      );
-      requestedGameTime = gameTime;
       if (!isCurrent() || (beforeRequest != null && !await beforeRequest())) {
         throw StateError(
           'Package sources changed before the model request started.',
@@ -465,7 +460,6 @@ class MemoryConsolidationBatchService {
       }
       final response = await service.generatePackageDraft(
         pack: pack,
-        gameTime: gameTime,
         config: resolved.config,
         maxTokens: maxTokens,
         temperature: temperature,
@@ -481,7 +475,13 @@ class MemoryConsolidationBatchService {
       final saved = await jobRepo.savePackageDraft(
         jobId: job.id,
         ownerId: ownerId,
-        draftJson: _encodeEnvelope(pack, response),
+        draftJson: _encodeEnvelope(
+          pack,
+          response,
+          boundedStoryInput: MemoryConsolidationService.hasBoundedStoryInput(
+            resolved.config,
+          ),
+        ),
       );
       if (!saved) {
         throw StateError('Lease was lost while saving the package draft.');
@@ -496,14 +496,12 @@ class MemoryConsolidationBatchService {
       rethrow;
     } catch (error) {
       if (error is MemoryConsolidationPackageParseFailure &&
-          requestedPack != null &&
-          requestedGameTime != null) {
+          requestedPack != null) {
         await jobRepo.saveFrozenPackage(
           jobId: job.id,
           ownerId: ownerId,
           packJson: _encodeFailureDiagnostics(
             requestedPack,
-            requestedGameTime,
             error,
             model: requestedModel,
             protocol: requestedProtocol,
@@ -546,12 +544,7 @@ class MemoryConsolidationBatchService {
             ))
             .getSingleOrNull();
     if (job == null) return null;
-    final review = _decodeEnvelope(job.id, job.packageDraftJson!);
-    return MemoryConsolidationPackageReview(
-      jobId: job.id,
-      pack: review.pack,
-      response: review.response,
-    );
+    return _decodeEnvelope(job.id, job.packageDraftJson!);
   }
 
   /// Returns a portable local-only diagnostic report for a failed package.
@@ -640,6 +633,7 @@ class MemoryConsolidationBatchService {
             pack: review.pack,
             isCurrent: isCurrent,
             acceptedBy: acceptedBy,
+            boundedStoryInput: review.boundedStoryInput,
           );
           if (!accepted) {
             throw const MemoryConsolidationStaleException();
@@ -706,12 +700,16 @@ class MemoryConsolidationBatchService {
 
   static String _encodeEnvelope(
     MemoryConsolidationSourcePack pack,
-    MemoryConsolidationPackageResponse response,
-  ) => jsonEncode({'pack': pack.toJson(), 'response': response.toStrictJson()});
+    MemoryConsolidationPackageResponse response, {
+    required bool boundedStoryInput,
+  }) => jsonEncode({
+    'pack': pack.toJson(includeLocalEvidence: true),
+    'response': response.toStrictJson(),
+    if (boundedStoryInput) 'boundedStoryInputVersion': 1,
+  });
 
   static String _encodeFailureDiagnostics(
     MemoryConsolidationSourcePack pack,
-    GameTimeState gameTime,
     MemoryConsolidationPackageParseFailure failure, {
     required String? model,
     required String? protocol,
@@ -730,10 +728,7 @@ class MemoryConsolidationBatchService {
       'temperature': temperature,
       'timeoutMs': timeoutMs,
     },
-    'requestMessages': MemoryConsolidationService.buildPackageMessages(
-      pack,
-      gameTime: gameTime,
-    ),
+    'requestMessages': MemoryConsolidationService.buildPackageMessages(pack),
     'pack': pack.toJson(),
     'rawResponse': failure.rawResponse,
     'error': {
@@ -768,6 +763,7 @@ class MemoryConsolidationBatchService {
       jobId: jobId,
       pack: pack,
       response: response,
+      boundedStoryInput: envelope['boundedStoryInputVersion'] == 1,
     );
   }
 }

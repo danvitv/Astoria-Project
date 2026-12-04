@@ -325,7 +325,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 148;
+  int get schemaVersion => 149;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -380,6 +380,23 @@ class AppDatabase extends _$AppDatabase {
       await _upgradeV145(m, from);
       await _upgradeV147(m, from);
       await _upgradeV148(m, from);
+      if (from < 149) {
+        for (final table in <TableInfo<Table, Object?>>[
+          memoryEventRows,
+          memoryEventLinkRows,
+        ]) {
+          final columns = await customSelect(
+            'PRAGMA table_info(${table.actualTableName})',
+          ).get();
+          if (!columns.any(
+            (row) => row.read<String>('name') == 'fork_evidence_json',
+          )) {
+            await customStatement(
+              'ALTER TABLE ${table.actualTableName} ADD COLUMN fork_evidence_json TEXT',
+            );
+          }
+        }
+      }
       if (from < 146) await _installChatMessageStagingLifecycle();
       // Local v136 repairs missing indexes/triggers and replaces the request
       // capture trigger. Only install current-schema integrity after all

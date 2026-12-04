@@ -141,6 +141,7 @@ class MemoryConsolidationSourcePack {
   final List<MemoryConsolidationSource> sources;
   final List<MemoryConsolidationEventCandidate> candidates;
   final List<String> unexaminedOpenObligationIds;
+  final List<String>? frozenLinkIds;
 
   MemoryConsolidationSourcePack({
     required this.packId,
@@ -151,11 +152,15 @@ class MemoryConsolidationSourcePack {
     required List<MemoryConsolidationSource> sources,
     required List<MemoryConsolidationEventCandidate> candidates,
     required List<String> unexaminedOpenObligationIds,
+    List<String>? frozenLinkIds,
   }) : proposedEventIds = List.unmodifiable(
          proposedEventIds ?? [proposedEventId],
        ),
        sources = List.unmodifiable(sources),
        candidates = List.unmodifiable(candidates),
+       frozenLinkIds = frozenLinkIds == null
+           ? null
+           : List.unmodifiable(frozenLinkIds),
        unexaminedOpenObligationIds = List.unmodifiable(
          unexaminedOpenObligationIds,
        );
@@ -182,9 +187,10 @@ class MemoryConsolidationSourcePack {
         ],
         unexaminedOpenObligationIds:
             (json['unexaminedOpenObligationIds'] as List).cast<String>(),
+        frozenLinkIds: (json['frozenLinkIds'] as List?)?.cast<String>(),
       );
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeLocalEvidence = false}) => {
     'packId': packId,
     'sessionId': sessionId,
     'branchId': branchId,
@@ -197,6 +203,8 @@ class MemoryConsolidationSourcePack {
     'sources': sources.map((source) => source.toJson()).toList(),
     'candidates': candidates.map((candidate) => candidate.toJson()).toList(),
     'unexaminedOpenObligationIds': unexaminedOpenObligationIds,
+    if (includeLocalEvidence && frozenLinkIds != null)
+      'frozenLinkIds': frozenLinkIds,
   };
 
   String toJsonString() => jsonEncode(toJson());

@@ -28,6 +28,7 @@ import '../../../core/models/memory_book.dart';
 import '../../../core/models/persona.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/models/chat_session_content.dart';
+import '../../../core/models/session_branch_identity.dart';
 import '../../../core/models/tracker_snapshot.dart';
 import '../../../core/models/lorebook.dart';
 import '../../../core/models/api_config.dart';
@@ -268,11 +269,22 @@ class SyncEngine {
     // merge any cloud-only history before computing the final manifest; a
     // local prefix must not replace a longer cloud history.
     await _mergeCloudRewriteJobHistory(cloudManifest);
-    await _mergeCloudMemoryEventRegistry(cloudManifest, previousManifest);
     onProgress(const SyncProgress(message: 'Building sync manifest...'));
     var localManifest = await _read(
       () => _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
     );
+    if (cloudManifest != null) {
+      await _verifyRegistryForkOwners(
+        localManifest,
+        cloudManifest,
+        localManifest.entries.values,
+      );
+      await _mergeCloudMemoryEventRegistry(cloudManifest, previousManifest);
+      // The registry union can change the aggregate hash used for upload.
+      localManifest = await _read(
+        () => _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
+      );
+    }
     if (cloudManifest != null) {
       for (final key in localManifest.trackerSnapshotRestoreHashes.keys) {
         final snapshot = localManifest.entries[key];
@@ -1114,6 +1126,11 @@ class SyncEngine {
       ],
     ],
     () async {
+      await _verifyRegistryForkOwners(
+        localManifest,
+        cloudManifest,
+        pullEntries,
+      );
       final appliedEntries = <SyncManifestEntry>[];
       final deletedCloudChats = {
         for (final entry in cloudManifest.entries.values)
@@ -3117,8 +3134,9 @@ class SyncEngine {
     )).map((session) => session.sessionId).toSet();
     for (final entry in cloudManifest.entries.values) {
       if (entry.type != 'rewrite_job_history' || entry.deleted) continue;
-      if (await _read(() => _manifestBuilder.isDeleted('chat', entry.id)))
+      if (await _read(() => _manifestBuilder.isDeleted('chat', entry.id))) {
         continue;
+      }
       final chatEntry = cloudManifest.entries[entryKey('chat', entry.id)];
       if (chatEntry == null || chatEntry.deleted) {
         continue;
@@ -3211,6 +3229,53 @@ class SyncEngine {
       await _commit(() async {
         await store.mergeBySessionId(entry.id, cloudData);
       });
+    }
+  }
+
+  // The routing ID alone is insufficient for a fork, including when one side
+  // lacks a registry. Verify both owners before changing either chat's data.
+  Future<void> _verifyRegistryForkOwners(
+    SyncManifest local,
+    SyncManifest cloud,
+    Iterable<SyncManifestEntry> changed,
+  ) async {
+    if (_memoryEventRegistryStore == null) return;
+    final ids = {
+      for (final entry in changed)
+        if (entry.type == 'chat' ||
+            entry.type == 'memory_book' ||
+            entry.type == 'memory_event_registry')
+          entry.id,
+    };
+    for (final id in ids) {
+      final registryKey = entryKey('memory_event_registry', id);
+      if (local.entries[registryKey] == null &&
+          cloud.entries[registryKey] == null) {
+        continue;
+      }
+      final chatKey = entryKey('chat', id);
+      final remoteChat = cloud.entries[chatKey];
+      if (remoteChat == null ||
+          remoteChat.deleted ||
+          local.entries[chatKey]?.deleted != false) {
+        continue;
+      }
+      final localChat = await _read(() => _chatRepo.getById(id));
+      if (localChat == null) continue;
+      final remoteData = await SyncSerialization.readRequiredCloudEntity(
+        _adapter,
+        remoteChat,
+      );
+      final remoteVars = remoteData['sessionVars'];
+      final key = SessionBranchIdentity.forkInstanceKey;
+      if (SessionBranchIdentity.validateForkInstance(
+            localChat.sessionVars[key],
+          ) !=
+          SessionBranchIdentity.validateForkInstance(
+            remoteVars is Map ? remoteVars[key] : null,
+          )) {
+        throw StateError('Conflicting cloud chat fork identity: $id');
+      }
     }
   }
 
@@ -3408,8 +3473,9 @@ final class _SyncWorkflowPreferences implements SharedPreferences {
     }
     await _commit(() async {
       _check();
-      if (!await action())
+      if (!await action()) {
         throw StateError('Cloud preference write not acknowledged');
+      }
     });
     return true;
   }
