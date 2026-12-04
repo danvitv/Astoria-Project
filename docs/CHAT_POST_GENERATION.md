@@ -1,5 +1,17 @@
 # Chat post-generation: background Card Evolution
 
+## Ledger lifecycle report
+
+For a disposable database, run
+`dart run tool/ledger_lifecycle_report.dart <sqlite-copy> <session-id>`.
+The report uses persisted fact IDs plus versioned session-scoped slot IDs.
+It lists exact duplicates only when assertion and provenance match, and
+replacements only when the explicit predecessor chain is unambiguous. For
+commitments, it reports explicit narrative states separately from stored row
+lifecycle; legacy prose stays unresolved. The tool opens SQLite read-only and
+does not propose deletions. Synthetic database checks covered the report and
+unchanged database bytes. Ledger token budgeting is unchanged.
+
 ## Foreground and background boundaries
 
 The foreground chat pipeline still awaits canonical work: reconciliation (when
