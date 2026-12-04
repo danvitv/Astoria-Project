@@ -1,19 +1,24 @@
 # Cloud sync payload transport
 
-Large reconciliation journals use transport pages, not a new repository schema.
-Runs, effects, lorebook evidence, collector boundaries and writer claims retain
-their exact data/hashes. Manifest fingerprints remain those of the virtual
-uncompressed schema-2 JSON, encoded incrementally in the original key/row order.
+Reconciliation journals keep the exact runs, effects, lorebook evidence,
+collector boundaries and writer claims. The current paged store exports logical
+schema 3: it can carry full effects or compact checkpoints and transitions.
+Its incremental manifest fingerprint projects those forms to the same effect
+identity. Journal schema, transport envelope version, and sync manifest version
+are separate version numbers.
+The current sync manifest version is 18, which added accepted Memory event
+registry facts; the snapshot recovery below was introduced in version 17.
 
 ## File and memory budgets
 
 - Every physical JSON file retains the **30 MiB UTF-8** physical-file limit.
-- Chats below 512 KiB retain plain JSON. Larger chats use `__syncPayload`
+- Chats and tracker snapshot collections below 512 KiB use plain JSON. At or
+  above that threshold they use `__syncPayload`
   version 1 / `gzip+base64-chunks`, with a **128 MiB** decoded JSON budget.
   Gzip compression runs off the UI isolate. Each compressed part is at most **768 KiB**
   (at most **1 MiB** base64), with at most 256 parts. All original messages,
   reasoning, Studio outputs and swipe variants survive the transport round trip.
-- Reconciliation journals below 512 KiB retain their plain JSON wire format.
+- Reconciliation journals below 512 KiB use plain JSON in their journal schema.
 - Larger journals use `__syncPayload` version 2 / `gzip+base64-pages`.
   Each independently compressed page decodes to at most **512 KiB**; its base64
   cloud file is below **1 MiB**. A record may span multiple physical pages.
@@ -74,10 +79,10 @@ verification and application separately. A downloaded page is counted only
 after size/hash/decompression checks and its private staging write complete;
 the journal task remains incomplete until the verified source is applied.
 Pull finalization likewise labels rebuilding the local manifest, verifying
-anchors and saving the accepted manifest. Rebuilding still fingerprints all
-local journals; this optimization does not add a cross-sync fingerprint cache
-or incremental change tracking. The full entity counter counts applied tasks,
-not completion of this final local pass.
+anchors and saving the accepted manifest. The final manifest build still runs;
+its reconciliation slice can reuse unchanged fingerprints from the persistent
+SQLite index. See [sync performance](SYNC_PERFORMANCE_PLAN.md). The full entity
+counter counts applied tasks, not completion of this final local pass.
 
 On pull, the reader validates all descriptors before any page request, loads
 and decompresses one bounded page at a time to private temporary files, then
@@ -128,22 +133,45 @@ changed pages. There is no DB migration or wire format change, and this is still
 a full staged journal verification/merge, not per-record delta sync or a cached
 local manifest fingerprint.
 
-Old pages are retained during ordinary pushes because concurrent readers may
-hold older indexes. An owning reconciliation tombstone or full cloud wipe removes
-its pages. An owning chat tombstone removes its `.parts` directory. Safe garbage
-collection of superseded versions is not implemented.
+### Cloud page cleanup
+
+Paged publication protects pages referenced by the new and previous indexes.
+Best-effort cleanup deletes at most 100 unreferenced `.b64` files per publication
+with a 250 ms pause between deletions. The provider must report a modification
+timestamp at least an hour old; missing or future timestamps keep the page.
+Small plain publications protect a preceding paged root; some providers skip
+listing for plain roots to avoid creating empty folders. This does not guarantee
+that every superseded page will be reclaimed. When replacing a live cloud
+entry with a tombstone, push attempts to remove the journal's `.pages` and
+`.parts` or the chat's `.parts`. This is best-effort; tracker snapshot tombstones
+do not currently clean up their chunk directories.
+
+## Chat deletion, restoration, and missing journals
+
+Push retains an explicit chat tombstone in the cloud manifest. A pull that
+accepts it deletes through the local session cascade before importing surviving
+data. If a local edit keeps the deletion in conflict, dependent entries must
+not delete or replace local history independently. A device with a surviving
+chat can push it before accepting the deletion; its journal publishes under
+its actual local fingerprint, even if comparison used an older accepted hash.
+
+A missing root without a tombstone is a repair case. When listing confirms the
+file is absent, a matching local fingerprint can repair it. A differing local
+journal that only compares equal through an accepted cloud hash cannot repair
+or trigger compact republication under that hash; sync reports the verified
+missing file instead.
 
 ## Compatibility and deployment
 
-Updated readers accept existing plain JSON and the new staged page encoding.
+Updated readers accept plain and paged journals in supported schemas 1–3.
 Portable gzip headers and retained legacy page descriptors use the same version-2
 index; existing paged readers can read both without a schema upgrade.
-The bounded-map transport also accepts version-1 gzip/chunk envelopes for chats
-and reconciliation compatibility adapters. No database schema migration or
-history replay is needed. **Update both phone and PC before syncing compressed
-chats or large paged journals**: old app builds cannot decode them. Small chats
-and journals retain their old wire format. Failed/corrupt chat downloads do not
-write a conversation or accept its cloud manifest entry.
+The bounded-map transport also accepts version-1 gzip/chunk envelopes for chats,
+tracker snapshots, and reconciliation compatibility adapters. Transport support
+does not require a separate database migration. **Update both phone and PC before
+syncing:** old builds may not support chunked payloads, paged journals, or journal
+schema 3 (even in plain JSON). Failed/corrupt chat downloads do not write a
+conversation or accept its cloud manifest entry.
 
 For a phone whose push stopped at the old payload limit, install updated builds,
 push from the phone owning the latest history, then pull on PC. Do not overwrite
@@ -164,9 +192,10 @@ known truncated aggregate over complete cloud history. A normal pull retries it
 once, after any owning chat import. Authored snapshot edits or unsafe owner states
 do not trigger automatic replacement. Successful repair clears the marker even
 if harmless normalization remains; failures leave it pending.
-If an unchanged local owner has advanced or been deleted in cloud while repair
-is pending, push stops before publishing files and requires pull first. Protecting
-only snapshots while publishing an older owning chat would truncate history again.
+If the cloud owner has advanced while the local chat is unchanged and repair is
+pending, push stops before publishing files and requires pull first. An explicit
+cloud chat deletion follows the push-first restoration rules above; a pending
+repair does not authorize publishing a known truncated snapshot collection.
 
 Production replacement validates rows before deletion and runs delete/inserts in
 one transaction, with exact snapshot/chat compare-and-swap and ownership checks

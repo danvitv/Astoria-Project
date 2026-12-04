@@ -16,6 +16,13 @@ Run date: 2026-09-21, against `https://datacat.run/api/client/v1`.
 Credentials: Client ID only (`dca_…`). No developer token.
 Method: `curl` + Node for JSON. Browser: Playwright/Chromium (for the Turnstile step).
 
+This is a historical observation log. App behavior described in the findings
+is from the time of those runs. The current client accepts 409 and 428 as
+pending during lease exchange and sends the installation ID on protected card
+and avatar requests. See [verification](../../lib/features/catalog/services/datacat/datacat_verification.dart),
+[error handling](../../lib/features/catalog/services/datacat/datacat_errors.dart),
+and [protected transfers](../../lib/features/catalog/services/datacat/datacat_cards.dart).
+
 ## TL;DR — the blocking items
 
 | Question | Live answer | Code impact |

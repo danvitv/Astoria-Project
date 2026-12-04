@@ -639,9 +639,10 @@ non-English text. Reference for a future LLM-based approach:
 ## 4c. Tracker Snapshot Rollback Invariants
 
 The tracker snapshot system provides per-agent-swipe rollback for canonical
-tracker state written by Studio Ledger.
+tracker state written by Studio Ledger. Historical snapshots can remain valid
+without being eligible to drive live canon.
 
-### INV-TS1: Snapshots are write-once; rollback is emergent ✅ ENFORCED (Phase 1-4)
+### INV-TS1: Snapshot rollback resolves the retained transcript ✅ ENFORCED
 
 `tracker_snapshots` rows are never updated in place (other than the
 `committed` 0→1 flip via `commit` / `commitLatest`). The only allowed
@@ -650,16 +651,15 @@ writes are:
 - `TrackerSnapshotRepo.upsertTrackers` — insert-or-replace by composite
   PK `(sessionId, messageId, swipeId, agentSwipeId)` after Ledger applies an
   accepted canonical state update.
-- `commit` / `commitLatest` — flip `committed` 0→1 (`ChatNotifier.sendMessage`,
-  Phase 6).
+- `commit` / `commitLatest` — flip `committed` 0→1. Before generation,
+  `ChatNotifier` commits the selected variation's anchor explicitly.
 - Delete methods (`deleteForMessage` / `deleteAnchor` / `deleteBySessionId`).
 
-Selection of the rollback snapshot is **emergent**: deleting the rows for a
-message makes the previous committed snapshot become the new latest.
-`getLatestCommitted` / `getLatestCommittedExcludingMessage`
-return the highest-`createdAt` committed row, which naturally rolls back
-when newer rows are deleted. Applying that selected snapshot to the mutable
-`tracker_rows` materialization is explicit and transactional.
+Chat deletion rollback resolves the latest compatible committed snapshot for
+the retained message prefix, using its active message/swipe anchors, before
+removing invalidated snapshots. Applying that snapshot to the mutable
+`tracker_rows` materialization is explicit and transactional. Generic newest
+by timestamp reads are not a substitute for resolving an exact rollback base.
 
 Code refs: `lib/core/db/repositories/tracker_snapshot_repo.dart`,
 `lib/core/llm/ledger/ledger_turn_committer.dart`,
@@ -672,29 +672,17 @@ and a failed commit restores the pre-delete session in the UI.
 
 ### INV-TS2: Sentinel anchor survives per-message deletes ✅ ENFORCED (Phase 7)
 
-The migration-v51 baseline snapshot lives at the sentinel anchor
-`(messageId='', committed=1)`. `deleteForMessage(messageId)` only deletes
-rows with a non-empty `messageId` — it **must never** drop the sentinel
-anchor. Only `deleteBySessionId` and `deleteByCharacterId` (full-session /
-full-character cleanup) may drop it.
+The migration-v51 baseline snapshot lives at `(messageId='', committed=1)`.
+Per-message cleanup must not supply the sentinel as a deletion target: the
+repository matches the supplied IDs. Whole-session snapshot cleanup, including
+Clear Chat, may remove the baseline.
 
-This guarantees legacy sessions (migrated from `tracker_rows` in v51)
-always have a baseline snapshot until the session itself is deleted.
+### INV-TS3: Committed snapshots own model-authored tracker state ✅ ENFORCED
 
-Code ref: `TrackerSnapshotRepo.deleteForMessage` in
-`lib/core/db/repositories/tracker_snapshot_repo.dart`: its `where` clause
-filters by `messageId.equals(messageId)` and the
-sentinel anchor has `messageId = ''`, so it is never matched.
-
-### INV-TS3: Read path is snapshot-first with `tracker_rows` fallback ✅ ENFORCED (Phase 3)
-
-The read call sites use `getLatestCommitted` / `getLatest` first and fall back
-to `trackerRepoProvider.getBySessionId` when no snapshot exists. This keeps
-legacy sessions (pre-snapshot, not yet re-saved) working without a forced
-migration of every read.
-
-Studio Ledger reads the effective committed snapshot before applying its next
-typed canonical update; tracker UI reads the same snapshot-backed state.
+`LedgerTrackerLoader` reads model-authored state from committed snapshots and
+merges live `canon_override:*` and `canon_lock:*` rows. Manual controls can be
+newer than the snapshot and take precedence. In the absence of a committed
+snapshot, the loader does not promote uncommitted model rows from `tracker_rows`.
 
 Normal-turn game-clock extraction delegates elapsed-time estimation to the
 model: there is no five-minute cap or numeric-evidence requirement. The prompt
@@ -749,11 +737,14 @@ Code refs: `TrackerSnapshotRepo.copyForSessionBranch` and
 ### INV-TS7: Snapshots are covered by backup + cloud sync ✅ ENFORCED (Phase 8, 9)
 
 `tracker_snapshots` entered the backup format at v5 and remains in the current
-backup whitelist (`backup_exporter.dart`, backup schema v12). It has full cloud
+backup whitelist (`backup_exporter.dart`, backup schema v15). It has full cloud
 sync coverage via
 `SyncTrackerSnapshotStore` + `TrackerSnapshotSyncStore` adapter (Phase 9).
-Session deletes record `SyncDeletionTracker.record('tracker_snapshot',
-sessionId)` so the cloud counterpart is deleted too.
+Session deletes record both chat and tracker-snapshot deletions. The retained
+cloud chat tombstone governs the entire local cascade on pull; child payloads
+cannot apply independently when a conflicting local chat is retained. Post-pull
+consistency preserves historical anchors that still exist, including inactive
+variations, without promoting them to live canon. See [cloud sync](CLOUD_SYNC_PAYLOADS.md).
 
 Code ref: `lib/core/services/backup/backup_exporter.dart:_knownTableNames`,
 `lib/features/cloud_sync/adapters/ext_blocks_sync_stores.dart:TrackerSnapshotSyncStore`,

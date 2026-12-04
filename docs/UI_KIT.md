@@ -1,6 +1,7 @@
 # UI Kit
 
-Glaze has its own widget set in `lib/shared/widgets/`. **Build screens, sheets
+Astoria uses the Glaze widget set in [`lib/shared/widgets/`](../lib/shared/widgets/).
+**Build screens, sheets
 and dialogs out of it — do not reach for the raw Material equivalent when a
 Glaze widget already covers the case.**
 
@@ -157,18 +158,16 @@ battery-saver is on, wraps its child in a `BackdropFilter`.
 Same reasoning applies to `NoiseOverlay` and `GlowRippleOverlay`: they are
 already inside `GlassSurface`, so do not stack another copy on top.
 
-`TopEdgeBlur` (the strip `SheetView` paints over the top of its body) replaces
-its child with a `toImageSync` raster of the whole child and blurs the top of
-it, so **every frame on which the body moves — a scroll, a sheet resize, the
-keyboard sliding in — rasterises the whole surface** to blur its top ~150 px.
-Its fingerprint cache only helps while the content is still. Keep sheet bodies
-off the effect's critical path where you can, and measure with
+`TopEdgeBlur` samples the strip plus a blur margin at reduced resolution,
+rather than rasterizing the entire child. It retains an engine layer and can
+reuse the sample during pure translations when the child content is unchanged.
+Scrolling or changing the sampled content can still trigger a resample. Measure with
 `--dart-define=NO_EDGE_BLUR=true` before blaming anything else for dropped
 frames during an animation.
 
 ## Adding to the kit
 
-Follow `docs/CODE_STYLE.md` § *UI Files*: a private helper widget belongs next
+Follow [Code style: UI files](CODE_STYLE.md#ui-files--only-extract-logic): a private helper widget belongs next
 to its screen. Promote it to `lib/shared/widgets/` only once a **second**
 screen needs it. A widget used by one feature but shared by several files
 inside it goes in that feature's own folder — e.g.
@@ -179,7 +178,7 @@ primitive, and give it a doc comment saying what it replaces and why.
 
 ## Related
 
-- `docs/CODE_STYLE.md` — when to split a UI file, what to extract from it.
-- `docs/ARCHITECTURE.md` § 7 — the theme-preset system `GlassSurface` reads.
-- `CLAUDE.md` § Theme, § Navigation — colour/theme file locations and the
+- [Code style](CODE_STYLE.md) — when to split a UI file, what to extract from it.
+- [Theme system](ARCHITECTURE.md#7-theme-system) — the theme-preset system `GlassSurface` reads.
+- [Project conventions](../CLAUDE.md#code-conventions) — colour/theme file locations and the
   explicit-back-button rule for sub-screens.

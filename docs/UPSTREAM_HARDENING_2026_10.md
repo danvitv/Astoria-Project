@@ -3,6 +3,9 @@
 Astoria adaptations, not a wholesale upstream merge. Source: the merged PR
 diffs in [hydall/Glaze](https://github.com/hydall/Glaze).
 
+This is the October 2026 integration record. Schema and verification counts
+below describe that checkpoint.
+
 ## Included
 
 | Area | Upstream PRs | Astoria adaptation |

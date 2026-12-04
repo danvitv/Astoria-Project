@@ -53,8 +53,9 @@ instructions below. Release artifacts will eventually be published in
   backgrounds, with desktop and mobile layouts.
 - **Local statistics and storage** — chats, characters, presets and related app
   data are stored in a local SQLite database.
-- **Optional sync** — Dropbox and Google Drive integrations can move backups
-  between devices.
+- **Optional sync** — Dropbox and Google Drive can sync supported app data
+  between devices. A separate local backup is useful before a migration or
+  restore; sync also propagates deletions.
 
 Compatibility is practical rather than absolute. Astoria imports and exports
 SillyTavern V2 cards and supports common presets, lorebooks, regex scripts and

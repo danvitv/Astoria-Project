@@ -72,8 +72,10 @@ uses the system browser with PKCE and an app-key-specific callback scheme.
 Client secrets cannot be kept confidential in a shipped app;
 `DROPBOX_APP_SECRET` and `GDRIVE_CLIENT_SECRET` are not needed.
 A new OAuth client requires reconnecting from the sync screen.
-Astoria's Google Drive sync root is `Astoria-dev`; Dropbox uses the `dev`
-subfolder of the app's App folder. Do not commit `.env` or OAuth tokens.
+For `dev`, Google Drive uses `Astoria-dev` and Dropbox uses the `dev` subfolder
+of the app's App folder. For `stable`, Drive uses `Astoria` and Dropbox uses its
+App folder directly. Do not commit `.env` or OAuth tokens. See the
+[cloud sync data contract](CLOUD_SYNC_PAYLOADS.md) for what sync transfers.
 
 For CI, set the corresponding GitHub Actions secrets `DROPBOX_APP_KEY`,
 `DROPBOX_APP_KEY_DEV` if dev has a separate Dropbox app,

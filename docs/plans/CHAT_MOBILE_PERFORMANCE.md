@@ -1,7 +1,9 @@
 # Mobile chat performance: input latency, heat, and battery
 
-Status: synthetic baseline, input/draft optimizations, code audit, and Android
-typing/idle traces completed, 2026-10-04.
+Status: October 2026 synthetic baseline, input/draft optimizations and Android
+typing/idle traces. Repeatable native input-latency, renderer/idle-work and power
+measurements remain open. See [row storage](CHAT_MESSAGE_ROW_STORAGE.md) for later
+large-chat database and prompt measurements.
 Observed symptoms: delayed character insertion/deletion, phone heating, high
 battery use. Code findings below are candidates, not proven device bottlenecks.
 
@@ -111,9 +113,10 @@ existing draft/send race tests, then verify input and power on a device.
   another actual UI state changes. EditableText handles text, cursor,
   composition, and multiline layout. Only actual message text changes schedule
   draft saves; impersonation cancels pending debounce and does not save streams.
-- Draft writes now use one atomic SQL update guarded by session id and
-  `json_array_length(messages_json)`. They return only the draft instead of
-  transferring/scanning/decoding the full chat on the UI isolate. The shared
+- Draft writes use one atomic SQL update guarded by session ID and message count:
+  `chat_message_storage_rows.message_count` for row-backed chats and
+  `json_array_length(messages_json)` for legacy chats. They return only the
+  draft rather than transferring the full chat to the UI isolate. The shared
   write queue and save-epoch/session/count fences remain. Identical in-memory
   drafts still get the durable write but do not publish another ChatState.
 - The app-wide history watcher now selects projected metadata on the DB
@@ -143,8 +146,9 @@ run after these changes, milliseconds:
 | 2000 | Studio / swipes | 27.34 / 78.96 | 2.04 / 2.94 |
 
 For the largest rich chat the save median fell from 103.45 to 27.34 ms; heartbeat
-gap p95 fell from 39.86 to 2.94 ms. SQLite still parses the count and rewrites the
-row off the UI isolate; this is not constant-cost persistence. One small plain
+gap p95 fell from 39.86 to 2.94 ms. These measurements used the then-current
+legacy backend, which still parsed the JSON count and rewrote the session row
+off the UI isolate. One small plain
 case had a 32.48 ms maximum heartbeat outlier, so the result does not imply a
 universal scheduling bound. The independent decode control is still measured
 by the harness but is no longer part of the production draft path.
@@ -221,12 +225,11 @@ These are observed code paths, not a measured attribution of phone power.
    execution to the active chat. Next: controlled slow-script test, then
    single-flight/coalescing per block without losing legitimate ticks.
 2. **Memory vector search loads too broadly.** `MemoryVectorSearcher` loads all
-   `memory_entry` embeddings before filtering the current entry ids. Hashing,
-   vector decoding, and similarity scoring then run on the calling isolate.
-   Lorebook search already selects relevant source ids, but its scoring also
-   needs a CPU benchmark. Next: synthetic entry-count/dimension cases, filtered
-   memory lookup, then isolate scoring if measured. This is preparation-time
-   work, not evidence of an idle loop.
+   `memory_entry` embeddings before filtering the current entry IDs. Candidate
+   preparation (hashing and vector decoding) and scoring now run in worker
+   isolates. Lorebook search already selects relevant source IDs. Next: measure
+   synthetic entry-count/dimension cases and the benefit of filtering memory
+   lookup in SQL. This is preparation-time work, not evidence of an idle loop.
 3. **Image timers ignore battery-saver cadence.** WebView `ImgGenTimer` walks
    rendered message/shadow trees every 100 ms while image generation is active,
    even in battery saver. Text and extension clocks already switch to 1000 ms.
@@ -247,8 +250,8 @@ These are observed code paths, not a measured attribution of phone power.
 6. **Sync is bursty, not continuous polling.** Auto-sync defaults to a full push
    every five eligible messages, with an in-flight guard and foreground lease
    cleanup. Large-library manifest/file work can explain spikes; benchmark it
-   separately when enabled. Danvi reports auto-sync is disabled, so automatic
-   pushes are excluded from candidates for his reported typing/heat symptoms.
+   separately when enabled. Auto-sync was disabled in the reported setup, so
+   automatic pushes were excluded from that typing/heat investigation.
    Update checks are hourly, foreground-aware, and guarded. Catalog
    challenge polling is local to the challenge widget and cancels on disposal.
 

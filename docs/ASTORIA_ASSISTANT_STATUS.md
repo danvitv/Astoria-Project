@@ -1,22 +1,98 @@
 # Astoria Assistant — implementation status
 
+Code baseline reviewed on 2026-12-04: `1d92d376` on `feat/astoria-assistant`.
+See the [remaining product plan](ASTORIA_ASSISTANT_PLAN.md) for open work. This
+review was documentation-only; the test and build results below are from their
+named checkpoints.
+
+## Committed diagnostics
+
+The consented `applicationData` dataset **Retained transport requests and call
+diagnostics** contains **Retained transport and parser outcomes**. Studio
+`recordedStudioRuntime` separates transport completion, post-processing selection,
+and the final Writer's local persistence. Each record describes its own stage.
+
+- `69c1141b`: `post_processing_selection_decision` reports replaced output, retained
+  output after an empty result, or a pipeline blocked after retries were exhausted.
+- `561df327`: `chat_response_commit_outcome` reports committed, rejected or failed
+  local writes for Send, Regenerate and Writer-only retry. The event retains the
+  original final Writer call/attempt identity and is settled when the write outcome
+  is known. Tests cover a local write, stale-anchor refusal, Stop before commit,
+  and the strict recorded-event reader.
+- `5086cb8a`: `chat_continuation_outcome` reports append to the existing message,
+  no usable text, rejection, or write failure. Tests cover durable append, empty
+  output and stale-anchor refusal. Stop's separate partial-save path does not
+  produce this evidence.
+- `db4d28a8`: `studioRecallRouting` records candidate count, packed-fragment count
+  and packing reason, then counts dedicated Recall blocks routed into the Main
+  Writer's constructed request and the subset still matching the packed text.
+  Tests cover packed-but-not-routed and routed cases through the diagnostic reader.
+  This projection contains no Recall text, query terms or excerpt IDs.
+
+Missing records stay unknown. A local write does not prove display, current
+variation selection, or sync. Constructed request facts do not prove provider
+receipt. There is no new source definition or permission for these facts.
+
+Other committed diagnostic slices include ordinary and Studio context budgets,
+exact Studio history selection when emitted, finite provider completion facts,
+and bounded causal assessments shown alongside durable answers and in separately
+approved report snapshots (`fe4c109e` through `486de592`). The preset reference
+catalog (`e388c654`) uses native ordinary/Studio macro and insertion definitions.
+Saved syntax or local estimates do not establish historical expansion or provider
+token use.
+
+## Memory and sync evidence
+
+- **Committed — consolidation queue (`7e2bbe2c`).** In `applicationData` →
+  **Maintenance status** → **Saved Memory consolidation packages**, read local
+  queue status, attempt count, epoch-second timestamps, and an allowlisted reason.
+  Cancellation coverage matches accepted entry, revision and fingerprint in the
+  same session and branch; work beyond the bound is unknown. A saved running item
+  proves neither a live worker nor a sync-induced cancellation.
+- **Committed — accepted event metadata (`1060dbc2`).** The **Accepted Memory event
+  registry sync metadata (no Memory prose)** dataset exposes the local aggregate's finite
+  kind/state/revision, normalized epoch-second timestamps and bounded counts, plus
+  the metadata winner order and collision-preserving merge policy. Collision origin
+  is not persisted. No Memory text, private identifiers, manifests or fingerprints
+  are exposed. A local event does not establish cloud presence or completeness.
+  The queue and registry readers have bounded synthetic Source4 evidence; full
+  model Send and live sync were not verified in those slices.
+- **Working tree only — Cloud sync local status.** The new `applicationData` →
+  **Cloud sync local status (no remote verification)** read samples an already
+  initialized owner. It returns the selected provider, local connection, operation
+  phase, conflict presence and app-wide last recorded sync time (epoch
+  milliseconds). An absent owner yields an unavailable result. The read does not
+  initialize sync, perform a network request, disclose credentials or repair
+  anything. Provider auth validity, per-event cloud presence and remote convergence
+  remain unknown. Working-tree tests cover passive observation, finite Source4
+  projection and stale refusal; full model Send and live providers are unverified.
+- **Committed — ordinary Raw Recall (`3ed2e01f`, `4a8f5d97`).** Preset-based Send
+  separates retrieval, ranking, packing and the actual local Recall block. Recorded
+  ranking facts distinguish lexical-only addition of the preceding assistant reply,
+  overlap via Russian normalization, and provisional lexical admissions below the
+  semantic cutoff. They do not explain why a particular excerpt was included.
+  Under existing read consent, **Raw Recall evidence and captured text** can quote
+  a non-truncated sanitized block only with an exact session/run/call/attempt and
+  recorded position. The device-local **Settings → Advanced → Save Raw Recall text**
+  toggle defaults off for protected saved connections. When on, it retains only the
+  redacted Recall fragment in request history; disabling it stops future capture.
+  Older/missing or ambiguously mapped captures are unavailable. Studio Main Writer
+  routing counts do not offer captured Recall excerpts.
+
+## November 5, 2026 checkpoint and earlier deliveries
+
 The historical small-slice request resumed work after WIP checkpoint `e6260978`.
 The main Rewrite UI path and its 35-case authored native corpus have passing scoped
-evidence; the whole plan remains incomplete. Current review covers documentation
-and bounded tests, not implementation resumption. Historical permissions/results
-apply only to their named continuations.
+evidence. Historical permissions/results apply only to their named continuations.
 
-Updated: 2026-11-05. Active plan: [ASTORIA_ASSISTANT_PLAN.md](ASTORIA_ASSISTANT_PLAN.md).
-
-Current review: all 35 authored Rewrite UI cases have passing serial evidence
-(18 unchanged + five retained Undo + 12 SQL/publication boundaries). Configuration
+The November 5 review recorded passing serial evidence for all 35 authored Rewrite
+UI cases (18 unchanged + five retained Undo + 12 SQL/publication boundaries). Configuration
 tests are not all green: 11 pass, then the direct-core-send protected-model-change
 case fails waiting for the first model signal; fail-fast leaves later cases unrun.
-The handoff records exact scopes and local logs. No product failure is established
+This failure was recorded at `7ec24cab`. No product failure was established
 by that fixture signal failure, and no device/full-plan acceptance is inferred.
 
-Reviewed HEAD is `90adea16`, following `0cd6ff69` and `9538896e`; the neighbor's canon
-and subsequent sync changes are preserved. Astoria checkpoint is `e6260978`.
+The review began at `90adea16`; the Astoria WIP checkpoint was `e6260978`.
 Custom Memory API custody
 is verified for draft generation and Summaries, with exact native destination binding,
 keyless public settings, synthetic retry/cancellation and final publication guards.
@@ -74,7 +150,7 @@ confirmed Reject -> HEADER Back -> fresh confirmed Undo. The same mounted owner,
 exact prior decision/revision, raw payload/evidence and encrypted undone journal are
 asserted. No snapshot/owner replacement, new harness or product guard change occurred.
 Temporary source probes were removed; the other 34 authored UI cases were not run
-at that checkpoint. The current review above records their later scoped evidence.
+at that checkpoint. The November 5 review above records their later scoped evidence.
 Existing NativeInputFixture evidence is reused:
 a genuine Reject -> fresh Undo baseline plus 12 fault cases: delivered rollback refusal,
 undelivered rollback uncertainty, SQLite commit-hook automatic rollback, retained
@@ -82,16 +158,15 @@ delivered facts without stale successor, and delivered COMMIT/outer-error uncert
 Both epoch and callback-only late retirement are covered. The latter had issued a
 current successor; original captured authority now gates issuance, with review closed.
 No additional widget success is inferred from repository evidence. That checkpoint's
-single-test analysis had no errors/warnings and 12 style infos; the current review
-checks the changed fixtures separately and records its analyzer result in the handoff.
-Full plan completion remains open; see the handoff's concrete blockers.
+single-test analysis had no errors/warnings and 12 style infos; scoped analysis of
+the three changed test files during the November 5 review reported no issues.
 
-Current continuation: bounded read-only specialists are connected and
+At this checkpoint, bounded read-only specialists were connected and
 verified in the original Send cycle, without extra sessions or effect authority.
 The historical Memory keyless-export credential gap is fixed and verified through
 synthetic DB-to-ZIP export; this is not migration or plaintext cleanup. Loaded-title
 rename/conditional Undo, Chub custody, bounded recorded Studio outcomes and passive
-rich text are verified slices; see the current handoff for evidence and limits.
+rich text were verified slices.
 Saucepan token custody is also verified, with plaintext preserved and native-device
 limits explicit. Global persona/ordinary-preset selection and bounded native
 diagnostic presentation are verified. Existing-identity DataCat linked-account custody
@@ -117,7 +192,7 @@ verification fixes are complete for the named Send/settings debts and recorded
 in the follow-up repository history.
 The earlier October 31 documentation audit used `1546a53f`.
 
-## Remaining SQLite readers and reports — delivered bounded slice
+### SQLite readers and reports — November 2026 delivery
 
 The temporary Windows restart checkpoint was committed as `fead7a60`; the prior
 UI-debt commit is `6f9b9476`. The user's subsequent «Продолжай» resumed the two
@@ -142,11 +217,11 @@ follow-up repository history.
   Eight report-widget cases passed, including retirement during content selection
   without constructing/querying replacement provider graphs. Earlier unaffected
   crypto/ROOT and 33 save-port checks remain separate, reusable evidence.
-- Current Android/Kotlin release build passed in 390.4 seconds (156.9 MB), the
+- At this checkpoint, Android/Kotlin release built in 390.4 seconds (156.9 MB), the
   standalone CLI bundle compiled with native assets, and Windows release passed
   in 81.5 seconds. These first builds used the unconfigured recipient; following
    explicit user approval, the configured-recipient APK rebuild passed in 49.7
-   seconds (156.9 MB) and Windows rebuild in 10.1 seconds. Both current clients
+   seconds (156.9 MB) and Windows rebuild in 10.1 seconds. Both rebuilt clients
    contain the real public recipient; the native CLI bundle is unchanged.
   The prior checkpoint passed a Windows release build in 89.1 seconds
   and fifteen selected startup/native-ABI cases; it is historical evidence, not a
@@ -238,8 +313,8 @@ or sent.
 | Permissions | One global encrypted application-data read consent, frozen technical source ownership, revocation and separate dangerous-action authority. Legacy exact-source/recipient policies remain compatibility-only. See [global permissions](ASTORIA_GLOBAL_PERMISSIONS.md). |
 | Setup and actions | Theme/provider entries open native settings. Existing bounded UI/configuration and character/persona/lorebook/preset/Studio/Memory tools retain their original action-specific restrictions; the read grant does not enable every action. This is not arbitrary application control or a universal mutation/Undo engine. |
 | Loaded roleplay title | Exact native-confirmed rename and retained conditional Undo for one selected, idle original chat owner. Absent/null/empty/text titles, unrelated data and native replacement/cascade retirement are covered. No bootstrap or full roleplay CRUD; external/untracked ABA is not certified. |
-| Recorded Studio diagnosis | Finite phase/controller/call outcomes, stable retry attempts and opaque references. Post-processing separately records whether it replaced, preserved or blocked the in-flight response; it does not prove publication. Native credential-backed runs omit raw captures. Missing branches remain unknown. |
-| Recorded Raw Recall | Ordinary Send with a preset separates lexical reranking and provisional admission from packing and optional sanitized captured text. Older calls may lack these fields. No Studio parity or provider receipt is inferred. |
+| Recorded Studio diagnosis | Finite phase/controller/call outcomes with stable attempts and opaque references; separate post-processing selection, Send/Regenerate/retry local commits, and Continue append outcomes. Native credential-backed Studio calls omit raw captures. Missing branches remain unknown. |
+| Recorded Raw Recall | Ordinary preset-based Send separates lexical reranking and provisional admission from packing and optional sanitized captured text. Studio Main Writer reports dedicated Recall routing counts only. Neither reader attests provider receipt. |
 | Passive rich replies | Native selectable headings/lists/literal code fences without links, loaders, HTML execution or actions. Current-policy projected text remains the only input. |
 | Chub credentials | Dedicated guarded vault custody and native consumers; provider state has no key, logout records an empty tombstone, HTTP publication preserves original and current redaction. Legacy plaintext is retained; other credential families and native-device validation remain open. |
 | Saucepan credentials | Dedicated guarded bearer-token custody, native extraction/account consumers, newest login/set/logout admission and empty tombstone. Failed storage permits no fallback; corrupt handle metadata does not hide authentication. Legacy plaintext stays; device/URL-dialog UI validation is not claimed. |
@@ -293,7 +368,7 @@ below verify the new access slice, not a rerun of every nine-domain legacy case.
 | Original stage | Disposition |
 |---|---|
 | Security foundation | Assistant credential/broker/redaction path is integrated. Compatibility deliberately retains legacy Drift fallback; full migration of every original secret family is not established as complete. |
-| Workspace and history | Integrated. Rich list/code-block rendering and some originally proposed generation overrides remain outside the current narrower UI. |
+| Workspace and history | Integrated, including passive headings, lists and literal code fences. Some originally proposed generation overrides remain outside the current UI. |
 | Guided setup | Theme/provider entry uses ordinary native settings for global-profile users. Memory Books has a verified five-question native wizard with separately confirmed session/global plans, fresh Undo, local readiness and exact-owner Books navigation. Live/provider/device validation is not claimed. |
 | Tools, skills, agents and DCP | Actual tool execution, compaction, curated diagnostic skills and bounded read-only specialist profiles in the original loop are integrated. Full structured causal diagnosis remains open. Tool rounds share the dedicated native transport and budget, not an extra model session or a streaming tool-event extension to `ChatTransport`. |
 | Support reports | The bounded native facts/commentary, immutable preview/exclusions, recipient encryption, `.astreport` save and DPAPI-protected decoder slice is integrated with targeted native/UI evidence and explicit public-recipient provisioning. Physical-device/provider I/O and the richer original diagnostic product are not claimed complete. |
@@ -320,7 +395,7 @@ regex/image/gallery operations, other imports/exports and general Undo. Some of
 these features exist elsewhere in the app; that does not make them assistant tools.
 Missing unsafe owner seams are deliberate refusals, not permission to bypass them.
 
-### Sequential original-plan follow-ups
+### Delivered follow-ups — November 2026 evidence
 
 The user resumed the remaining original-plan work in order. The completed
 one-consent/SQLite/report slice above is not being implemented again.
@@ -366,7 +441,7 @@ one-consent/SQLite/report slice above is not being implemented again.
     Diagnostics and individually bounded extended actions follow as separate slices.
 
 The earlier integrations are in checkpoint `e5fd03d8`; the resumed wizard delivery
-was subsequently recorded in `6f4dd35a`. See [session handoff](ASTORIA_ASSISTANT_HANDOFF.md).
+was subsequently recorded in `6f4dd35a`.
 The completed Memory integration
 passed its targeted native cases and 27 existing mutation/effect/fence regressions;
 Studio passed 44 repository/codec/toggle/control cases and scoped analysis.
@@ -415,8 +490,8 @@ raw-plugin writers, a manual GUI/device run or a live provider.
   post-commit driver/readiness/scroll corrections.
   A whole-project analyzer attempt timed out and is not completed evidence.
 - The earlier access-slice APK passed at 155.0 MB without manual SQLite target
-   switching. Current configured reader/report/Kotlin/CLI/Windows distribution
-   builds passed; their results belong to the delivered slice above, not this
+   switching. The later configured reader/report/Kotlin/CLI/Windows
+   builds passed; their results belong to that delivered slice, not this
   historical APK. No GUI/device launch, installation, live provider, actual user
   database or full regression suite is included. Production key creation was
   separately approved and performed through the standalone native CLI without
@@ -443,31 +518,14 @@ raw-plugin writers, a manual GUI/device run or a live provider.
   bounded redesign does not reopen all old gates or create a new full-suite
   certification project.
 
-## Current diagnostic slice — first native path verified
-
-Studio final Writer diagnostics distinguish transport completion, post-processing
-selection and local chat persistence for Send and regeneration (including Writer-only
-retry). The commit event keeps the final Writer's original call identity; it is
-recorded after the write outcome, contains no reply or error prose, and does not
-attest display or sync. Focused tests cover a real local write, stale-anchor rejection,
-Stop before commit, and the strict recorded-event reader. Studio Continue also
-records whether usable text was appended to the existing message, no usable text
-was returned, or the write was rejected or failed. Focused tests cover a durable
-append, empty output and stale-anchor refusal. Stop's separate partial-save path
-is not attested by these events.
-
-Studio Main Writer also records Raw Recall candidate and packed-fragment counts,
-then separately counts the dedicated blocks in its constructed request and how
-many remained unchanged. Native synthetic cases verify packed-but-not-routed and
-routed paths through the approved diagnostics reader. No Recall text or excerpt
-IDs enter this Studio diagnostic, and it does not prove provider receipt.
+## First native diagnostic path — November 2026 evidence
 
 The November 2 root continuation added five immutable diagnostic checklists and
 deterministic observations over already-admitted native metadata. They introduce
 no new tools, permissions, model calls, probes or effects. Observation counts,
 configured credentials and canon assembly are not proofs of causal diagnosis,
 credential validity or narrative truth; these helpers are not specialist agents.
-Current model/local help/report UI wording was aligned with global read consent,
+Model/local help/report UI wording was aligned with global read consent,
 connected preferences and the existing encrypted report preview/save flow.
 
 Seventeen pure diagnostic cases plus one local-help and one existing native
@@ -478,10 +536,9 @@ two changed tests report no issues. The old timeout was a tap before the native
 input-button rebuild; a subsequent unavailable tool was an incompatible legacy
 embedding seed. Only fixture timing and original-native synthetic target setup
 were corrected, with all assertions, original owners and budgets retained.
-The committed checkpoint is `6f4dd35a`; follow-up test/evidence updates are local.
-No live model quality or full causal diagnostic delivery is claimed.
-Diagnostics remains the active product slice; extended actions and credential
-migration have not been started by this continuation.
+The committed checkpoint is `6f4dd35a`. This first slice did not cover live model
+quality or full causal diagnosis; later slices added bounded native actions and
+credential custody.
 
 ### Linked recorded failures and requested Windows build
 
@@ -507,7 +564,7 @@ Those updates were local at that historical delivery; subsequent commits incorpo
 source changes. Its bounded diagnostic delivery and build are not whole-plan
 completion or a claim about today's dirty files/artifacts.
 
-### Current saved Studio block validation
+### Saved Studio block validation
 
 The real `StudioPresetCodec`/`StudioPresetValidator` now supplies a complete
 native Studio settings unit. Existing validation behavior/messages are preserved,
@@ -531,7 +588,7 @@ full Release folder required. The running Debug was not stopped or launched.
 The user explicitly resumed coding after that pause, not an application launch.
 The following topology slice is newer than the 84.1s build; no new build was run.
 
-### Current saved Studio agent topology
+### Saved Studio agent topology
 
 A separate complete native settings unit now uses the real phase splitter and
 ontology-declared requirements on enabled, ordered codec agents. It reports finite
@@ -549,15 +606,19 @@ owner/Stop/redaction fence, runtime behavior or quota was weakened.
 
 The scope is current saved topology only, not actual controller outcomes/retries,
 full graph/runtime/auxiliary lanes, historical evidence or connection validity.
-Full diagnostic agents, runtime/history checks, extended actions and credential
-migration remain subsequent scope. The topology delivery was subsequently recorded
-in `d56d506a`; app/process, commit, push and rebuild actions were not performed by
-the historical continuation described here.
+The topology delivery was subsequently recorded in `d56d506a`; it did not cover
+runtime/history checks, extended actions or credential migration.
 
 ## Plan and history pointers
 
-The original design and detailed journals are local ignored artifacts, not files
-distributed with a normal clone:
+The old session handoff was folded into this status and the remaining product
+plan. The full November 5 record, including bounded test/fixture details,
+historical build timings and the November 3–4 prompt-saturation case, is preserved
+in Git: `git show 7ec24cab:docs/ASTORIA_ASSISTANT_HANDOFF.md`. In that case the
+repeated terms appeared across several prompt layers; exact historical channel
+attribution and post-repair vector eligibility were not established in the review.
+
+The original design and detailed journals are local ignored artifacts:
 
 - `docs/untracked/ASTORIA_ASSISTANT_PLAN.md`
 - `.slim/deepwork/astoria-assistant/progress.md`

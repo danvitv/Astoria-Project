@@ -1,6 +1,6 @@
 # Launch Screen Assets
 
-The current iOS launch screen is `ios/Runner/Base.lproj/LaunchScreen.storyboard`.
+The current iOS launch screen is [LaunchScreen.storyboard](../../Base.lproj/LaunchScreen.storyboard).
 It contains only a white root view and does not reference the `LaunchImage`
 asset set in this directory.
 

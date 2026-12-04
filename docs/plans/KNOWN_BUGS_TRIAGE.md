@@ -8,11 +8,10 @@
 
 **22 of the 156 carry the Trello due-date checkmark (`dueComplete: true`) and are treated
 as already resolved** — they are excluded from every group and from the question list.
-The full list is at the bottom of `KNOWN_BUGS_QUESTIONS.md`. One consequence worth
-calling out: **#145** "response in prompt inspector" is checked off, but **#153**
-"response in prompt inspection doesn't work, shows 'no captured'" is not — and they are
-the same defect, which is still live in the code. #153 stays in G14; #145 is dropped as
-the duplicate.
+The original checked-off list and raw intake are in Git at `88386b9a`:
+`docs/plans/KNOWN_BUGS_QUESTIONS.md` and `docs/plans/KNOWN_BUGS_ANSWERS.md`.
+At intake, checked-off **#145** and still-open **#153** described the same missing
+Prompt Inspector response. The repository fix is recorded below under G14.
 
 The step-1 split was: **43** cards actionable, **8** closed without a code change, **22**
 already resolved, **83** waiting on one sentence each. Step 2 closed all 83 — see
@@ -36,8 +35,26 @@ neither can I without a sentence of intent each.
 ## Status
 
 - [x] **Step 1** — pull all audited cards, cluster them, separate the ones missing info
-- [x] **Step 2** — re-cluster with your answers (`KNOWN_BUGS_ANSWERS.md`), board sorted
-- [ ] **Step 3** — fix group by group, one branch per group, ledger at the bottom
+- [x] **Step 2** — re-cluster with the maintainer's answers; the board was sorted
+- [ ] **Step 3** — see the repository reconciliation below for fixes and remaining checks
+
+### Repository reconciliation (2026-12-04)
+
+The original groups and fix ledger are a Glaze intake snapshot, including the
+old Trello statuses and PR links. This update checked Astoria source/history,
+not the live board or devices. Reproduce remaining reports on current Astoria
+before opening work through [the Astoria workflow](../WORKFLOW.md).
+
+| Group | Evidence and remainder |
+|---|---|
+| G1–G5, G8, G10, G13, G17, G21, G25, G35 | Original fixes are in this history: `440dbaac`, `ed1c6bc2`, `da6c47c7`, `7367af32`, `eec5c71f`, `e0b83ea2`, `a3f861fc`, `8bed564e`, `6b06f176`, `4568d36a`, `94ec65da`, `0e0c3fc2`. These establish code delivery, not closure of unreproduced reports. |
+| G6, G15 | Sync callback ownership (`0399780f`), sync hardening (`64c27822`) and current deletion/restore support (`1d92d376`) supersede parts of the old sync diagnosis; recheck unresolved cards by provider. Update comparison and foreground timer coverage shipped in `571ec27f`; current policy lives in [release channels](../RELEASE_CHANNELS.md). |
+| G7, G9, G11, G14, G16 | Backup copy/onboarding `d60ddde0`; greeting rules `f5bc2396`; image timer `e5d43d82`; Inspector bottom inset and captured response `48458de0`; message envelope and thumbnail `824e4ef1`/`0099d1bc`. Recheck G14 #101 (raw token lookup/highlight), and G16 #149 if the report persists. |
+| G18, G19, G20, G23, G24 | Worker timeout policy `b9a8d447` does not prove throughput. Saucepan terminal-empty import `5cc18767`, Memory draft behavior `0546eba5` and spoiler paint `3c600d8a` shipped. Chat read/render work moved to [mobile performance](CHAT_MOBILE_PERFORMANCE.md) and [row storage](CHAT_MESSAGE_ROW_STORAGE.md). |
+| G26, G36 | Keyboard padding (`50a39323`, later `cafd3cfa`) and summary rebuild churn (`61e913e2`) addressed. iOS edit-scroll momentum and any remaining white flash still need a device repro; the Memory sheet has since changed (`ed62ccdc`). |
+| G27, G28, G29, G30 | Auxiliary request handling (`1fcbc736`), summaries on the Memory slot (`c1044337`), and ExtBlocks changes (`9f4b5b22`) do not by themselves establish full Summary/ExtBlocks parity with chat. Onboarding/Battery Saver work `f83fae7f` and editor work `11685405` shipped. Preset list refresh, ordering and folder entry changed in `84393cf4`; current interactive agentic import also invalidates the list. Recheck user-set covers separately from synced cover visibility. |
+| G31–G34, G37, G38 | JAR foreground lease `94ca4201`; live custom tags `2be63d21`; ST lorebook round trip `8c84254f`; Android export registration `bb0e23d3`; Guided fields and mode UI `e3a9851b`. G38 shipped upstream in `85d1b2a0`, but Astoria subsequently changed bundled presets (`6e8112b1`); the upstream default request is not an Astoria seed policy. |
+| Verify-only | Bottom safe area #49: `48458de0`; Embeddings presets #130: `857aec00`; desktop chat has inline search (#73), but the original screen was unspecified. Memory selectors use picker sheets (#138); the original control was unspecified. JAR paths #12/#43 and legacy 405 #128 still need a concrete repro before reopening. |
 
 ### Board after step 2 (applied 2026-09-12)
 
@@ -549,6 +566,14 @@ the streaming placeholder, G25 is the initial `setMessages` + bridge handshake. 
 ### New functionality with a spec — not a bug, kept separate
 - **#60** Add prompt editing for JAR (how lorebook keys get built, etc.) under **Third Party Providers**; during lorebook extraction a settings button appears in the header that leads there. You gave a full spec, so it is not going into `features` blind — but it is new functionality, so it queues after the bug groups.
 
+Feature-list intent from the intake: #4 redesign the ExtBlocks UI (since
+reworked in `15676a05`); #48 bring Studio-style prompt-block folders to regular
+presets; #62 have segmented tab selection follow the finger while dragging;
+#63 check for updates to imported character cards; #77 compare SillyTavern's
+OpenRouter-specific controls before picking settings to port; #156 make the
+theme color of plain, unmarked message text configurable. Their transfer to
+the feature list was not a commitment to implement them.
+
 ### Verify-only — check the code, then close or reopen
 You answered "seems fixed, but check" on these. No branch until the check says otherwise.
 
@@ -567,7 +592,12 @@ You answered "seems fixed, but check" on these. No branch until the check says o
 
 ## Part 2 — Cards missing information — closed
 
-All 83 were answered in `KNOWN_BUGS_QUESTIONS.md` / `KNOWN_BUGS_ANSWERS.md`. Outcome:
+Step 2 closed the intake pass. It did not establish a repro for every card.
+In particular, #51 still needs the exact bindings picker and failure mode;
+#86 needs the selected API config or preset, persona, expected route and actual
+route. The raw handoff contains no maintainer answer for either card.
+
+Recorded dispositions:
 
 | Outcome | Cards |
 |---|---|
@@ -580,16 +610,17 @@ All 83 were answered in `KNOWN_BUGS_QUESTIONS.md` / `KNOWN_BUGS_ANSWERS.md`. Out
 | Verify-only | 7 |
 | Yours to do by hand | 1 (#10) |
 
-One correction worth recording: `KNOWN_BUGS_QUESTIONS.md` listed #13 "testers" and #14
+One correction worth recording: the intake question sheet listed #13 "testers" and #14
 "read mark" under "Прочее" by mistake — both already carry the board checkmark and were
 never open questions. Your answers skipped them correctly.
 
 ## Part 3 — Fix ledger
 
-One row per group. A group is `done` only once `flutter analyze` and `flutter test` are
-green and the PR is open against `hydall/Glaze:nightly`. Per your call I move the group's
-cards to **In Progress** when the branch is cut and to **Done, not tested** once the PR
-merges.
+Historical Glaze workflow: one row per group. The rule was to require green
+`flutter analyze` and `flutter test` and a PR against `hydall/Glaze:nightly`.
+Cards moved to **In Progress** at branch creation and to **Done, not tested**
+after merge. The table preserves the recorded state at intake, not current
+Astoria work or PR instructions.
 
 **Waves 1–4 are the order you picked.** Waves 5–7 are my placement of the groups that
 only existed after step 2 — reorder freely. One note: **G25 (chat blank on first open,

@@ -1,9 +1,9 @@
 # Bug-triage agent
 
-A daily, **read-only** agent that keeps the Trello board in sync with the Discord
-bug-report forum and drops an AI audit on each open bug. It **never** changes
-code or opens PRs — it only creates Trello cards and posts comments for a human
-to act on.
+An on-demand agent that mirrors Discord bug reports into Trello and adds AI
+audits. It reads Discord and source code; it never changes code or opens PRs.
+Unless run in dry-run mode, it can create cards, append thread links to card
+descriptions, post comments, and apply labels in Trello.
 
 Screenshots are part of the report now: reports that carry pictures are audited
 by DeepSeek's multimodal model (`deepseek-v4-flash-vision-exp`), which reads
@@ -15,7 +15,7 @@ After the forum is mirrored and audited, the board itself is swept twice: for
 cards whose earlier audit gave up on a screenshot, and for cards nobody mirrored
 from Discord at all.
 
-## What it does (once per day)
+## What it does (once per invocation)
 
 1. Fetches Discord forum posts (active + archived-public threads) via the REST
    API — no persistent gateway connection. **Closed posts are skipped**: locked
@@ -40,8 +40,9 @@ from Discord at all.
    while a wrong link hangs a thread on an unrelated card. This step is
    text-only — it compares wording, not pictures. Set
    `MATCH_EXISTING_CARDS=false` to skip the check entirely.
-4. If none of the three audit passes below has anything to do, **exits before
-   calling the LLM** (no token spend).
+4. If none of the three audit passes below has anything to do, exits without
+   calling the audit models. The duplicate check in step 3 can already have
+   called its model.
 5. **Pass 1 — the forum.** For each open thread whose card lacks the `audited`
    label, runs a DeepSeek agent over that ONE report — title, original post,
    replies and attached images, read live from Discord — that greps / reads the
@@ -91,10 +92,8 @@ information, not a verdict". That line is what pass 2 reads to find its work.
 Comments written before the marker existed are recognised by their headline, so
 the existing backlog is picked up too.
 
-**The audited source is always `dev`.** The workflow checks the triage code
-out from the branch the run was started on, and `dev` separately into
-`audit-src/`, which is what the agent greps and reads (`AUDIT_REPO_ROOT`).
-Scheduled runs fire only from the repository's default branch (`master`).
+The audit reads the local checkout by default. Set `AUDIT_REPO_ROOT` to a
+separate checkout to audit a specific revision.
 
 ## Architecture
 
@@ -135,9 +134,9 @@ how many of a report's pictures are shown. Only JPEG, PNG, GIF and WebP are
 sent, and the format is sniffed from the bytes rather than trusted from the file
 name.
 
-## Secrets & variables (GitHub → Settings)
+## Environment configuration
 
-**Secrets** (`Settings → Secrets and variables → Actions → Secrets`):
+**Required secrets**:
 
 | Name | What |
 |------|------|
@@ -145,12 +144,13 @@ name.
 | `TRELLO_KEY` / `TRELLO_TOKEN` | Trello API key + token |
 | `DISCORD_BOT_TOKEN` | Bot token (scope `bot`, perms: Read Messages, Read Message History) |
 
-**Variables** (`… → Variables`) — non-secret IDs:
+**Non-secret settings** (no default means required):
 
 | Name | What | Default |
 |------|------|---------|
 | `DEEPSEEK_MODEL` | model id for text-only reports | `deepseek-chat` |
 | `DEEPSEEK_VISION_MODEL` | model id for reports with pictures | `deepseek-v4-flash-vision-exp` |
+| `DEEPSEEK_BASE_URL` | OpenAI-compatible API base URL | `https://api.deepseek.com` |
 | `TRELLO_BOARD_ID` | main board id | — |
 | `TRELLO_NEW_BUG_LIST_ID` | list where new bugs land | — |
 | `TRELLO_AUDITED_LABEL_ID` | label id meaning "AI audited" | — |
@@ -189,6 +189,7 @@ Finding IDs:
 ## Running locally
 
 ```bash
+cd tools/bug_triage
 pip install -r requirements.txt
 # export all the env vars above, then:
 DRY_RUN=true python triage.py   # dry-run: fetches + logs, no writes
@@ -199,10 +200,7 @@ python -m unittest discover -p 'test_*.py'
 `DRY_RUN=true` still downloads images and still calls the models — it is a
 "what would it say" run. Only the writes to Trello are suppressed.
 
-## Schedule
+## CI
 
-Daily at 18:00 UTC (`.github/workflows/bug-triage.yml`). Trigger manually from
-the Actions tab ("Run workflow"), optionally with **dry run** checked.
-
-> **Scheduled runs only fire from the repository's default branch** (`master`).
-> On a feature branch the cron is inert — only `workflow_dispatch` works there.
+The former daily GitHub Actions workflow was removed. [PR CI](../../.github/workflows/ci.yml)
+runs the isolated unit tests; it does not run live triage.

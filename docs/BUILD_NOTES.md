@@ -2,7 +2,7 @@
 
 Platform/toolchain gotchas and their workarounds. Loaded on demand.
 
-## `path_provider_foundation` + `objective_c` on Windows
+## Historical: `path_provider_foundation` + `objective_c` on Windows
 
 **Symptom:** `flutter build windows` fails while compiling a native asset hook.
 
@@ -10,16 +10,15 @@ Platform/toolchain gotchas and their workarounds. Loaded on demand.
 for one. Older `objective_c` build hooks used Apple-only configuration while
 building on Windows and failed before the application was compiled.
 
-**Bug report:** [dart-lang/native#2480](https://github.com/dart-lang/native/issues/2480) — "[hooks] Exclude a platform from being built by dependency's build hook". Open, milestone: Native Assets v1.x.
+**Bug report:** [dart-lang/native#2480](https://github.com/dart-lang/native/issues/2480) — "[hooks] Exclude a platform from being built by dependency's build hook".
 
 **Resolved 2026-07-16:** `objective_c 9.4.1` fixed its misconfigured build hook.
 The `path_provider` overrides were removed after successfully building Windows
 with `path_provider 2.1.6`, `path_provider_foundation 2.6.0`, and
 `objective_c 9.4.1` on Flutter 3.44.0.
 
-The general platform-exclusion request remains open in
-[dart-lang/native#2480](https://github.com/dart-lang/native/issues/2480), but it
-no longer blocks this dependency combination.
+The general platform-exclusion request is separate from this resolved build
+failure. The current lockfile retains the working dependency versions.
 
 ## MSVC 14.51+ rejects `<experimental/coroutine>`
 
@@ -40,7 +39,7 @@ static assertion failure.
 build. Remove it once all affected Windows plugins stop depending on
 `<experimental/coroutine>`.
 
-## `app_settings` 6.1.x breaks iOS build with Xcode 16
+## Historical: `app_settings` 6.1.x broke the iOS build with Xcode 16
 
 **Symptom:** `flutter build ios` fails with:
 
@@ -55,7 +54,9 @@ cannot be used to satisfy nonisolated requirement from protocol 'FlutterPlugin'
 marks its plugin class `@MainActor` but `FlutterPlugin` requires `nonisolated`
 implementations. Fixed upstream in `app_settings` 6.3.0.
 
-**Fix (applied 2026-06-11):** bumped constraint to `^6.3.0` in `pubspec.yaml`.
+**Fix (applied 2026-06-11):** bumped the constraint to `^6.3.0`. The package
+has since been removed; notification settings now use the app's
+[`SystemSettings` platform bridge](../lib/core/platform/system_settings.dart).
 
 ## GitHub Actions `windows-latest` redirects to Windows Server 2025
 
@@ -70,9 +71,9 @@ windows-latest requests are being redirected to windows-2025-vs2026
 **Cause:** GitHub started redirecting `windows-latest` to the Windows Server 2025
 image. The Flutter setup/cache step is not reliable there yet for this workflow.
 
-**Workaround (active):** `.github/workflows/build-branch.yml` pins the Windows
-job to `windows-2022`. Revisit after `subosito/flutter-action` and the GitHub
-Windows 2025 image settle.
+**Workaround (active):** both [Build (Branch)](../.github/workflows/build-branch.yml)
+and [Build Release (Artifacts only)](../.github/workflows/build-release.yml)
+pin their Windows job to `windows-2022`.
 
 ## Android release APK: `Tag number over 30 is not supported`
 
@@ -103,8 +104,9 @@ parser read tag `-1`, and `-1 and 0x1f == 0x1f` is reported as *"Tag number over
 | `ANDROID_KEY_PASSWORD` | `KEY_PASSWORD` | password of that key |
 
 All four are required together; the decoded keystore is written to
-`android/ci-signing.keystore` (gitignored). Without `KEYSTORE_BASE64` the build
-falls back to the local debug signing config, which is what local builds use.
+`android/ci-signing.keystore` (gitignored). Without `KEYSTORE_BASE64`, local
+Gradle builds fall back to debug signing; both manual Actions workflows require
+the signing secrets and fail their preflight if they are missing.
 
 **Fix (applied 2026-07-26):**
 - `android/app/build.gradle.kts` treats a blank `KEYSTORE_BASE64` as "no CI
@@ -115,7 +117,7 @@ falls back to the local debug signing config, which is what local builds use.
 - Both Android workflows read the `ANDROID_*` secrets (they previously looked
   for a `DEBUG_KEYSTORE_BASE64` secret that no longer exists, with alias and
   passwords hardcoded to `debug-key`/`android`) and gained a `Verify signing
-  keystore` step that runs before the ~8-minute Gradle build and reports a
+  keystore` step that runs before the Gradle build and reports a
   missing, non-base64 or unreadable secret immediately.
 
 **To (re-)create the base64 secret** from the keystore file:

@@ -1,6 +1,7 @@
 # Cloud sync performance repair
 
-**Status: local performance repair for dev preview.** The runtime stores
+**Status: reconciliation index shipped; broader indexing and live timings remain
+open.** The runtime stores
 reconciliation fingerprints and a transactional dirty queue in SQLite so
 ordinary app restarts don't require the cache to be rebuilt. The persistent
 whole-manifest journal, redundant pull
@@ -152,12 +153,9 @@ on one build, not the no-change sync target or a live provider timing.
 - Separate progress for preparation, manifest build, existence checks and
   payload transfer so the longest phase is visible to the user.
 
-Chat deletion leaves a durable marker in the cloud manifest. Pull applies it
-through the local chat cascade, including reconciliation history. A device that
-still has the chat can Push its surviving copy and journal before pulling the
-deletion. An unmarked missing payload is handled separately: an exact local
-copy can repair it, but a different local journal cannot replace it under the
-previously accepted cloud hash.
+See [chat deletion and missing-journal repair](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals)
+for the distinction between an explicit tombstone, an exact-file repair, and a
+local projection that only compares equal through an accepted cloud hash.
 
 ## Acceptance
 
@@ -173,7 +171,7 @@ its timings are not a forecast for either provider. Compare controlled fast and
 slow network scenarios separately from the local baseline, and validate live
 Dropbox and Google Drive separately on disposable test data once authorized.
 
-The existing lifecycle case `pull applies chat before its reconciliation state`
-fails on the pre-benchmark baseline with `Reconciliation saw a stale chat
-transcript`. Keep it as a correctness gate; do not interpret it as a benchmark
-regression or weaken it to validate a speedup.
+Keep `pull applies chat before its reconciliation state` in
+`test/sync_lifecycle_test.dart` as a correctness gate. A pre-benchmark run failed
+with `Reconciliation saw a stale chat transcript`; this is historical evidence,
+not a result for the current tree.

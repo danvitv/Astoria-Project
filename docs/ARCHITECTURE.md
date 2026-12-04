@@ -1,4 +1,4 @@
-# Architecture — Glaze
+# Architecture — Astoria
 
 Related docs:
 - Generation invariants (formal, with code refs): `docs/INVARIANTS.md`
@@ -49,7 +49,7 @@ lib/
 │   ├── constants/
 │   │   └── image_gen_patterns.dart     # IMG-tag regex constants
 │   ├── db/
-│   │   ├── app_db.dart                 # AppDatabase composition root (56 tables, schema v130)
+│   │   ├── app_db.dart                 # AppDatabase composition root and schema declaration
 │   │   ├── migrations/                 # Integrity, Studio legacy, and version-range upgrades
 │   │   ├── studio_preset_seed.dart     # Historical/default Studio preset seed data
 │   │   ├── tables.dart                 # Barrel for seven domain table parts
@@ -1177,8 +1177,9 @@ location.
 
 Raw recall is independent from MemoryBook. `ChatMessageEmbeddingService`
 indexes source-message chunks after a turn; `MessageRecallService` performs
-single-session semantic retrieval and injects selected source text through
-`<recalled_messages>`. It uses the same any-overlap source-window exclusion and
+single-session retrieval with semantic and lexical ranking. The prompt path
+packs the selected source text through `<recalled_messages>`. It uses
+any-overlap source-window exclusion and
 requires a configured embedding endpoint. Embedding/search failures degrade to
 an empty best-effort result rather than failing chat generation.
 
@@ -1195,11 +1196,11 @@ Prompt continuity blocks are ordered MemoryBook → Raw Recall → current
 character state → current Studio session state. Studio OFF stops new Ledger
 writes but does not suppress previously committed Ledger/fact projections.
 
-`MemoryPostTurnService.runPostTurn()` is currently a no-op except for cadence
-bookkeeping. Heuristic graph, salience, and consolidation writes remain disabled
-because the extractor is unreliable for non-English roleplay. Their tables
-remain for forward compatibility; Studio Ledger is the sole automatic writer of
-canonical tracker state.
+`MemoryPostTurnService.runPostTurn()` only updates legacy cadence bookkeeping;
+its heuristic entity graph and salience writes are disabled. The separate
+Memory Books consolidation flow runs durable jobs, prepares drafts for explicit
+acceptance, and syncs accepted event-registry data. Studio Ledger owns automatic
+writes to canonical tracker state.
 
 `StudioLedgerService` is the compatibility facade over the specialists in
 `core/llm/ledger/`: canon authority, in-flight registry, output recovery,
@@ -1225,27 +1226,27 @@ lorebook execution, and finalization. Supporting ownership is split among
 
 ## 5. Database Layer
 
-`AppDatabase` is at schema **v131** and registers **56 tables**. The current
-source of truth is the `@DriftDatabase(tables: [...])` list in
-`lib/core/db/app_db.dart`; generated `app_db.g.dart` reflects that declaration.
-Do not maintain a hand-copied table-by-table inventory here.
+The current schema version and table declarations are in
+[`app_db.dart`](../lib/core/db/app_db.dart); generated `app_db.g.dart` reflects
+those declarations. Do not maintain a second table-by-table inventory here.
 
 `app_db.dart` is the composition root. Its implementation is split into
 `migrations/database_integrity.dart`, `migrations/studio_legacy.dart`,
 `migrations/upgrade_v2_v50.dart`, `migrations/upgrade_v51_v100.dart`,
-`migrations/upgrade_v101_v131.dart`, and `studio_preset_seed.dart`. The versioned
-files preserve historical upgrades; current schema declarations live behind the
-`tables.dart` barrel in seven domain parts:
+`migrations/upgrade_v101_v131.dart`, later per-version upgrades, and
+`studio_preset_seed.dart`. Current schema declarations live behind `tables.dart`:
 
 | Domain part | Ownership |
 |---|---|
-| `tables/characters_and_chat.dart` | Characters, folders, chats, and personas |
+| `tables/characters_and_chat.dart` | Characters, folders, chats, row-backed messages, and personas |
 | `tables/studio_and_presets.dart` | Studio activation/presets, prompt presets/folders, and API configs |
 | `tables/lorebooks.dart` | Lorebooks, session evolution overlays, immutable use manifests, and acceptance evidence |
 | `tables/memory.dart` | MemoryBook/catalog/legacy graph state, embeddings, and summaries |
 | `tables/ledger.dart` | Live/snapshot Ledger state, reconciliation lifecycle, character knowledge, and LLM diagnostics |
 | `tables/canon_and_rewrite.dart` | Character revisions, canon checkpoints, rewrite review/audit, and Card Evolution durability |
 | `tables/extensions.dart` | Extension presets and InfoBlock results |
+| `tables/support_assistant.dart` | Assistant persistence |
+| `tables/history_source_index.dart` | Chat-history source index and revisions |
 
 Repositories under `lib/core/db/repositories/` are the behavioral source of
 truth for reads, writes, transactions, and lifecycle cleanup. Not every table
@@ -1253,6 +1254,10 @@ maps one-to-one to a repository; transactional aggregates intentionally span
 related tables. Historical milestones such as v20 ExtBlocks, v35 Memory Graph,
 v45 Ledger rows, v50 snapshots, and the v101 Studio activation rebuild remain
 relevant migration context, not descriptions of the complete current schema.
+
+`ChatSession.messages` is the complete transcript. Row-backed storage enables
+targeted transactions and bounded projections for prompt workers; a page must
+never be substituted for a complete session. Legacy chat storage remains readable.
 
 ### Write Rule
 **Never** commit a mutation with `getChat -> copyWith -> put`. Use the narrowest
@@ -1264,7 +1269,7 @@ See `docs/rules/database.md`.
 
 ## 6. Cloud Sync
 
-All service implementations live under `lib/features/cloud_sync/services/`.
+The sync engine and provider adapters live under `lib/features/cloud_sync/`.
 
 ### Files
 - `sync_service.dart` — high-level orchestrator, lock management
@@ -1272,7 +1277,7 @@ All service implementations live under `lib/features/cloud_sync/services/`.
 - `sync_controller.dart` — UI-facing sync actions
 - `sync_manifest.dart` — reads/writes cloud JSON manifest (ETags + timestamps)
 - `sync_serialization.dart` — entity → JSON envelope
-- `sync_conflict.dart` — winner = newer `updatedAt`
+- `sync_conflict.dart` — conflict model and resolution policy; reconciliation also uses accepted fingerprints and tombstones
 - `sync_queue.dart` — serial queue preventing duplicate uploads
 - `sync_config.dart` / `sync_models.dart` — configuration and data models
 - `sync_provider.dart` — Riverpod composition root for sync state and stores
@@ -1298,6 +1303,11 @@ generation state, transient UI state, and debug traces.
 Core repositories implement the neutral ports and must not import
 `features/cloud_sync`; `sync_provider.dart` supplies those repositories and the
 feature-local adapters to `SyncService`.
+
+For chat deletion, Push publishes a tombstone. Pull on another device applies
+it to the local chat and its owned data; Push before Pull can instead republish
+the surviving local chat. See [cloud payloads](CLOUD_SYNC_PAYLOADS.md) for wire and
+compatibility boundaries.
 
 ---
 

@@ -5,11 +5,11 @@ upgrade plan for a particular branch.
 
 ## Sources of truth
 
-- `pubspec.yaml` defines direct dependency constraints and SDK requirements.
-- `pubspec.lock` defines the versions resolved for the repository.
-- `.github/workflows/ci.yml` defines the required generated artifacts and the
+- [`pubspec.yaml`](../pubspec.yaml) defines direct dependency constraints and SDK requirements.
+- [`pubspec.lock`](../pubspec.lock) defines the versions resolved for the repository.
+- [PR CI](../.github/workflows/ci.yml) defines the required generated artifacts and the
   analyzer/test commands used by CI.
-- `docs/BUILD_NOTES.md` records platform-specific constraints and workarounds.
+- [Build notes](BUILD_NOTES.md) record platform-specific constraints and workarounds.
 
 Do not copy version or test-count snapshots into planning documents. Read the
 current lockfile and current test output instead.
@@ -18,7 +18,8 @@ current lockfile and current test output instead.
 
 Run these from the repository root after changing dependencies. Code and
 localization generation are required because generated files are gitignored
-and recreated in CI.
+and recreated in CI. The asset bundle also requires a root `.env` file; an
+empty file is sufficient for these checks, as in PR CI.
 
 ```powershell
 flutter pub get
@@ -36,7 +37,7 @@ run sometimes generates `LocaleKeys` from `glossary_en.json` — one key — and
 the localization contract test fails on a diff that never touched translations.
 
 Build every affected target platform that is available in the verification
-environment. Glaze targets Windows, Android, iOS, macOS, and Linux; web is not
+environment. Astoria targets Windows, Android, iOS, macOS, and Linux; web is not
 supported. Typical one-shot checks include:
 
 ```powershell
@@ -67,6 +68,8 @@ that commonly affect migrations or platform integration currently resolve to:
 | `app_links` | 7.2.1 |
 | `flutter_dotenv` | 6.0.1 |
 | `flutter_local_notifications` | 22.0.1 |
+| `flutter_secure_storage` | 10.3.4 (local path) |
+| `sqlite3` | 3.3.2 |
 | `sqlite3_flutter_libs` | 0.6.0+eol |
 | `share_plus` | 12.0.2 |
 | `file_picker` | 11.0.2 |
@@ -74,6 +77,11 @@ that commonly affect migrations or platform integration currently resolve to:
 | `gpt_markdown` | 1.1.8 |
 | `path_provider` | 2.1.6 |
 | `path_provider_foundation` | 2.6.0 |
+
+See the [secure-storage patch](../third_party/flutter_secure_storage/ASTORIA_PATCH.md)
+and [pinned SQLite build input](../third_party/sqlite3_3530100/README.md) before
+upgrading either dependency. The `sqlite3` package version and the SQLite
+amalgamation version are separate pins.
 
 ## Upgrade policy
 

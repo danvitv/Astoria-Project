@@ -3,7 +3,7 @@
 The app extends GptMarkdown with custom `==...==` inline markers. When adding a
 new marker, update all of the following in sync:
 
-1. **Converter:** `lib/core/utils/html_to_markdown.dart` — produces marker syntax from HTML
+1. **Converter:** `lib/core/utils/html_to_markdown.dart` — produces marker syntax from HTML for HTML-derived styles
 2. **JS formatter extraction:** `assets/chat_webview/formatter/protect.js` — `MARKER_REGEX`, matched by `extractMarkers`. It runs in phase B, from `formatRun` in `assets/chat_webview/formatter/dom_format.js`, over one container's run of text with its inline elements masked — so a marker may still span a `<b>`, but never a block element or the inside of a `<pre>`. `assets/chat_webview/formatter/formatter.js` drives the passes.
 3. **JS marker rendering:** `assets/chat_webview/formatter/text_format.js` — `renderStyledSegment()` HTML output
 4. **JS CSS:** `assets/chat_webview/renderer/shadow_style.js` — `SHADOW_STYLE` styling for marker classes
@@ -22,12 +22,14 @@ new marker, update all of the following in sync:
 | `==active==text==` | `==active==search hit==` | Active search match | `ActiveMarkMd` | `.glaze-active` |
 | `==accent==text==` | `==accent==Continue==` | Theme accent colour | `AccentTextMd` | `.glaze-accent` |
 
-Note: `==mark==` and `==active==` are injected by JS-side quote highlighting and
-search highlighting. `==accent==` is written by the app itself — the `Continue`
-header a continuation adds to a message's reasoning block (see
-`docs/INVARIANTS.md` INV-CM5). Unlike `==hc:#hex==`, it resolves against the
-active theme at render time (`var(--primary-color)`) rather than baking a colour
-into the stored text, so a marker written once follows theme changes.
+Note: `==mark==` and `==active==` are recognized marker syntax. WebView quote
+highlighting emits `chat-quote` / `chat-quote-text` spans directly, and WebView
+search highlighting is separate from the formatter. The app writes `==accent==`
+for the `Continue` header in a message's reasoning block (see
+[INV-CM5](INVARIANTS.md#inv-cm5-continuation-reasoning-is-filed-never-leaked)).
+Unlike `==hc:#hex==`, it resolves against the active theme at render time
+(`var(--primary-color)`) rather than baking a colour into the stored text, so a
+marker written once follows theme changes.
 `html_to_markdown.dart` does not produce any of these three; it only produces the
 five styling markers above.
 
@@ -49,18 +51,12 @@ These do not use `==...==` syntax but are registered alongside the markers in
 | `ColoredUnderscoreBoldMd` | `__bold__` | Underscore-bold with optional color override |
 | `DetailsSummaryMd` | `<details><summary>` | Collapsible details/summary block |
 
-## Guard: `styledRegex` In Formatter
+## Quote highlighting order
 
-`Formatter._processText()` in `assets/chat_webview/formatter/formatter.js` uses
-`styledRegex` to extract all custom `==...==` markers plus standard markdown
-formatting patterns (`**bold**`, `*italic*`, `__bold__`, `_italic_`,
-`~~strike~~`) before wrapping quotes in `==mark==`. This prevents `==mark==`
-from being injected inside other markers, for example a `"..."` inside
-`==grad:...==`.
-
-When adding a marker, add its pattern to `styledRegex` and add matching output
-logic in `renderStyledSegment()`.
-
-Single quotes (`'...'`) are not protected so nested quotes like `"...'...'..."`
-work. The outer quote regex captures the entire span and the inner single quotes
-inherit the color from the outer `==mark==` region.
+`extractMarkers` holds custom markers and standard Markdown emphasis before
+`applyInlineSyntax` runs quote highlighting over the surrounding text. It then
+restores the held markers through `renderStyledSegment()`. Colour markers skip
+their inner quote pass so the quote colour does not override the marker fill;
+bold, italic, and strike can highlight quotes inside their content. Single
+quotes are not dialogue delimiters, so single-quoted text inside a double-quoted
+region inherits its colour.

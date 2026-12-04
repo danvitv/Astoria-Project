@@ -4,7 +4,7 @@ Rules for all code that reads from or writes to the Drift database.
 
 ---
 
-## One repo per table
+## Repository ownership
 
 All DB access goes through a repo class in `lib/core/db/repositories/`.
 Never query Drift tables directly from a provider, service, or UI file.
@@ -17,8 +17,9 @@ UI → Provider → Service → Repo → Drift table
 
 ## No raw SQL outside repos
 
-All queries use Drift's type-safe API. Raw SQL (`customSelect`, `customInsert`) is
-allowed only inside the repo for the table it owns.
+Prefer Drift's type-safe API. Keep raw SQL in the owning repository or database
+module; migrations, schema maintenance and native workers also own their SQL.
+Cross-table reads and writes belong to the repository that owns the operation.
 
 ---
 
@@ -52,7 +53,7 @@ only when several session fields must change atomically. Other dedicated methods
 include `appendSwipeToMessage`,
 `appendAgentSwipe({kind: 'cleaned' | 'final'})` (nested blue sub-swipe +
 `_syncAgentSwipesToMeta`), `updateAgentSwipeContent` / `removeAgentSwipe`
-(in-place swipe editers used by the swipe-first cleaner flow — re-sync
+(in-place swipe editors used by the swipe-first cleaner flow — re-sync
 `swipesMeta` the same way), and the chat/character variable-scope methods.
 
 ---
@@ -71,6 +72,17 @@ Order:
 
 Never cache an optimistic, generated, restoration, or pre-write snapshot.
 
+## Chat message storage
+
+`ChatMessageStorageRepo` owns the legacy/row-backed boundary. New sessions use
+message rows; an existing session without storage state still reads its legacy
+JSON. Normal readers see only the active generation; migration staging stays
+invisible until verified publication and clearing the legacy blob in one
+transaction. The order key, not message ID or timestamp, orders the transcript.
+IDs can be empty or duplicate in supported histories. Use the repository's
+revision-fenced range/ID reads for bounded consumers; do not pass a partial
+transcript to an API that expects a complete `ChatSession`.
+
 ---
 
 ## Schema migrations
@@ -84,19 +96,20 @@ integrity helpers are split into these `app_db.dart` parts:
 - `migrations/upgrade_v2_v50.dart`
 - `migrations/upgrade_v51_v100.dart`
 - `migrations/upgrade_v101_v131.dart`
-- `migrations/upgrade_v132.dart` through `migrations/upgrade_v135.dart`
+- version-specific parts under `migrations/` from v132 onward; v136 integrity
+  and v146 staging lifecycle also have steps in `app_db.dart`
 - `migrations/database_integrity.dart`
 - `migrations/studio_legacy.dart`
 
 All schema changes must update the registration/migration path in
 `app_db.dart`. Bump the schema version and add a guarded `from -> to` migration
 step; never modify existing column types without a migration. The current
-schema is **v136** with **56 registered tables**. Local v136 runs a complete
-declared-index and integrity-trigger pass after all historical upgrade steps
+schema is **v148**. The full declared-index and integrity-trigger pass introduced
+in v136 still runs after all historical upgrade steps
 (also after fresh creation). Required unique-index creation fails closed on
 duplicates or other SQL/storage errors; it never silently skips enforcement.
 
-Migration history:
+Selected migration history (the upgrade parts are authoritative):
 - v18: added `characters.picksHash`
 - v19: added `characters.createdAt` + data migration (`SET created_at = updated_at WHERE created_at = 0`)
 - v20: added `extension_presets` and `info_blocks` tables (extension system)
@@ -247,6 +260,10 @@ Migration history:
   last upgrade, and replaces the request-capture update trigger. Captures allow
   exactly one NULL → non-NULL `message_id` binding with every other column
   unchanged (NULL-safe comparison); payload edits, rebinding and unbinding fail.
+- v145–146: add chat message rows, active storage state, and resumable staging
+  lifecycle without rewriting transcripts during schema upgrade.
+- v147: adds compact reconciliation state storage, checkpoints and transitions.
+- v148: adds content-addressed lorebook entry snapshots for manifest evidence.
 
 Character `depthPrompt` / depth / role and `world` round-trip through the V2
 `extensions.depth_prompt` and `extensions.world` keys, not dedicated columns.
@@ -284,18 +301,10 @@ scopes. The `chat` and `character` scopes go through dedicated repo
 methods that wrap the read-modify-write in a Drift transaction so two
 concurrent bridge calls cannot interleave:
 
-```dart
-// ChatRepo.updateSessionVarsJson
-await db.transaction(() async {
-  final session = await repo.getById(sessionId);
-  final next = mutator(_decodeChatVars(session.sessionVars));
-  if (next.isEmpty) session.sessionVars.remove(_chatVarsKey);
-  else session.sessionVars[_chatVarsKey] = jsonEncode(next);
-  await repo.put(session);
-});
-
-// CharacterRepo.updateExtensionsJson — same shape, on the extensions map.
-```
+`ChatRepo.updateSessionVarsJson` reads the latest stored map and writes only
+`session_vars_json` in that transaction. `CharacterRepo.updateExtensionsJson`
+is the character-scope entry point. Neither scope should replace a previously
+hydrated owner object.
 
 `global` variables go through `GlobalVariablesRepo` (SharedPreferences
 JSON) with a serialized write lock (`_writeLock`) and a 64 KiB payload
@@ -351,7 +360,9 @@ the detach travels to the cloud as a normal lorebook-collection update.
 `CharactersNotifier.removeMany` performs sync tombstones, preference cleanup,
 and filesystem cleanup only after the DB transaction commits. Remote sync
 deletion uses the same neutral deletion stores without creating local
-tombstones.
+tombstones. The cloud manifest retains explicit chat tombstones; dependent
+payloads do not override the session cascade or independently apply when a
+local edit keeps the deletion in conflict. See [cloud sync](../CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals).
 
 **Clear chat is not delete session.** `SessionDeletionRepo.clearSession`
 transactionally replaces messages and clears message-derived runtime state,
@@ -426,18 +437,17 @@ it preserves manual entries, scan drafts, range summaries, Studio Ledger facts,
 and MemoryBook settings. Normal MemoryBook scan and approval flows remain
 user-directed and go through `MemoryBookRepo`.
 
-Deleting an assistant message still calls
-`MemoryBookRepo.deleteForMessage(sessionId, messageId)` to retract any normal
-MemoryBook items sourced from that message.
+Deleting messages retracts affected MemoryBook source items through
+`MemoryBookRepo.deleteForMessages` in the same transaction.
 
 ---
 
 ## Tracker snapshot rollback system
 
 `tracker_snapshots` is an immutable per-agent-swipe snapshot of canonical
-tracker state, written after Studio Ledger applies an accepted update. Rollback
-is **emergent**: deleting rows makes the preceding committed snapshot the
-latest, then `tracker_rows` is restored from it.
+tracker state, written after Studio Ledger applies an accepted update. Message
+deletion resolves the rollback base from the retained transcript and updates
+`tracker_rows` in the same transaction as the transcript and provenance changes.
 
 ### Granularity
 
@@ -453,11 +463,10 @@ tracker state.
 
 ### Sentinel anchor for legacy data
 
-Migrated `tracker_rows` (Phase 7 migration v51) become a baseline snapshot
-at the sentinel anchor `(messageId='', committed=1)`. This anchor is
-**never** dropped by `deleteForMessage` (only by `deleteBySessionId` /
-`deleteByCharacterId`), so legacy sessions always have a baseline until the
-session itself is deleted.
+Migration v51 copied legacy `tracker_rows` to a baseline snapshot at
+`(messageId='', committed=1)`. Per-message cleanup must not pass that sentinel
+to a repository delete filter. Whole-session snapshot cleanup, including
+Clear Chat, can remove it.
 
 ### Write path
 
@@ -465,8 +474,8 @@ Studio Ledger applies typed tracker operations, re-reads the resulting state,
 and upserts an immutable snapshot at that anchor via
 `TrackerSnapshotRepo.upsertTrackers`. The snapshot is initially `committed=0`.
 
-`commitLatest` is called by `ChatNotifier.sendMessage` just before the next
-generation starts. Committed snapshots are surfaced by the read path;
+`ChatNotifier` commits the selected anchor before generation starts.
+Committed snapshots are surfaced by the read path;
 uncommitted snapshots are tentative state from the most recent Ledger pass.
 
 `CleanerStage` normally pre-creates the `'cleaned'` agent swipe and immediately
@@ -477,15 +486,16 @@ available.
 
 ### Read path (snapshot-first)
 
-The Ledger and tracker-values UI call `getLatestCommitted` / `getLatest` and
-fall back to `trackerRepoProvider.getBySessionId` when no snapshot exists
-(legacy sessions that have not yet produced a snapshot).
+Model-authored Ledger state comes from committed snapshot evidence; live manual
+`canon_override:*` and `canon_lock:*` rows can take precedence. Do not treat
+uncommitted live model rows as a fallback when a snapshot is absent. Live
+canon resolution and historical snapshot listing have different purposes.
 
 ### Rollback paths
 
 | User action | Repo method | Effect |
 |-------------|-------------|--------|
-| Delete a message | `ChatRepo.deleteMessage` → `trackerSnapshotRepo.deleteForMessage` + `trackerRepo.replaceForSession` + `memoryBookRepo.deleteForMessage` | All snapshots at that `messageId` are dropped; the preceding committed snapshot becomes the latest. The live `tracker_rows` store is restored from it, so Tracker values and Studio state reflect the prior accepted message. MemoryBook items whose `messageIds` contains the deleted `messageId` are also dropped. |
+| Delete messages | `ChatMessageService.commitDeleteMessages` | Selects the committed rollback base for the retained prefix, removes invalidated snapshots and MemoryBook items, and restores live tracker state in one transaction. |
 | Delete a session | `chat_history_provider.deleteSession` → `deleteBySessionId` + `SyncDeletionTracker.record('tracker_snapshot', sessionId)` | All snapshots for the session are dropped; cloud sync deletion is tracked. |
 | Clear chat | `SessionDeletionRepo.clearSession` | Replaces messages and purges message-derived runtime rows, including snapshots, while preserving the session, baseline, Studio config, bindings, and MemoryBook settings. |
 | Delete by character | `CharacterDeletionRepo.deleteCharacters` → shared session cascade | All snapshots and other session-owned rows for all character sessions are dropped atomically. |
@@ -495,7 +505,7 @@ fall back to `trackerRepoProvider.getBySessionId` when no snapshot exists
 ### Cloud sync coverage (Phase 9)
 
 `tracker_snapshots` entered the backup format at v5 and remains in the current
-backup whitelist (`backup_exporter.dart`, backup schema v12). It has full cloud
+backup whitelist (`backup_exporter.dart`, backup schema v15). It has full cloud
 sync coverage via
 `SyncTrackerSnapshotStore` + `TrackerSnapshotSyncStore` adapter. Sync
 follows the InfoBlock per-session collection pattern: one entry per
@@ -513,9 +523,8 @@ tracked via `SyncDeletionTracker.record('tracker_snapshot', sessionId)`.
 - **Never** mutate an existing snapshot row. Snapshots are write-once; the
   only allowed writes are `upsertTrackers` (insert-or-replace by PK),
   `commit` / `commitLatest` (flip `committed` 0→1), and delete methods.
-- **Never** drop the sentinel anchor `(messageId='')` via
-  `deleteForMessage`. Only `deleteBySessionId` / `deleteByCharacterId`
-  may drop it.
+- **Never** include the sentinel anchor `(messageId='')` in a per-message
+  delete. It is eligible for whole-session snapshot cleanup only.
 
 ---
 

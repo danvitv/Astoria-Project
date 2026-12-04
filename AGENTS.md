@@ -6,10 +6,9 @@ this project without separate approval. Keep delegated work within the user's
 request and project rules; delegation does not expand permissions or authorize
 otherwise restricted actions. See the delegation guidance in `CLAUDE.md`.
 
-## Current delivery checkpoint (2026-11-11)
+## Delivery scope
 
-Work is currently on `feat/astoria-assistant`. The immediate goal is a usable
-private dev preview, not completion of every planned subsystem. Do not restart
+The Astoria Assistant branch targets a usable private dev preview. Do not restart
 accepted work or expand the remaining backlog unless the maintainer asks for a
 specific slice.
 
@@ -19,9 +18,9 @@ specific slice.
   durable jobs, app-scoped automatic execution and startup/resume recovery,
   shared model-budget planning, initial-scan backup, compact status/review UI,
   explicit acceptance, source-currentness fences and temporal safeguards.
-- The completed automatic-flow checkpoint is `80148c05`; current follow-up HEAD
-  also includes honest queue cancellation/status handling and scene-time / Ledger
-  anti-transfer safeguards. Focused tests, scoped analysis and race review passed.
+- The automatic-flow checkpoint was `80148c05`. Its follow-ups added queue
+  cancellation/status handling and scene-time / Ledger anti-transfer safeguards.
+  The November 11 checkpoint recorded focused tests, scoped analysis and race review.
 - This is locally delivery-ready, not device/provider quality proof. A live scan
   confirmed the worker and safety fences and exposed a v2 prompt/allocation bug:
   the response schema was underspecified and event IDs were not bound to their
@@ -31,8 +30,11 @@ specific slice.
   error; the queue can copy it explicitly and warns that it contains private Memory
   Book text. AVD and a complete real-device scenario remain unrun; do not restart
   AVD implicitly.
-- Event-registry cloud sync, cross-branch lineage, structured witness/language
-  semantics and richer revision history remain later work.
+- Accepted event-registry sync (`b429029e`), post-sync consolidation reconciliation
+  (`d2d823f3`) and the improved Russian key matcher (`0575300f`) are implemented.
+  Cross-branch lineage, structured witness/language semantics and richer revision
+  history remain later work. Read `docs/untracked/MEMORY_CONSOLIDATION_PLAN.md`
+  when present as local planning context; it does not authorize implementation.
 
 ### Astoria Assistant
 
@@ -43,10 +45,9 @@ specific slice.
 - The complete original product plan is not finished. Remaining scope includes
   broader application control, richer causal diagnostics, unfinished credential
   migration/legacy plaintext cleanup, and live provider/device validation.
-- `docs/ASTORIA_ASSISTANT_STATUS.md` and
-  `docs/ASTORIA_ASSISTANT_HANDOFF.md` contain capability boundaries and accepted
-  evidence, but their dated reviewed-HEAD fields are historical snapshots. The
-  branch history and this checkpoint take precedence for current repository state.
+- [Assistant status](docs/ASTORIA_ASSISTANT_STATUS.md) tracks delivered capabilities,
+  verification limits and any explicitly marked working-tree work. The
+  [assistant plan](docs/ASTORIA_ASSISTANT_PLAN.md) tracks remaining product scope.
 
 ### Preview and distribution boundary
 

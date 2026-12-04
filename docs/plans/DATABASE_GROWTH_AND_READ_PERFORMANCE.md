@@ -2,9 +2,9 @@
 
 **Status:** diagnostic companion to the unified architecture in
 [`UNIFIED_DATABASE_ACCESS_REFACTOR.md`](UNIFIED_DATABASE_ACCESS_REFACTOR.md).
-Chat-message storage slices A–C are implemented; do not restart them. This plan
-owns measurements, read-path prioritization, and bounded Agent Ops reads; it does
-not independently prescribe a second storage architecture.
+Chat-message storage slices A–C and the first bounded Agent Ops reads are
+implemented. This plan owns growth attribution, read-path measurements and
+remaining validation; storage design belongs to the unified plan.
 
 ## Problem statement
 
@@ -16,12 +16,12 @@ query invalidation, Flutter rebuilds, and WebView rendering are separate possibl
 contributors.
 
 Memory Book is also a known aggregate candidate: its canonical entries and
-pending drafts are serialized as two JSON arrays in one session row. The full
-normalization design and transaction boundary belong to the unified plan; this
-document contributes measurement and workload evidence, not a parallel schema.
+pending drafts are serialized as two JSON arrays in one session row. Baseline
+measurements did not justify normalization; see the Memory Book decision in the
+unified plan.
 
-The current chat schema stores legacy histories in `chat_sessions.messages_json`.
-The active row-storage migration introduces one JSON payload per message plus
+Legacy histories remain in `chat_sessions.messages_json` until migrated. New
+chats use one JSON payload per message plus
 indexes and resumable staging. During migration, the old blob and staged rows
 coexist; successful publication clears the blob. This can temporarily raise disk
 use, especially for a large session, and row/index overhead may leave the final
@@ -151,29 +151,23 @@ upload/download/merge parity and explicit delete/tombstone handling. If it chang
 page/blob layout, account for unreachable remote objects and test planned GC rather
 than assuming sync prunes them.
 
-**Agent Ops first measurement:** the default Reconciler tab loads the full chat
-to compute message ordinals and find the next actionable Ledger target. It also
-loads up to 50 full debug rows and filters by run kind in Dart. Measure both
-reads separately. Try a summary projection with raw/repair responses fetched
-by session and run ID only on expansion. Confirm whether the intended list is
-reconciliation runs among the latest 50 overall or the latest 50 reconciliation
-runs before moving the filter into SQL. Replace the full chat read only after
-preserving the exact ordinal and Ledger target behavior on both storage backends.
+**Agent Ops:** measure first-page reads separately from audit/evidence and
+expansion. Reconciler projects debug runs and fetches full details by ID on
+expansion. Its separate evidence task reuses one transcript for the audit,
+message ordinals and the next actionable Ledger target, and reads only the
+lorebook manifest identities and hashes (`2795d0fd`, `c7b150c2`).
 
-### 5. On-demand batch loading across Agent Ops
+### 5. Agent Ops paging contract and validation
 
-Applies to every list on every Agent Ops screen: Reconciler (reconciliation
-commits and debug runs), Snapshots (tracker snapshots) and Collector (runs).
-Maintainer decision: the screen always loads the latest 10 items of each list;
-everything older is loaded on request. No list hydrates its whole history when
-the screen opens.
+Reconciler pages commits and debug runs, Collector pages runs and observations,
+and Snapshots pages by message batch. These lists start with 10 items and expose
+older pages with a remaining counter. Card Rewriter pages claims and proposals
+and loads heavy details on expansion. Paging bounds displayed payloads; a
+separate audit, blocker lookup, count or ordinal calculation can inspect older
+metadata. See [the delivered read paths](CHAT_MESSAGE_ROW_STORAGE.md#11-состояние-поставок-и-следующие-шаги).
 
-- **Initial load:** the latest 10 items per list, in a fixed order by creation
-  time and then a stable unique ID. One aggregate count query for the items not
-  yet loaded; no other payload is read.
-- **Load more:** one page per request. Proposed page size is 20, by keyset on the
-  same order rather than `OFFSET`; the size is a proposal to tune after the first
-  measurement, not a settled value.
+- **Snapshots:** first 10, then 20 per request by keyset. Display the count
+  beyond the current cursor and never treat that count as an editable page size.
 - **Count in the UI:** show how many older items are not loaded yet, next to the
   load-more control, and update it after each page. Confirmed by the maintainer:
   this is a remaining counter, not an editable "how many to load" field.
@@ -182,49 +176,35 @@ the screen opens.
 - **Direct access:** an item that another action needs (the latest commit for
   regeneration, a run referenced by a rewrite job, a link from another screen) is
   read by ID and never depends on which pages are loaded.
-- **New items while open:** if the list is on its first page, prepend the new item
-  and drop the overflow; otherwise add it to the "not loaded" count.
+- **Snapshot changes:** refresh the requested window on snapshot-only changes;
+  restart at the first page when the history version changes.
 - **Snapshots order (maintainer decision):** by the message batch the snapshot
-  is anchored to, newest batch first. The tab already sorts this way in Dart,
-  but only after loading every snapshot and the whole chat. The message position
-  is not stored on the snapshot row, so the page query has to take it from the
-  message rows. Ties inside one batch (several swipes or agent swipes of the
-  same message) are ordered by swipe, then agent swipe. The baseline snapshot
-  with an empty message ID has no batch and is listed last. Snapshots of
-  messages that are not row-backed yet have no cheap position in SQL: for those
-  sessions fall back to creation time, or list them after the session is
-  migrated. The per-snapshot "messages N–M" label comes from the same position
-  lookup instead of the full chat read.
+  is anchored to, newest batch first. The query computes positions from active
+  message rows or a compact legacy position map. Ties use swipe, then agent
+  swipe. The baseline snapshot with an empty message ID has no batch and is
+  listed last. The "messages N–M" label uses the same position lookup.
 - **What “message batch” means:** preserve the existing view semantics, not a
   new timestamp heuristic. For an anchored assistant message, `end` is its
   one-based message position; `start` is that position unless the preceding
   message is a user message, in which case it is the preceding user position.
   The opening assistant-user-assistant shape keeps its existing special case.
   The batch sort key is therefore `(end_position, start_position, swipe_id,
-  agent_swipe_id, stable_snapshot_id)` descending, with the empty baseline
+  agent_swipe_id, message_id)` descending, with the empty baseline
   after all anchored snapshots.
 - **Identity requirement:** do not join a snapshot to a message by
   `session_id + message_id` alone. Legacy data permits empty or duplicate
-  message IDs, and the current Dart map silently keeps only the last duplicate.
-  The row-backed API must carry the message occurrence/position (or a stored
-  position key) as part of the snapshot anchor. If the existing snapshot row
-  cannot be changed in the active storage slice, build a bounded compatibility
-  resolver that detects ambiguous IDs and uses the current legacy behavior only
-  with an explicit `ambiguous legacy anchor` marker; never claim an exact batch
-  label in that case.
+  message IDs. The pager reports duplicate and missing anchors in either
+  backend without an exact batch label; it does not guess an occurrence.
 - **Paging cursor:** page by the complete batch sort key, not `OFFSET`. The
   cursor must contain the last `(end_position, start_position, swipe_id,
-  agent_swipe_id, stable_snapshot_id)` returned. A cursor must remain stable
+  agent_swipe_id, message_id)` returned. A cursor must remain stable
   while older pages are fetched even if a new snapshot is written at the head.
   Deleting or reordering messages may invalidate message-position cursors; then
   restart from the first page and show a refresh/recalculation state rather than
   mixing old and new pages.
-- **Legacy fallback:** for an old JSON-backed session, one bounded preparation
-  query may derive message positions and batch boundaries, but it must not
-  repeatedly decode the whole chat for every page. Cache the derived mapping for
-  the lifetime of one paging request/revision, invalidate it on a chat revision
-  change, and report the fallback in diagnostics. The row-backed path should
-  resolve positions through indexed message rows.
+- **Legacy fallback:** the pager decodes the JSON once per history version to
+  derive compact positions, then reuses that map across pages. SQL computes
+  row-backed ordinals from the active generation without decoding message JSON.
 - **Snapshot-specific acceptance tests:** cover (1) two snapshots for one
   assistant endpoint staying adjacent, newest swipe/agent swipe first; (2) a
   later-created snapshot for an older message still appearing after a newer
@@ -238,9 +218,6 @@ the screen opens.
   collection hashes. Push/pull into a disposable DB preserves snapshot anchors;
   deleting a session still emits the owner tombstone, while page fetch/cursor
   invalidation never does.
-- **To check before implementation:** keep the Reconciler debug-run semantics
-  decision from section 4; and keep this off the files the chat-storage agent is
-  editing.
 
 ### Agent Ops measurement — 2026-11-28
 
@@ -275,9 +252,9 @@ identity and hash; the timing above does not include that change.
 
 ## Exit criteria
 
-- Each Agent Ops screen opens with the latest 10 items per list and reads nothing
-  older until asked; the remaining count is correct after paging and after new
-  items arrive.
+- Agent Ops returns only the initial visible page for paged lists and reads
+  heavy details on request; verify counts and refresh behavior separately from
+  the metadata needed for audit, ordering and blocker detection.
 
 - The two-week growth is attributed to specific tables/files or explicitly
   remains unknown pending a safe local measurement.
@@ -299,5 +276,4 @@ identity and hash; the timing above does not include that change.
   destructive database maintenance as part of this planning task.
 - No database sharding, wholesale cache layer, retention deletion, or schema
   rewrite without measurement and an explicit migration/recovery design.
-- Do not disturb the other agent's uncommitted implementation or test files.
 - Do not treat smaller source files or fewer lines as a performance result.

@@ -5,6 +5,9 @@ Studio Ledger decomposition. File size alone is not a reason to refactor. Work
 is prioritized when a boundary isolates business invariants, transactions,
 asynchronous ownership, or a dependency fan-out that makes changes risky.
 
+Source/history checkpoint: 2026-12-04. Database ownership and compatibility
+work is tracked in the [unified access plan](plans/UNIFIED_DATABASE_ACCESS_REFACTOR.md).
+
 ## Completed foundation
 
 The `refactor/db-studio-dedup` work established the following boundaries:
@@ -51,11 +54,12 @@ Current ownership is:
 transforms with destructive multi-repository transactions, causal rollback,
 manifest cleanup, cache updates, and Riverpod invalidation.
 
-Start by moving direct Drift manifest cleanup into
-`LorebookUseManifestRepo`. Then extract a pure `ChatSwipeStateMachine` and
-`MessageDeletionPlanner` behind the existing static/public entry points. Move
-transaction orchestration only after those boundaries have characterization
-coverage.
+Manifest deletion now goes through `LorebookUseManifestRepo.deleteByVariation`.
+Deletion also replans against the row inside the transaction (`0e0c3fc2`), and
+current storage supports both legacy and row-backed chats. If extracting pure
+swipe transforms or deletion planning, preserve the distinction between the
+optimistic UI plan and the transactional recheck for both backends. Move
+transaction orchestration only after characterization of those boundaries.
 
 ## 3. Cloud Sync Engine
 
@@ -81,7 +85,10 @@ refresh, ExtBlocks, and Ledger ordering. Add direct tests for cleaned,
 no-change, partial, skipped, aborted, and hard-error outcomes before extracting
 `CleanerSwipeSession`, `CleanerExecutionRunner`, and post-processing.
 
-The `cleaner -> ExtBlocks -> Ledger` ordering is a behavioral contract.
+Preserve the stage dependencies on the final selected variation. Cleaner-off
+and no-auto-clean branches have their own routing; do not make those branches
+depend on cleaner success. Automatic Card Evolution has separate durable
+background ownership; see [post-generation](CHAT_POST_GENERATION.md).
 
 ## 5. Reconciliation Sync Store
 
@@ -113,10 +120,11 @@ and one top-level transactional merger. The transaction must remain atomic.
 - Wire `CleanerSettings.postCleanerAuditModel` through a distinct runtime model
   resolution path, or explicitly remove the setting. The UI and persisted model
   exist, but `CleanerStage` currently uses the cleaner config for both calls.
-- Decide whether the remaining MemoryBook hardening work is still required:
-  read-only Lucy output auditing and stronger write-time semantic duplicate
-  prevention are not implemented. Visible-window exclusion and temporal
-  diversity already are.
+- Decide whether read-only Lucy output auditing or stricter semantic duplicate
+  rejection at ordinary MemoryBook write time is needed. The implemented
+  review-gated Memory + Links consolidation is a separate path; do not infer
+  automatic merging or substitute it for either decision. Visible-window
+  exclusion and temporal diversity are already implemented.
 - Benchmark incremental chat-embedding manifests before adding persistent
   watermark metadata.
 - Profile chat and WebView rebuild/platform-view creation counts before changing
@@ -125,8 +133,9 @@ and one top-level transactional merger. The transaction must remain atomic.
   generation.
 - Measure periodic extension behavior on mobile lifecycle transitions and
   long-running visual Chat WebView sessions before expanding its scope.
-- Treat relational chat storage and SQLite runtime replacement as independent
-  migration projects.
+- [Relational chat storage](plans/CHAT_MESSAGE_ROW_STORAGE.md) and its migration
+  are already delivered in stages; any SQLite runtime replacement is a separate
+  decision, not a prerequisite for the existing row-backed path.
 
 ## Intentional Non-targets
 

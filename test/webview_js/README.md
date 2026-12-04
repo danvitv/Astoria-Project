@@ -5,7 +5,7 @@ of `assets/chat_webview/` in a headless Chromium and assert on what the browser
 built: the DOM inside the message shadow root, the CSS it resolved, and what a
 click does.
 
-`test/webview_assets_test.dart` stays what it is — static checks on the *source*
+[The Dart asset tests](../webview_assets_test.dart) are static checks on the *source*
 of those assets. It cannot catch a rendering regression, which is why these
 exist.
 
@@ -13,12 +13,13 @@ exist.
 
 ```bash
 cd test/webview_js
-npm ci                       # or: npm install
+npm ci
 npx playwright install chromium
 npm test
 ```
 
-`npm test` starts the static server in `harness/server.js` itself (the harness
+`npm test` starts the static server in `harness/server.js` or reuses it locally
+if already running (the harness
 imports the assets by their real paths, and ES modules do not load over
 `file://`).
 
@@ -27,7 +28,7 @@ imports the assets by their real paths, and ES modules do not load over
 | Path | What it is |
 |---|---|
 | `corpus/cards.js` | the card corpus — one entry per message body worth protecting |
-| `harness/harness.html`, `harness/harness.js` | one message, rendered exactly the way `message_renderer.js` renders it |
+| `harness/harness.html`, `harness/harness.js` | browser fixtures using the app formatter and renderer |
 | `harness/server.js` | static server rooted at the repository |
 | `specs/cards.spec.js` | the structure the browser must build for each card |
 | `specs/interaction.spec.js` | clicks, `:target`, links, scripts-off behaviour |
@@ -36,6 +37,7 @@ imports the assets by their real paths, and ES modules do not load over
 | `specs/virtual_window.spec.js` | the render window of the virtualised list — the chat must never go blank |
 | `specs/search_navigation.spec.js` | walking the search hits — every arrow press lands on its own match |
 | `specs/selection_window.spec.js` | selecting messages the render window does not hold |
+| `corpus/studio_swipes.js`, `specs/studio_swipes.spec.js` | recorded Studio swipe cases and their assertions |
 
 ## The rule
 

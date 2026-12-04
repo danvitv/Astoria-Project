@@ -72,6 +72,11 @@ for the affected operation. Writer exclusion, original ROOT validation before
 actual POSTs and encrypted body-disclosure provenance remain mandatory. Source-only
 retry/regeneration must not replay configuration, repair or backup effects.
 
+Recorded local outcomes do not authorize a fresh probe. For example, a Studio
+Writer commit says only what happened to that local write, and a Recall routing
+count describes the constructed request. Neither demonstrates provider receipt,
+cloud state or credential validity.
+
 Old exact-selection policies remain a compatibility format, not the normal UI.
 Their selected message IDs and private handles retain their originating owner;
 they must not silently be rebound while introducing application-wide consent.
