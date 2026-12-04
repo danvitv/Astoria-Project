@@ -287,7 +287,8 @@ class SyncEngine {
             !previousChat.deleted &&
             cloudChat != null &&
             localChat.hash == previousChat.hash &&
-            (cloudChat.deleted || cloudChat.hash != localChat.hash)) {
+            !cloudChat.deleted &&
+            cloudChat.hash != localChat.hash) {
           // Protect the owner too: publishing its old message prefix would
           // orphan complete cloud snapshots and make the repair truncate again.
           // Do not advance the local owner baseline without importing that chat.
@@ -299,6 +300,34 @@ class SyncEngine {
     }
     localManifest = await _bridgeCharacterHashes(localManifest, cloudManifest);
     localManifest = await _unorderedBridge.bridge(localManifest, cloudManifest);
+    final oldCloudEntries =
+        cloudManifest?.entries ?? const <String, SyncManifestEntry>{};
+    if (localManifest.acceptedLocalHashes.isNotEmpty) {
+      final restored = <String, SyncManifestEntry>{};
+      for (final accepted in localManifest.acceptedLocalHashes.entries) {
+        final journal = localManifest.entries[accepted.key];
+        if (journal == null ||
+            journal.deleted ||
+            journal.type != 'reconciliation_state' ||
+            accepted.value.isEmpty ||
+            (!_coveredByChatDeletion(journal, oldCloudEntries) &&
+                oldCloudEntries.containsKey(journal.key)) ||
+            localManifest.entries[entryKey('chat', journal.id)]?.deleted !=
+                false) {
+          continue;
+        }
+        // A push-first restoration publishes the local journal under its own
+        // fingerprint, not the hash of the old cloud copy.
+        restored[accepted.key] = journal.copyWith(hash: accepted.value);
+      }
+      if (restored.isNotEmpty) {
+        localManifest = localManifest.copyWith(
+          entries: {...localManifest.entries, ...restored},
+          acceptedLocalHashes: {...localManifest.acceptedLocalHashes}
+            ..removeWhere((key, _) => restored.containsKey(key)),
+        );
+      }
+    }
     // Fingerprint the bytes that include keys, not an accepted keyless hash.
     final apiPushSnapshot = (await _read(_apiRepo.getAll)).map((a) {
       return (_includeApiKeys ? a : a.copyWith(apiKey: '', embeddingApiKey: ''))
@@ -399,7 +428,7 @@ class SyncEngine {
     await _pruneCompactPublications();
 
     for (final entry in entries) {
-      final cloudEntry = cloudManifest?.entries[entry.key];
+      final cloudEntry = oldCloudEntries[entry.key];
 
       if (localManifest.trackerSnapshotRestoreHashes.containsKey(entry.key)) {
         // Even a changed cloud hash or missing payload must not cause this
@@ -451,7 +480,8 @@ class SyncEngine {
       if (!keysMissing &&
           cloudEntry != null &&
           !cloudEntry.deleted &&
-          cloudEntry.hash == entry.hash) {
+          cloudEntry.hash == entry.hash &&
+          !_coveredByChatDeletion(entry, oldCloudEntries)) {
         final listingVerifiedMissing =
             cloudListing.foldersWithFiles.contains(
               _cloudParentFolder(entry.path),
@@ -560,20 +590,28 @@ class SyncEngine {
     }
 
     final cleanedEntries = <String, SyncManifestEntry>{
-      ...?cloudManifest?.entries,
+      for (final entry in oldCloudEntries.values)
+        if (!_coveredByChatDeletion(entry, oldCloudEntries)) entry.key: entry,
       ...localManifest.entries,
     };
     for (final entry in localManifest.entries.values) {
-      if (entry.deleted && entry.type != 'memory_event_registry') {
+      if (entry.deleted &&
+          entry.type != 'chat' &&
+          entry.type != 'memory_event_registry') {
         cleanedEntries.remove(entry.key);
       }
     }
+    cleanedEntries.removeWhere(
+      (_, entry) =>
+          !entry.deleted && _coveredByChatDeletion(entry, cleanedEntries),
+    );
     final acceptedLocalHashes = Map<String, String>.from(
       localManifest.acceptedLocalHashes,
     );
     for (final key in localManifest.trackerSnapshotRestoreHashes.keys) {
       final cloudEntry = cloudManifest?.entries[key];
-      if (cloudEntry == null) {
+      if (cloudEntry == null ||
+          _coveredByChatDeletion(cloudEntry, oldCloudEntries)) {
         cleanedEntries.remove(key);
       } else {
         cleanedEntries[key] = cloudEntry;
@@ -735,6 +773,7 @@ class SyncEngine {
     final acceptedCloudEntries = <SyncManifestEntry>[];
 
     for (final cloudEntry in entries) {
+      if (_coveredByChatDeletion(cloudEntry, cloudManifest.entries)) continue;
       if (cloudEntry.type == 'rewrite_job_history') {
         if (_rewriteJobHistoryStore == null || cloudEntry.deleted) continue;
         final chatEntry =
@@ -934,6 +973,7 @@ class SyncEngine {
     final locallyRejectedRegistryTombstones = <SyncManifestEntry>[];
 
     for (final cloudEntry in cloudManifest.entries.values) {
+      if (_coveredByChatDeletion(cloudEntry, cloudManifest.entries)) continue;
       if (cloudEntry.type == 'rewrite_job_history') {
         if (_rewriteJobHistoryStore == null || cloudEntry.deleted) continue;
         final chatEntry =
@@ -1075,11 +1115,19 @@ class SyncEngine {
     ],
     () async {
       final appliedEntries = <SyncManifestEntry>[];
+      final deletedCloudChats = {
+        for (final entry in cloudManifest.entries.values)
+          if (entry.type == 'chat' && entry.deleted) entry.id,
+      };
+      final chatDeletions = pullEntries
+          .where((entry) => entry.type == 'chat' && entry.deleted)
+          .toList(growable: false);
       final consolidationChanges = <String, Set<String>>{};
       var processed = 0;
       final primaryEntries = pullEntries
           .where(
             (entry) =>
+                !(entry.type == 'chat' && entry.deleted) &&
                 entry.type != 'session_lorebook_overlays' &&
                 entry.type != 'reconciliation_state' &&
                 entry.type != 'rewrite_job_history' &&
@@ -1196,6 +1244,7 @@ class SyncEngine {
             } else {
               await _pullEntry(
                 entry,
+                deletedCloudChats: deletedCloudChats,
                 onProgress: (message) {
                   _checkCurrent();
                   onProgress(
@@ -1208,7 +1257,11 @@ class SyncEngine {
                 },
               );
               _checkCurrent();
-              appliedEntries.add(entry);
+              // This collection may retain books for a chat whose deletion
+              // is still in conflict. Keep the actual local hash in that case.
+              if (entry.type != 'lorebooks' || deletedCloudChats.isEmpty) {
+                appliedEntries.add(entry);
+              }
             }
             if (entry.type == 'chat' ||
                 entry.type == 'memory_book' ||
@@ -1248,6 +1301,13 @@ class SyncEngine {
       // Both dependent aggregates validate against chats/base lorebooks. Apply
       // primary entities first, current lore projections second, and immutable
       // reconciliation provenance last.
+      // Settle chat cascades before the lorebook collection rebuilds its
+      // activation preferences from the surviving rows.
+      final chatDeletionErrors = await applyEntries(chatDeletions);
+      _checkCurrent();
+      if (chatDeletionErrors.isNotEmpty) {
+        throw SyncQueueAggregateError(chatDeletionErrors);
+      }
       final primaryErrors = await applyEntries(primaryEntries);
       _checkCurrent();
       if (primaryErrors.isNotEmpty) {
@@ -1260,15 +1320,16 @@ class SyncEngine {
       if (snapshotErrors.isNotEmpty) {
         throw SyncQueueAggregateError(snapshotErrors);
       }
-      final touchedSessionIds = [...primaryEntries, ...snapshotRestoreEntries]
-          .where(
-            (entry) =>
-                entry.type == 'chat' ||
-                entry.type == 'tracker_snapshot' ||
-                entry.type == 'tracker_value',
-          )
-          .map((entry) => entry.id)
-          .toSet();
+      final touchedSessionIds =
+          [...chatDeletions, ...primaryEntries, ...snapshotRestoreEntries]
+              .where(
+                (entry) =>
+                    entry.type == 'chat' ||
+                    entry.type == 'tracker_snapshot' ||
+                    entry.type == 'tracker_value',
+              )
+              .map((entry) => entry.id)
+              .toSet();
       final reconcile = _reconcilePulledSessions;
       if (reconcile != null) {
         // Each callback owns ONE atomic session transaction. A started session
@@ -1329,7 +1390,20 @@ class SyncEngine {
       ),
     );
     onPhase?.call('Verifying sync anchors...');
-    await _unorderedBridge.verifyAnchors(localManifest);
+    final appliedChatDeletions = {
+      for (final entry in acceptedCloudEntries)
+        if (entry.type == 'chat' && entry.deleted) entry.key: entry,
+    };
+    await _unorderedBridge.verifyAnchors(
+      localManifest.copyWith(
+        acceptedLocalHashes: {...localManifest.acceptedLocalHashes}
+          ..removeWhere((key, _) {
+            final entry = localManifest.entries[key];
+            return entry != null &&
+                _coveredByChatDeletion(entry, appliedChatDeletions);
+          }),
+      ),
+    );
     final entries = Map<String, SyncManifestEntry>.from(rebuilt.entries);
     final acceptedLocalHashes = <String, String>{};
     final trackerSnapshotRestoreHashes = Map<String, String>.from(
@@ -1754,6 +1828,7 @@ class SyncEngine {
   Future<void> _pullEntry(
     SyncManifestEntry entry, {
     void Function(String)? onProgress,
+    Set<String> deletedCloudChats = const {},
   }) async {
     _checkCurrent();
     if (entry.deleted) {
@@ -1775,7 +1850,14 @@ class SyncEngine {
     _checkCurrent();
     if (cloudData == null) return;
 
-    await _applyCloudEntity(entry.type, entry.id, cloudData);
+    if (entry.type == 'lorebooks' && deletedCloudChats.isNotEmpty) {
+      await _applyLorebooksWithEmbeddingCleanup(
+        cloudData,
+        deletedCloudChats: deletedCloudChats,
+      );
+    } else {
+      await _applyCloudEntity(entry.type, entry.id, cloudData);
+    }
     _checkCurrent();
 
     if (entry.type == 'character') {
@@ -2537,8 +2619,9 @@ class SyncEngine {
   /// removed lorebooks and rebuilding the lorebookActivations SharedPreferences
   /// from the DB truth after the apply completes.
   Future<void> _applyLorebooksWithEmbeddingCleanup(
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    Set<String> deletedCloudChats = const {},
+  }) async {
     final List<Map<String, dynamic>> items;
     if (data['__singleton'] == true) {
       items = (data['items'] as List).cast<Map<String, dynamic>>();
@@ -2548,13 +2631,26 @@ class SyncEngine {
       items = [data];
     }
 
-    final parsed = items.map(Lorebook.fromJson).toList();
+    bool followsChatDeletion(Lorebook book) =>
+        book.activationScope == 'chat' &&
+        deletedCloudChats.contains(book.activationTargetId);
+    final existing = await _read(_lorebookRepo.getAll);
+    final protectedIds = {
+      for (final book in existing)
+        if (followsChatDeletion(book)) book.id,
+    };
+    final parsed = items
+        .map(Lorebook.fromJson)
+        .where(
+          (book) =>
+              !followsChatDeletion(book) && !protectedIds.contains(book.id),
+        )
+        .toList();
     final cloudIds = {for (final lb in parsed) lb.id};
 
-    // Delete lorebooks no longer in the cloud, including their embedding vectors.
-    final existing = await _read(_lorebookRepo.getAll);
+    // Chat-scoped books under a tombstone belong to the chat deletion cascade.
     for (final lb in existing) {
-      if (!cloudIds.contains(lb.id)) {
+      if (!cloudIds.contains(lb.id) && !protectedIds.contains(lb.id)) {
         await _commit(() => _lorebookRepo.delete(lb.id));
         await _commit(() => _embeddingRepo.deleteBySourceId(lb.id));
       }
@@ -2562,7 +2658,9 @@ class SyncEngine {
 
     await _commit(() => _lorebookRepo.putAll(parsed));
 
-    await _rebuildLorebookActivationsPrefs(parsed);
+    await _rebuildLorebookActivationsPrefs(
+      deletedCloudChats.isEmpty ? parsed : await _read(_lorebookRepo.getAll),
+    );
   }
 
   /// Reads all lorebooks from the DB and rewrites the `lorebookActivations`
@@ -2795,6 +2893,12 @@ class SyncEngine {
 
   Future<void> _deleteLocalEntity(String type, String id) async {
     _checkCurrent();
+    if (type == 'chat') {
+      // The session owner deletes the chat and its journal atomically. Do
+      // not advance the pull baseline if that transaction fails.
+      await _commit(() => _sessionDeletionStore.deleteSession(id));
+      return;
+    }
     try {
       switch (type) {
         case 'character':
@@ -2804,11 +2908,6 @@ class SyncEngine {
           break;
         case 'persona':
           await _commit(() => _personaRepo.delete(id));
-          break;
-        case 'chat':
-          await _commit(() async {
-            await _sessionDeletionStore.deleteSession(id);
-          });
           break;
         case 'memory_book':
           await _commit(() => _memoryBookRepo.deleteBySessionId(id));
@@ -2914,6 +3013,7 @@ class SyncEngine {
     if (store == null || cloudManifest == null) return;
     for (final entry in cloudManifest.entries.values) {
       if (entry.type != 'reconciliation_state' || entry.deleted) continue;
+      if (_coveredByChatDeletion(entry, cloudManifest.entries)) continue;
       final previouslyAccepted = previousManifest.entries[entry.key];
       if (!previousManifest.needsReconciliationRestore(entry.key) &&
           previouslyAccepted != null &&
@@ -3059,6 +3159,7 @@ class SyncEngine {
     )).map((session) => session.sessionId).toSet();
     for (final entry in cloudManifest.entries.values) {
       if (entry.type != 'memory_event_registry') continue;
+      if (_coveredByChatDeletion(entry, cloudManifest.entries)) continue;
       if (entry.deleted) {
         final local = await _read(() => store.getBySessionId(entry.id));
         if (local == null) continue;
@@ -3110,6 +3211,31 @@ class SyncEngine {
       await _commit(() async {
         await store.mergeBySessionId(entry.id, cloudData);
       });
+    }
+  }
+
+  // The owner's deletion already cascades through these stores. Applying a
+  // child separately would destroy data if the pull keeps the local chat.
+  static bool _coveredByChatDeletion(
+    SyncManifestEntry entry,
+    Map<String, SyncManifestEntry> entries,
+  ) {
+    switch (entry.type) {
+      case 'memory_book':
+      case 'tracker_value':
+      case 'tracker_snapshot':
+      case 'info_block':
+      case 'studio_config':
+      case 'chat_summary':
+      case 'memory_graph':
+      case 'character_knowledge':
+      case 'session_lorebook_overlays':
+      case 'reconciliation_state':
+      case 'rewrite_job_history':
+      case 'memory_event_registry':
+        return entries[entryKey('chat', entry.id)]?.deleted == true;
+      default:
+        return false;
     }
   }
 

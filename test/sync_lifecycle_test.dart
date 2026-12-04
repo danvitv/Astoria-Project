@@ -108,14 +108,18 @@ class FakeChatStore implements SyncChatStore {
 
 class FakeSessionDeletionStore implements SessionDeletionStore {
   final FakeChatStore chats;
+  final FakeReconciliationStateStore? reconciliation;
   final List<String> deletedSessionIds = [];
+  bool failDeletion = false;
 
-  FakeSessionDeletionStore(this.chats);
+  FakeSessionDeletionStore(this.chats, [this.reconciliation]);
 
   @override
   Future<void> deleteSession(String sessionId) async {
+    if (failDeletion) throw StateError('Synthetic deletion failure');
     deletedSessionIds.add(sessionId);
     await chats.delete(sessionId);
+    await reconciliation?.deleteBySessionId(sessionId);
   }
 }
 
@@ -937,7 +941,10 @@ class SyncWorld {
     uiThemes = FakeThemePresetStore();
     studioConfigs = FakeStudioConfigStore();
     studioPresets = FakeStudioPresetStore();
-    sessionDeletions = FakeSessionDeletionStore(chats);
+    sessionDeletions = FakeSessionDeletionStore(
+      chats,
+      reconciliationStateStore,
+    );
     characterDeletions = FakeCharacterDeletionStore(characters);
     reconciliationStates = reconciliationStateStore;
     rewriteJobHistory = rewriteJobHistoryStore;
@@ -3043,6 +3050,117 @@ void main() {
     expect(world.cloud.downloadCalls, [cloudPath('manifest', 'manifest')]);
     expect(reconciliationStates.data[sessionId], isNull);
   });
+
+  for (final action in ['pull', 'push', 'push after legacy deletion']) {
+    test('chat deletion across devices: $action', () async {
+      SharedPreferences.setMockInitialValues({});
+      const sessionId = 'deleted-on-another-device';
+      final journal = <String, dynamic>{
+        '__reconciliationState': true,
+        'schemaVersion': 2,
+        'sessionId': sessionId,
+        'runs': [
+          {'id': 'original-run'},
+        ],
+      };
+      final cloud = FakeCloudAdapter();
+      final sourceJournal = FakeReconciliationStateStore();
+      final otherJournal = FakeReconciliationStateStore();
+      final source = SyncWorld(
+        cloudAdapter: cloud,
+        reconciliationStateStore: sourceJournal,
+      );
+      final other = SyncWorld(
+        cloudAdapter: cloud,
+        reconciliationStateStore: otherJournal,
+      );
+      final chatPath = cloudPath('chat', sessionId);
+      final journalPath = cloudPath('reconciliation_state', sessionId);
+      SyncManifest cloudManifest() => SyncManifest.fromJson(
+        jsonDecode(cloud.files[cloudPath('manifest', 'manifest')]!)
+            as Map<String, dynamic>,
+      );
+
+      await source.chats.put(makeChat(sessionId));
+      sourceJournal.data[sessionId] = journal;
+      await source.engine.pushEntities(onProgress: (_) {});
+      await other.engine.pullEntities(
+        onProgress: (_) {},
+        onConflict: (conflict) => fail(conflict.key),
+      );
+      expect(otherJournal.data[sessionId], journal);
+
+      await source.sessionDeletions.deleteSession(sessionId);
+      await SyncDeletionTracker.record('chat', sessionId);
+      await SyncDeletionTracker.record('reconciliation_state', sessionId);
+      await source.engine.pushEntities(onProgress: (_) {});
+      await source.engine.pushEntities(onProgress: (_) {});
+      expect(cloud.files, isNot(contains(chatPath)));
+      expect(cloud.files, isNot(contains(journalPath)));
+      final chatKey = entryKey('chat', sessionId);
+      expect(cloudManifest().entries[chatKey]!.deleted, isTrue);
+
+      if (action != 'pull') {
+        // A previous pull may have accepted a different wire fingerprint
+        // for the same local journal. Restoration must send the local hash.
+        final journalKey = entryKey('reconciliation_state', sessionId);
+        final baseline = await other.manifestProvider.readLocalManifest();
+        final localJournal = baseline.entries[journalKey]!;
+        await other.manifestProvider.writeLocalManifest(
+          baseline.copyWith(
+            entries: {
+              ...baseline.entries,
+              journalKey: localJournal.copyWith(hash: 'old-cloud-hash'),
+            },
+            acceptedLocalHashes: {journalKey: localJournal.hash},
+          ),
+        );
+        if (action == 'push after legacy deletion') {
+          final manifest = cloudManifest();
+          cloud.files[cloudPath('manifest', 'manifest')] = jsonEncode(
+            manifest
+                .copyWith(entries: {...manifest.entries}..remove(chatKey))
+                .toJson(includeLocalState: false),
+          );
+        }
+        await other.engine.pushEntities(onProgress: (_) {});
+        expect(cloudManifest().entries[chatKey]!.deleted, isFalse);
+        expect(cloudManifest().entries[journalKey]!.hash, localJournal.hash);
+        expect(jsonDecode(cloud.files[journalPath]!), journal);
+        await source.engine.pullEntities(
+          onProgress: (_) {},
+          onConflict: (conflict) => fail(conflict.key),
+        );
+        expect(source.chats.data[sessionId], isNotNull);
+        expect(sourceJournal.data[sessionId], journal);
+      } else {
+        other.sessionDeletions.failDeletion = true;
+        await expectLater(
+          other.engine.pullEntities(
+            onProgress: (_) {},
+            onConflict: (conflict) => fail(conflict.key),
+          ),
+          throwsA(isA<SyncQueueAggregateError>()),
+        );
+        expect(
+          (await other.manifestProvider.readLocalManifest())
+              .entries[chatKey]!
+              .deleted,
+          isFalse,
+        );
+        expect(otherJournal.data[sessionId], journal);
+        other.sessionDeletions.failDeletion = false;
+        await other.engine.pullEntities(
+          onProgress: (_) {},
+          onConflict: (conflict) => fail(conflict.key),
+        );
+        expect(other.chats.data[sessionId], isNull);
+        expect(otherJournal.data[sessionId], isNull);
+        await other.engine.pushEntities(onProgress: (_) {});
+        expect(cloudManifest().entries[chatKey]!.deleted, isTrue);
+      }
+    });
+  }
 
   test('Full sync lifecycle: push → pull → conflict → resolve', () async {
     // ── SCENE 1: Device A pushes to empty cloud ──

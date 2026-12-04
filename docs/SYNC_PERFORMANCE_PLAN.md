@@ -152,6 +152,13 @@ on one build, not the no-change sync target or a live provider timing.
 - Separate progress for preparation, manifest build, existence checks and
   payload transfer so the longest phase is visible to the user.
 
+Chat deletion leaves a durable marker in the cloud manifest. Pull applies it
+through the local chat cascade, including reconciliation history. A device that
+still has the chat can Push its surviving copy and journal before pulling the
+deletion. An unmarked missing payload is handled separately: an exact local
+copy can repair it, but a different local journal cannot replace it under the
+previously accepted cloud hash.
+
 ## Acceptance
 
 Use the same disposable SQLite snapshot and fake cloud before and after, with
