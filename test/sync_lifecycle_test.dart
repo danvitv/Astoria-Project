@@ -2911,6 +2911,7 @@ void main() {
       );
       final path = cloudPath('reconciliation_state', sessionId);
       await engine.pushEntities(onProgress: (_) {});
+      expect(cloud.uploadCalls, contains(path));
       expect(cloud.files[path], contains('"afterKnowledgeJson":"[{'));
       expect(await store.hasCompactStorage(sessionId), isFalse);
       final before = (await store.fingerprintBySessionId(sessionId))!;
@@ -2962,8 +2963,22 @@ void main() {
           cloud.files[cloudPath('reconciliation_state', 'other')] = '{}';
         }
         cloud.uploadCalls.clear();
-        await engine.pushEntities(onProgress: (_) {});
-        expect(cloud.uploadCalls, isNot(contains(path)));
+        if (present) {
+          await engine.pushEntities(onProgress: (_) {});
+          expect(cloud.uploadCalls, isNot(contains(path)));
+        } else {
+          await expectLater(
+            engine.pushEntities(onProgress: (_) {}),
+            throwsA(
+              isA<StateError>().having(
+                (error) => error.message,
+                'message',
+                contains('Cloud reconciliation journal is missing'),
+              ),
+            ),
+          );
+          expect(cloud.uploadCalls, isEmpty);
+        }
         expect(cloud.files[path], present ? jsonEncode(legacyPayload) : isNull);
         final saved = await manifestProvider.readLocalManifest();
         expect(saved.entries[key]!.hash, cloudEntry.hash);
@@ -2981,6 +2996,15 @@ void main() {
       cloud.uploadCalls.clear();
       await engine.pushEntities(onProgress: (_) {});
       expect(cloud.uploadCalls, isNot(contains(path)));
+
+      // The cloud still advertises this hash, but the file disappeared.
+      // Once the listing confirms it, repair from the matching local journal.
+      final published = cloud.files.remove(path);
+      cloud.files[cloudPath('reconciliation_state', 'other')] = '{}';
+      cloud.uploadCalls.clear();
+      await engine.pushEntities(onProgress: (_) {});
+      expect(cloud.uploadCalls.where((call) => call == path), hasLength(1));
+      expect(cloud.files[path], published);
     });
   }
 
