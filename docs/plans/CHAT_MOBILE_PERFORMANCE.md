@@ -339,7 +339,40 @@ files. Release-mode confirmation, repeatable native input latency, separate
 effect toggles, Studio/Stop hold lifetimes, and unplugged power measurements
 remain follow-ups.
 
-## 5. Acceptance and delivery
+## 5. Card Rewriter Apply on a large chat
+
+Measured the review command with one approved scalar patch that forks the card,
+using the real Apply repository and a disposable SQLite database on a Drift
+worker. The Windows Flutter test harness used alternating user and assistant
+messages with 2 KiB of content each and two extra 2 KiB swipes per assistant
+message (about 16 MiB of text for the 4,000-message row-backed chat). Five fresh
+fixtures per size, seeded outside the timed interval. Preparation runs from
+command invocation to repository entry; transaction runs from entry to the
+repository outcome after commit; post-commit runs from that outcome to command
+completion. Each apply must succeed and record the expected checkpoint anchor.
+
+Median wall time in milliseconds (five runs per size and version):
+
+| Messages | Version | Preparation | Transaction | Post-commit | Total |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 20 | Baseline | 3.64 | 21.37 | 1.43 | 26.36 |
+| 20 | Owner-only lookup | 3.70 | 21.47 | 0.50 | 25.77 |
+| 4,000 | Baseline | 2.93 | 143.55 | 70.81 | 217.35 |
+| 4,000 | Owner-only lookup | 3.03 | 235.72 | 0.54 | 238.56 |
+
+Preparation did not grow with the transcript. A trial that removed the extra
+JSON round trip for manual checkpoint-anchor selection did not consistently
+reduce transaction wall time (4,000-message median 152.91 ms, range 132.48–172.88
+ms versus baseline 143.55 ms, range 136.03–148.36 ms). The transaction change
+was dropped. The post-commit code now reads the owner ID alone before
+invalidating the cache and loaded chat under the same session fence. The
+post-commit saving repeated with and without the transaction experiment; the
+unchanged transaction was slower in the final run, so an end-to-end speedup
+was not established. No additional isolate was introduced. The fixture did not
+load a chat screen and stubbed embedding drain. These are synthetic Windows
+timings, not device frame timings or SQLite lock-duration measurements.
+
+## 6. Acceptance and delivery
 
 Record before/after input latency p50/p95, missed-frame rate, UI/raster p95,
 idle CPU, CPU time per turn, allocation rate, wake-lock duration, and power /

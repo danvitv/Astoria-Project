@@ -527,10 +527,12 @@ class RewriteReviewController extends Notifier<RewriteReviewUiState> {
       // Rebind/cache retirement belongs to the command, while the apply fence
       // is still held. A delayed/unmounted screen must not invalidate a newer
       // generation after the command has released ownership.
-      final session = await chatRepo.getById(snap.job.chatSessionId);
+      final characterId = await chatRepo.getCharacterIdBySessionId(
+        snap.job.chatSessionId,
+      );
       ChatSessionService.clearCache(charId: snap.job.characterId);
-      if (session != null) {
-        ChatSessionService.clearCache(charId: session.characterId);
+      if (characterId != null && characterId != snap.job.characterId) {
+        ChatSessionService.clearCache(charId: characterId);
       }
       if (!ref.mounted) return outcome;
       final loaded = ref.read(chatNativeOwnerRegistryProvider).loaded;
