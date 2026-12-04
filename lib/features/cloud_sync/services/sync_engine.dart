@@ -452,6 +452,16 @@ class SyncEngine {
           cloudEntry != null &&
           !cloudEntry.deleted &&
           cloudEntry.hash == entry.hash) {
+        final acceptedLocalHash = localManifest.acceptedLocalHashes[entry.key];
+        if (entry.type == 'reconciliation_state' &&
+            acceptedLocalHash != null &&
+            acceptedLocalHash != entry.hash) {
+          // This is a comparison alias, not a fingerprint of an exportable
+          // snapshot. An unchanged local projection cannot repair or compact
+          // the cloud payload under that hash (even if its file is missing).
+          hashSkippedKeys.add(entry.key);
+          continue;
+        }
         final listingVerifiedMissing =
             cloudListing.foldersWithFiles.contains(
               _cloudParentFolder(entry.path),

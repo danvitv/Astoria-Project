@@ -1012,6 +1012,7 @@ SyncEngine _realStoreEngine({
   required SyncChatStore chatStore,
   required SyncReconciliationStateStore reconciliationStore,
   required FakeCloudAdapter cloud,
+  void Function(InMemoryManifestProvider)? onManifestProvider,
 }) {
   final characters = FakeCharacterStore();
   final personas = FakePersonaStore();
@@ -1035,6 +1036,7 @@ SyncEngine _realStoreEngine({
     studioPresetStore: studioPresets,
     reconciliationStateStore: reconciliationStore,
   );
+  onManifestProvider?.call(manifestProvider);
   return SyncEngine(
     cloud,
     manifestProvider,
@@ -2826,9 +2828,12 @@ void main() {
     },
   );
 
-  test(
-    'a compacted chat is published once more at an unchanged hash',
-    () async {
+  for (final scenario in [
+    'same hash',
+    'accepted hash',
+    'accepted hash missing file',
+  ]) {
+    test('compacted journal push with $scenario', () async {
       SharedPreferences.setMockInitialValues({});
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       addTearDown(db.close);
@@ -2897,10 +2902,12 @@ void main() {
 
       final store = ReconciliationStateSyncStore(db);
       final cloud = FakeCloudAdapter();
+      late InMemoryManifestProvider manifestProvider;
       final engine = _realStoreEngine(
         chatStore: ChatRepo(db),
         reconciliationStore: store,
         cloud: cloud,
+        onManifestProvider: (value) => manifestProvider = value,
       );
       final path = cloudPath('reconciliation_state', sessionId);
       await engine.pushEntities(onProgress: (_) {});
@@ -2921,6 +2928,49 @@ void main() {
       );
       expect(await store.hasCompactStorage(sessionId), isTrue);
 
+      if (scenario != 'same hash') {
+        final baseline = await manifestProvider.readLocalManifest();
+        final key = entryKey('reconciliation_state', sessionId);
+        final previousEntry = baseline.entries[key]!;
+        final legacyPayload =
+            jsonDecode(cloud.files[path]!) as Map<String, dynamic>;
+        legacyPayload['schemaVersion'] = 2;
+        legacyPayload['effects'] = (legacyPayload['effects'] as List)
+            .map((effect) => (effect as Map)['row'])
+            .toList();
+        final cloudEntry = SyncManifestEntry(
+          type: previousEntry.type,
+          id: previousEntry.id,
+          path: path,
+          updatedAt: previousEntry.updatedAt,
+          hash: SyncSerialization.computeSyncHash(legacyPayload),
+        );
+        final accepted = baseline.copyWith(
+          entries: {...baseline.entries, key: cloudEntry},
+          acceptedLocalHashes: {key: before.hash},
+        );
+        await manifestProvider.writeLocalManifest(accepted);
+        final manifestPath = cloudPath('manifest', 'manifest');
+        cloud.files[manifestPath] = jsonEncode(
+          accepted.toJson(includeLocalState: false),
+        );
+        final present = scenario == 'accepted hash';
+        if (present) {
+          cloud.files[path] = jsonEncode(legacyPayload);
+        } else {
+          cloud.files.remove(path);
+          cloud.files[cloudPath('reconciliation_state', 'other')] = '{}';
+        }
+        cloud.uploadCalls.clear();
+        await engine.pushEntities(onProgress: (_) {});
+        expect(cloud.uploadCalls, isNot(contains(path)));
+        expect(cloud.files[path], present ? jsonEncode(legacyPayload) : isNull);
+        final saved = await manifestProvider.readLocalManifest();
+        expect(saved.entries[key]!.hash, cloudEntry.hash);
+        expect(saved.acceptedLocalHashes[key], before.hash);
+        return;
+      }
+
       // The same evidence now travels in the smaller form, once.
       cloud.uploadCalls.clear();
       await engine.pushEntities(onProgress: (_) {});
@@ -2931,8 +2981,8 @@ void main() {
       cloud.uploadCalls.clear();
       await engine.pushEntities(onProgress: (_) {});
       expect(cloud.uploadCalls, isNot(contains(path)));
-    },
-  );
+    });
+  }
 
   test('push skips reconciliation state already accepted by hash', () async {
     const sessionId = 'accepted-session';
