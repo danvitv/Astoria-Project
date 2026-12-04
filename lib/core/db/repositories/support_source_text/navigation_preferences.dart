@@ -165,7 +165,11 @@ extension _NavPreferences on SupportSourceNavigationRepo {
 
     for (final e in values.entries) {
       if (!scope.sections.contains(e.key)) continue;
-      flatten(e.value, e.key, e.key);
+      if (source.observation.key.nativeId == _cloudSyncDataset) {
+        emit(e.value, e.key, 'Observed local cloud sync state');
+      } else {
+        flatten(e.value, e.key, e.key);
+      }
     }
     if (result.length > 4096) _fail(SupportSourceReadFailure.tooLarge);
     return result;
@@ -202,7 +206,9 @@ extension _NavPreferences on SupportSourceNavigationRepo {
         kind: nav.SectionKind.applicationRecord,
         state: source.observation.state,
         payload: null,
-        label: 'Saved $key',
+        label: source.observation.key.nativeId == _cloudSyncDataset
+            ? 'Local cloud sync status'
+            : 'Saved $key',
       );
       _keep(source, record, source.header, const []);
       result.add(

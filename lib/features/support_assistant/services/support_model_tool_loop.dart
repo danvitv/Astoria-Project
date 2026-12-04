@@ -83,6 +83,8 @@ const _supportSourceInstruction =
     'session branch. source_context_changed alone does not prove sync caused it. Local saved '
     'queue status neither proves worker liveness nor remote convergence. '
     'For accepted Memory event sync metadata, open Accepted Memory event registry sync metadata. '
+    'For sync status, open Cloud sync local status (no remote verification) under applicationData. '
+    'A local connection flag is not an auth check; an app-wide sync timestamp is not evidence that a particular Memory event reached cloud. '
     'The accepted-event registry reports local aggregate participation, normalized display timestamps and the owner\'s '
     'metadata/collision policy without event prose or identities. collisionObserved remains '
     'unknown because collision origin is not persisted; local participation and cloudPresence=unknown '

@@ -11,6 +11,7 @@ import '../../../core/state/active_studio_preset_provider.dart';
 import '../../../core/state/active_selection_provider.dart';
 import '../../../core/state/shared_prefs_provider.dart';
 import '../../../core/preferences/saved_preferences_read_port.dart';
+import '../../cloud_sync/sync_provider.dart' show cloudSyncLocalReaderProvider;
 import '../../presets/preset_list_provider.dart';
 import '../../../core/db/repositories/support_source_text_repo.dart';
 import '../../../core/db/repositories/support_text_context_repo.dart';
@@ -84,6 +85,9 @@ final supportModelUiBridgeProvider = Provider<SupportModelUiBridge>((ref) {
             db: db,
             cipher: cipher,
             currentRedactor: () => redaction.redactor,
+            observeCloudSync: () => current() && ref.mounted
+                ? ref.read(cloudSyncLocalReaderProvider)()
+                : null,
           ),
     activeStudioPresetId: native == null
         ? null

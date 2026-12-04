@@ -8,6 +8,7 @@ import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_consolidation_job_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/support_source_text_repo.dart';
 import 'package:glaze_flutter/core/llm/transport/native_tool_types.dart';
+import 'package:glaze_flutter/core/support/cloud_sync_observation.dart';
 import 'package:glaze_flutter/core/support/source_navigation.dart' as nav;
 import 'package:glaze_flutter/core/support/support_payload_cipher.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -15,6 +16,113 @@ import 'package:sqlite3/sqlite3.dart';
 import '../credentials/fake_credential_storage.dart';
 
 void main() {
+  for (final available in [true, false]) {
+    test(
+      'Source4 reads sync status and rejects stale observations (available: $available)',
+      () async {
+        final scratch = await Directory.systemTemp.createTemp('sync-source-');
+        addTearDown(() => scratch.delete(recursive: true));
+        final db = AppDatabase.fixedNativeFile(File('${scratch.path}/sync.db'));
+        addTearDown(db.close);
+        await db.customSelect('SELECT 1').get();
+        final redactor = SecretRedactor();
+        var current = true;
+        var observations = 0;
+        final repo = SupportSourceNavigationRepo(
+          boundary: SupportSourceTextRepo(
+            db: db,
+            cipher: SupportPayloadCipher(
+              vault: CredentialVault(
+                storage: FakeCredentialStorage(),
+                buildChannel: 'synthetic_sync_source',
+              ),
+            ),
+            currentRedactor: () => redactor,
+            observeCloudSync: () {
+              observations++;
+              return CloudSyncObservation(
+                available
+                    ? (
+                        backend: CloudSyncBackend.gdrive,
+                        phase: CloudSyncPhase.conflict,
+                        connected: false,
+                        hasConflicts: true,
+                        lastSyncEpochMilliseconds: 1700000000000,
+                      )
+                    : null,
+                () => current,
+              );
+            },
+          ),
+          isCurrent: () => true,
+        );
+        final ports = _Ports(repo);
+        final engine = nav.SourceNavigationEngine(
+          run: nav.RunContext(
+            Object(),
+            'synthetic-sync-run',
+            const nav.Recipient('p', 'c', 'openai', 'm'),
+          ),
+          repository: repo,
+          owner: ports,
+          approval: ports,
+          projection: ports,
+          provenance: ports,
+        );
+        addTearDown(engine.stop);
+        final source = (await _dataset(
+          engine,
+          repo,
+          'cloudSyncLocalStatus',
+        ))['source'];
+        expect(observations, 0);
+        final contents = await engine.invoke('astoria_source_contents', {
+          'source': source,
+        });
+        final rows = await engine.invoke('astoria_source_contents', {
+          'source': source,
+          'section': _pieces(contents).single['selector'],
+        });
+        final args = {
+          'source': source,
+          'selector': _pieces(rows).single['selector'],
+        };
+        final read = await engine.invoke('astoria_source_read', args);
+        expect(read.wire['status'], 'ok');
+        final payload = jsonDecode(_pieces(read).single['payload']! as String);
+        expect(
+          payload,
+          available
+              ? {
+                  'scope': 'local_sync_service_only',
+                  'selectedProvider': 'gdrive',
+                  'operationStatus': 'conflict',
+                  'localConnection': 'not_connected',
+                  'providerAuthValidity': 'unknown_not_checked',
+                  'localConflictsPresent': true,
+                  'lastRecordedSyncEpochMilliseconds': 1700000000000,
+                  'lastSyncScope': 'app_wide_not_provider_or_entity_specific',
+                  'memoryEventCloudPresence': 'unknown',
+                  'remoteConvergence': 'unknown',
+                }
+              : {'status': 'local_sync_service_unavailable'},
+        );
+        expect(observations, 1);
+        current = false;
+        final stale = await engine.invoke('astoria_source_read', args);
+        expect(stale.wire['status'], isNot('ok'));
+        expect(
+          jsonEncode(stale.wire),
+          isNot(contains('localConflictsPresent')),
+        );
+        expect(
+          jsonEncode(stale.wire),
+          isNot(contains('local_sync_service_unavailable')),
+        );
+      },
+    );
+  }
+
   test('Source4 reads local queue coverage without private job data', () async {
     final scratch = await Directory.systemTemp.createTemp(
       'astoria-memory-source-',

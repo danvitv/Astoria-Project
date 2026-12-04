@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/repositories/support_source_text_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/support_text_context_repo.dart';
 import 'package:glaze_flutter/core/preferences/saved_preferences_read_port.dart';
+import 'package:glaze_flutter/core/support/cloud_sync_observation.dart';
 import 'package:glaze_flutter/core/llm/transport/native_tool_transport.dart';
 import 'package:glaze_flutter/core/llm/transport/native_provider_transport.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
@@ -40,6 +41,7 @@ final class AutomaticSourcesFixture {
     bool grant = true,
     Future<List<SupportAppActionAdapter>> Function()? nativeAdapters,
     Future<SavedPreferencesReadPort> Function()? preferencesFactory,
+    CloudSyncObservation Function()? observeCloudSync,
   }) async {
     _observerZone = Zone.current;
     SharedPreferences.setMockInitialValues({});
@@ -106,6 +108,7 @@ final class AutomaticSourcesFixture {
         db: native.db,
         cipher: native.cipher,
         currentRedactor: () => native.redaction.redactor,
+        observeCloudSync: observeCloudSync,
       ),
       activeStudioPresetId: () async => 'automatic-studio',
       newId: () => 'automatic-${++serial}',
@@ -258,12 +261,17 @@ Future<void> automaticSourcesTest(
   Future<void> Function(AutomaticSourcesFixture) body, {
   bool grant = true,
   Future<List<SupportAppActionAdapter>> Function()? nativeAdapters,
+  CloudSyncObservation Function()? observeCloudSync,
 }) async {
   final f = AutomaticSourcesFixture();
   await HttpOverrides.runZoned(
     () => IOOverrides.runWithIOOverrides(() async {
       try {
-        await f.initialize(grant: grant, nativeAdapters: nativeAdapters);
+        await f.initialize(
+          grant: grant,
+          nativeAdapters: nativeAdapters,
+          observeCloudSync: observeCloudSync,
+        );
         await body(f);
       } finally {
         await f.close();

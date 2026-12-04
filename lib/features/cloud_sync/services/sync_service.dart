@@ -27,6 +27,7 @@ import 'sync_conflict_diagnostics_download.dart';
 import 'sync_manifest.dart';
 import 'reconciliation_page_cache.dart';
 import '../cloud_adapter.dart';
+import '../../../core/support/cloud_sync_observation.dart';
 import '../sync_models.dart';
 
 export 'sync_conflict_diagnostics_report.dart';
@@ -199,6 +200,32 @@ class SyncService {
   SyncStatus get status => _status;
   String? get lastError => _lastError;
   int? get lastSyncTime => _lastSyncTime;
+
+  /// Read local state only; does not initialize, refresh auth or contact cloud.
+  CloudSyncObservation? observeLocalSync() {
+    if (_disposed) return null;
+    final epoch = _workflowEpoch;
+    CloudSyncFacts facts() => (
+      backend: switch (_provider) {
+        SyncProvider.dropbox => CloudSyncBackend.dropbox,
+        SyncProvider.gdrive => CloudSyncBackend.gdrive,
+      },
+      phase: switch (_status) {
+        SyncStatus.idle => CloudSyncPhase.idle,
+        SyncStatus.syncing => CloudSyncPhase.syncing,
+        SyncStatus.error => CloudSyncPhase.error,
+        SyncStatus.conflict => CloudSyncPhase.conflict,
+      },
+      connected: isConnected(),
+      hasConflicts: hasConflicts,
+      lastSyncEpochMilliseconds: _lastSyncTime,
+    );
+    final captured = facts();
+    return CloudSyncObservation(
+      captured,
+      () => !_disposed && epoch == _workflowEpoch && facts() == captured,
+    );
+  }
   List<SyncConflict> get conflicts => _conflicts;
   Map<String, dynamic>? get accountInfo => _accountInfo;
   bool get autoSyncEnabled => _autoSyncEnabled;

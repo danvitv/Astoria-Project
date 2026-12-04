@@ -1,5 +1,8 @@
 part of '../support_source_text_repo.dart';
 
+const _cloudSyncDataset = 'cloudSyncLocalStatus';
+const _cloudSyncSection = 'localSyncStatus';
+
 final class _ApplicationListCursor {
   const _ApplicationListCursor(this.repo, this.offset);
   final SupportSourceNavigationRepo repo;
@@ -26,6 +29,23 @@ final class _ApplicationCursor {
 }
 
 extension _NavApplication on SupportSourceNavigationRepo {
+  void _prepareCloudSyncProjection() {
+    _guard();
+    if (_preferenceValues.containsKey(_cloudSyncDataset)) return;
+    final observation = _boundary._observeCloudSync?.call();
+    _cloudSyncObservation = observation;
+    _guard();
+    final encoded = jsonEncode(
+      observation?.toProjection() ??
+          {'status': 'local_sync_service_unavailable'},
+    );
+    _preferenceValues[_cloudSyncDataset] = {
+      _cloudSyncSection: _projectionPolicy!.redactText(encoded) == encoded
+          ? encoded
+          : '{"status":"projection_unavailable"}',
+    };
+  }
+
   int _applicationPosition(String table, int row) {
     final key = '$table:$row';
     final existing = _applicationPositions[key];
@@ -55,6 +75,16 @@ extension _NavApplication on SupportSourceNavigationRepo {
       final key = nav.SourceKey(nav.SourceDomain.applicationData, dataset.name);
       var source = _sources[key];
       if (source == null) {
+        if (dataset.name == _cloudSyncDataset) {
+          source = _newApplicationSource(
+            key,
+            {'dataset': dataset.name},
+            dataset.title,
+            [_cloudSyncSection],
+          );
+          result.add(source.observation);
+          continue;
+        }
         if (SavedPreferencesKeys.families.containsKey(dataset.name)) {
           source = await _newPreferencesSource(key, dataset.title);
           _guard();
@@ -143,6 +173,10 @@ extension _NavApplication on SupportSourceNavigationRepo {
     Object? cursor,
     nav.WorkBound bound,
   ) async {
+    if (source.observation.key.nativeId == _cloudSyncDataset) {
+      _prepareCloudSyncProjection();
+      return _preferencesContents(source, scope, section, cursor, bound);
+    }
     if (SavedPreferencesKeys.families.containsKey(
       source.observation.key.nativeId,
     )) {
@@ -224,6 +258,18 @@ extension _NavApplication on SupportSourceNavigationRepo {
     Object? cursor,
     nav.WorkBound bound,
   ) async {
+    if (source.observation.key.nativeId == _cloudSyncDataset) {
+      _prepareCloudSyncProjection();
+      return _preferencesPage(
+        source,
+        scope,
+        operation,
+        section,
+        literal,
+        cursor,
+        bound,
+      );
+    }
     if (SavedPreferencesKeys.families.containsKey(
       source.observation.key.nativeId,
     )) {

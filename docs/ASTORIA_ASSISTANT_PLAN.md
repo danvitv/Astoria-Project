@@ -60,10 +60,10 @@ Recall facts within the limits in [status](ASTORIA_ASSISTANT_STATUS.md#memory-an
 Local queue state does not prove worker liveness or sync causation; local counts,
 timestamps and manifests do not prove complete remote convergence.
 
-Verify the committed Memory queue/registry projections and the working-tree cloud
-status projection through a full native Send when that slice is authorized. The
-cloud status read is passive and uses the existing Source4 definitions; it must
-not initialize the sync owner, probe auth or trigger repair. Separately confirmed
+Ordinary native Send now has synthetic SQLite and fake-transport verification
+for the Memory queue, accepted registry and local cloud status. The status read
+uses the existing Source4 definitions and does not initialize the sync owner,
+probe auth or trigger repair. Separately confirmed
 repair/retry needs an exact native owner seam. Keep collision-safe identities,
 timestamp units, source-currentness and existing secret exclusions intact.
 

@@ -35,6 +35,7 @@ final class SupportSourceNavigationRepo
   final Map<String, Map<String, Object?>> _preferenceValues = {};
   final Map<String, int> _preferenceReferences = {};
   final Set<String> _observedPreferenceFamilies = {};
+  CloudSyncObservation? _cloudSyncObservation;
   late final SupportPayloadCipher _readCipher = SupportPayloadCipher.readOnly(
     delegate: _boundary._cipher,
     gate: (decrypt) async {
@@ -344,6 +345,9 @@ final class SupportSourceNavigationRepo
         if (lease == null || _preferences?.isCurrent(lease) != true) {
           _fail(SupportSourceReadFailure.changed);
         }
+      }
+      if (_cloudSyncObservation?.isCurrent() == false) {
+        _fail(SupportSourceReadFailure.changed);
       }
       _native ??= native;
       final policy = _boundary._currentRedactor();

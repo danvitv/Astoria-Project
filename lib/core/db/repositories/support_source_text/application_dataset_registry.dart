@@ -572,6 +572,11 @@ const _applicationDatasets = [
     ],
   ),
   _ApplicationDataset(
+    _cloudSyncDataset,
+    'Cloud sync local status (no remote verification)',
+    [],
+  ),
+  _ApplicationDataset(
     'astoriaSavedContext',
     'Astoria saved summaries, settings and action/report status',
     [

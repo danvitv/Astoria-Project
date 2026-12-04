@@ -17,6 +17,7 @@ import '../../models/studio_preset_diagnostics.dart';
 import '../../models/studio_agent_topology_diagnostics.dart';
 import '../../support/support_payload_cipher.dart';
 import '../../support/source_navigation.dart' as nav;
+import '../../support/cloud_sync_observation.dart';
 import '../../preferences/saved_preferences_owner.dart';
 import '../../preferences/saved_preferences_read_port.dart';
 import '../../preferences/saved_preferences_codec.dart';
@@ -86,7 +87,9 @@ final class SupportSourceTextRepo {
     required AppDatabase db,
     required SupportPayloadCipher cipher,
     required SecretRedactor Function() currentRedactor,
+    CloudSyncObservation? Function()? observeCloudSync,
   }) : _db = db,
+       _observeCloudSync = observeCloudSync,
        _cipher = cipher,
        _currentRedactor = currentRedactor,
        _text = SupportTextContextRepo(
@@ -104,6 +107,7 @@ final class SupportSourceTextRepo {
   static const maxStudioPartCharacters = 32768;
   static const maxStudioPartDoubleJsonBytes = 40000;
   final AppDatabase _db;
+  final CloudSyncObservation? Function()? _observeCloudSync;
   final SupportPayloadCipher _cipher;
   final SecretRedactor Function() _currentRedactor;
   final SupportTextContextRepo _text;

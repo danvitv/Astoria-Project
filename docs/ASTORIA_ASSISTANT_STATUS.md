@@ -55,17 +55,20 @@ token use.
   the metadata winner order and collision-preserving merge policy. Collision origin
   is not persisted. No Memory text, private identifiers, manifests or fingerprints
   are exposed. A local event does not establish cloud presence or completeness.
-  The queue and registry readers have bounded synthetic Source4 evidence; full
-  model Send and live sync were not verified in those slices.
-- **Working tree only — Cloud sync local status.** The new `applicationData` →
+  Both readers were also verified through ordinary Send on synthetic SQLite
+  with a fake model transport and application-data read consent.
+- **Committed — Cloud sync local status.** The `applicationData` →
   **Cloud sync local status (no remote verification)** read samples an already
   initialized owner. It returns the selected provider, local connection, operation
   phase, conflict presence and app-wide last recorded sync time (epoch
   milliseconds). An absent owner yields an unavailable result. The read does not
   initialize sync, perform a network request, disclose credentials or repair
   anything. Provider auth validity, per-event cloud presence and remote convergence
-  remain unknown. Working-tree tests cover passive observation, finite Source4
-  projection and stale refusal; full model Send and live providers are unverified.
+  remain unknown. Ordinary Send with a fake model transport verifies that
+  catalog discovery does not sample the owner, denial blocks the read, and
+  consent yields the local result without live network access. Focused reader
+  tests cover passive observation, finite projection and stale refusal. Live
+  providers remain unverified.
 - **Committed — ordinary Raw Recall (`3ed2e01f`, `4a8f5d97`).** Preset-based Send
   separates retrieval, ranking, packing and the actual local Recall block. Recorded
   ranking facts distinguish lexical-only addition of the preceding assistant reply,

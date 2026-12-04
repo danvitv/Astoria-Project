@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/legacy.dart';
 import '../../core/state/db_provider.dart';
 import '../../core/state/credential_vault_provider.dart';
 import '../../core/state/shared_prefs_provider.dart';
+import '../../core/support/cloud_sync_observation.dart';
 import '../../core/credentials/cloud_oauth_credential_owner.dart';
 import '../../core/credentials/cloud_oauth_record.dart';
 import '../../core/credentials/credential_vault.dart';
@@ -32,7 +33,35 @@ import 'services/reconciliation_page_cache.dart';
 import 'sync_config.dart';
 import 'sync_models.dart';
 
+/// Passive slot: reading it never constructs the sync service or starts OAuth.
+final cloudSyncLocalReaderProvider = Provider<CloudSyncObservation Function()>(
+  (ref) => ref.watch(_cloudSyncLocalSlotProvider).observe,
+);
+
+final _cloudSyncLocalSlotProvider = Provider((ref) => _CloudSyncLocalSlot());
+
+final class _CloudSyncLocalSlot {
+  SyncService? _owner;
+  int _revision = 0;
+
+  SyncService? get owner => _owner;
+  set owner(SyncService? value) {
+    _owner = value;
+    _revision++;
+  }
+
+  CloudSyncObservation observe() {
+    final revision = _revision;
+    final observed = _owner?.observeLocalSync();
+    return CloudSyncObservation(
+      observed?.facts,
+      () => revision == _revision && (observed?.isCurrent() ?? true),
+    );
+  }
+}
+
 final syncServiceProvider = FutureProvider<SyncService>((ref) async {
+  final localSlot = ref.read(_cloudSyncLocalSlotProvider);
   // Capture stable vault/redaction and ORIGINAL prefs producer before any await.
   final vault = ref.watch(credentialVaultProvider);
   final redaction = ref.watch(secretRedactionCoordinatorProvider);
@@ -62,6 +91,7 @@ final syncServiceProvider = FutureProvider<SyncService>((ref) async {
     disposed = true;
     final service = owned;
     if (service != null) {
+      if (identical(localSlot.owner, service)) localSlot.owner = null;
       service.dispose();
     } else {
       dropbox.dispose();
@@ -189,6 +219,7 @@ final syncServiceProvider = FutureProvider<SyncService>((ref) async {
   ref.read(syncAutoEnabledProvider.notifier).state = service.autoSyncEnabled;
   ref.read(syncLastErrorProvider.notifier).state = service.warning;
 
+  localSlot.owner = service;
   return service;
 });
 
