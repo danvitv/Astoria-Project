@@ -1,6 +1,7 @@
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/models/character.dart';
@@ -10,6 +11,9 @@ import 'package:glaze_flutter/features/chat/chat_provider.dart';
 import 'package:glaze_flutter/features/chat/chat_session_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   test(
     'session operations use the current Ref after provider rebuild',
     () async {
@@ -47,12 +51,37 @@ void main() {
       }
 
       await container.read(chatProvider('c1').future);
-      await container.read(chatProvider('c1').notifier).switchSession(1);
+      final before = container.read(chatProvider('c1').notifier);
+      await before.saveDraft('Before reload');
+      await before.toggleMessageHidden(0);
+      await before.switchSession(1);
 
       container.invalidate(chatProvider('c1'));
       await container.read(chatProvider('c1').future);
 
       final notifier = container.read(chatProvider('c1').notifier);
+      await notifier.saveDraft('After reload');
+      expect(await notifier.editMessage('missing', 'Do not write'), isFalse);
+      expect(await notifier.editMessage('m_1', 'Edited after reload'), isTrue);
+      expect(
+        (await container.read(chatRepoProvider).getById('c1_1'))
+            ?.messages
+            .single
+            .content,
+        'Edited after reload',
+      );
+      await notifier.setMessagesHidden('c1_1', {'m_1'}, hidden: true);
+      expect(
+        (await container.read(chatRepoProvider).getById('c1_1'))
+            ?.messages
+            .single
+            .isHidden,
+        isTrue,
+      );
+      await notifier.deleteMessage(0);
+      final persisted = await container.read(chatRepoProvider).getById('c1_1');
+      expect(persisted?.draft, 'After reload');
+      expect(persisted?.messages, isEmpty);
       await notifier.createNewSession();
       expect(
         container.read(chatProvider('c1')).requireValue.session?.sessionIndex,

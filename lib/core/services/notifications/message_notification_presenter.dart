@@ -322,7 +322,30 @@ class MessageNotificationPresenter {
   }) async {
     if (!isSupported) return false;
 
-    final avatar = _existingAvatarPath(avatarPath);
+    final originalAvatar = _existingAvatarPath(avatarPath);
+    if (!_isDarwin || originalAvatar == null) {
+      return _showWithAvatar(
+        id,
+        title,
+        body,
+        payload,
+        groupKey,
+        originalAvatar,
+      );
+    }
+    return withDarwinNotificationAvatar(originalAvatar, (copy) {
+      return _showWithAvatar(id, title, body, payload, groupKey, copy);
+    });
+  }
+
+  Future<bool> _showWithAvatar(
+    int id,
+    String title,
+    String body,
+    String payload,
+    String groupKey,
+    String? avatar,
+  ) async {
     // Built on demand, not up front: an attempt can mark the small icon
     // rejected, and a later step has to be constructed after that to leave the
     // icon out rather than repeat the rejection.
@@ -523,6 +546,37 @@ class MessageNotificationPresenter {
     } catch (e) {
       debugPrint('NOTIF: launch details failed: $e');
       return null;
+    }
+  }
+}
+
+/// Apple may move the attachment when creating the native notification.
+/// Give each delivery its own copy and keep it alive until posting completes.
+@visibleForTesting
+Future<T> withDarwinNotificationAvatar<T>(
+  String source,
+  Future<T> Function(String?) post,
+) async {
+  Directory? scratch;
+  String? attachment;
+  try {
+    try {
+      final file = File(source);
+      scratch = await Directory.systemTemp.createTemp('astoria-notification-');
+      final basename = file.uri.pathSegments.last;
+      final copy = await file.copy(
+        '${scratch.path}${Platform.pathSeparator}$basename',
+      );
+      attachment = copy.path;
+    } on FileSystemException {
+      // Showing the message without an image is still useful.
+    }
+    return await post(attachment);
+  } finally {
+    try {
+      await scratch?.delete(recursive: true);
+    } on FileSystemException {
+      // The OS may already have consumed the attachment.
     }
   }
 }

@@ -3577,6 +3577,7 @@
   "datacat_link_to_post": "Link an account to post",
   "error_import_failed_prefix": "Import failed: ",
   "error_save_failed_prefix": "Save failed: ",
+  "chat_edit_not_saved": "Message edit wasn’t saved.",
   "error_avatar_import_failed_prefix": "Avatar import failed: ",
   "error_open_chat_session_failed": "Failed to open chat session",
   "error_switch_chat_session_failed": "Failed to switch chat session",
@@ -3596,6 +3597,7 @@
   "error_handle_password_required": "Enter your handle and password.",
   "error_token_required": "Paste a bearer token.",
   "error_delete_message_failed": "Failed to delete message: {error}",
+  "error_hide_message_failed": "Couldn't change message visibility.",
   "vector_error_rebuild_cancelled": "Vector rebuild cancelled.",
   "vector_error_rebuild_failed": "Vector rebuild failed: {error}"
 }

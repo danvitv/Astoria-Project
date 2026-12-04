@@ -47,6 +47,31 @@ ChatSession _withPending(ChatSession base, {String? targetId}) {
 }
 
 void main() {
+  test(
+    'Stop with no text leaves the retried error and clears its checkpoint',
+    () {
+      const error = ChatMessage(
+        id: 'a',
+        role: 'assistant',
+        content: 'Previous error',
+        isError: true,
+        swipes: ['Sibling', 'Previous error'],
+        swipeId: 1,
+        swipesMeta: [
+          {},
+          {'isError': true},
+        ],
+      );
+      final base = _prompt.copyWith(messages: [_user, error]);
+      final recovered = StudioWriterPending.recover(
+        _withPending(base, targetId: error.id),
+        ownerId: _ownerId,
+        interruptedText: _interrupted,
+      );
+      expect(recovered, base);
+    },
+  );
+
   test('checkpoint preserves the full-regeneration context projection', () {
     final checkpoint = StudioWriterCheckpoint(
       presetId: 'preset',

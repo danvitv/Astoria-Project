@@ -12,6 +12,7 @@ import '../../core/state/lorebook_embedding_provider.dart';
 import '../../core/db/repositories/lorebook_use_manifest_repo.dart';
 import '../extensions/providers/info_blocks_provider.dart';
 import 'chat_session_service.dart';
+import 'services/variation_error_state.dart';
 
 class ChatMessageService {
   final Ref _ref;
@@ -398,13 +399,20 @@ class ChatMessageService {
     return durable;
   }
 
-  ChatSession toggleMessageHidden(ChatSession session, int index) {
-    if (index < 0 || index >= session.messages.length) return session;
-    final newMessages = List<ChatMessage>.from(session.messages);
-    newMessages[index] = newMessages[index].copyWith(
-      isHidden: !newMessages[index].isHidden,
-    );
-    return _persist(session, newMessages);
+  ChatSession setMessagesHidden(
+    ChatSession session,
+    Set<String> messageIds, {
+    required bool hidden,
+  }) {
+    List<ChatMessage>? changed;
+    for (final (index, message) in session.messages.indexed) {
+      if (message.isHidden == hidden || !messageIds.contains(message.id)) {
+        continue;
+      }
+      changed ??= List<ChatMessage>.of(session.messages);
+      changed[index] = message.copyWith(isHidden: hidden);
+    }
+    return changed == null ? session : _persist(session, changed);
   }
 
   /// Flips [ChatMessage.imageHidden] for the message at [index]. The bubble
@@ -456,10 +464,6 @@ class ChatMessageService {
       return session;
     }
 
-    final meta = swipeId < msg.swipesMeta.length
-        ? msg.swipesMeta[swipeId]
-        : null;
-
     final swipesMeta = List<Map<String, dynamic>>.from(msg.swipesMeta);
     // Ensure swipesMeta is long enough.
     while (swipesMeta.length < msg.swipes.length) {
@@ -467,8 +471,14 @@ class ChatMessageService {
     }
     // Nested swipes: persist current agentSwipes into the outgoing green
     // swipe's meta, then load (or seed) agentSwipes for the incoming swipe.
-    // Save outgoing agentSwipes.
-    if (msg.agentSwipes.isNotEmpty && msg.swipeId < swipesMeta.length) {
+    final outgoingIsError = variationIsError(msg, msg.swipeId);
+    if (outgoingIsError &&
+        msg.swipeId >= 0 &&
+        msg.swipeId < swipesMeta.length) {
+      swipesMeta[msg.swipeId] = errorVariationMeta(swipesMeta[msg.swipeId]);
+    } else if (msg.agentSwipes.isNotEmpty &&
+        msg.swipeId >= 0 &&
+        msg.swipeId < swipesMeta.length) {
       final outgoingAgentSwipes = List<AgentSwipe>.from(msg.agentSwipes);
       if (msg.agentSwipeId >= 0 &&
           msg.agentSwipeId < outgoingAgentSwipes.length &&
@@ -484,23 +494,34 @@ class ChatMessageService {
         'agentSwipeId': msg.agentSwipeId,
       };
     }
+    final incomingIsError = variationIsError(msg, swipeId);
+    if (incomingIsError) {
+      swipesMeta[swipeId] = errorVariationMeta(swipesMeta[swipeId]);
+    }
+    final meta = swipesMeta[swipeId];
     // Load incoming agentSwipes.
     List<AgentSwipe> nextAgentSwipes;
     int nextAgentSwipeId;
     final storedAgentSwipes = _agentSwipesFromMeta(meta);
-    if (storedAgentSwipes != null && storedAgentSwipes.isNotEmpty) {
+    if (incomingIsError) {
+      nextAgentSwipes = const [];
+      nextAgentSwipeId = 0;
+    } else if (storedAgentSwipes != null && storedAgentSwipes.isNotEmpty) {
       nextAgentSwipes = storedAgentSwipes;
-      nextAgentSwipeId = (meta?['agentSwipeId'] as int?) ?? 0;
+      nextAgentSwipeId = ((meta['agentSwipeId'] as int?) ?? 0).clamp(
+        0,
+        storedAgentSwipes.length - 1,
+      );
     } else {
       // Seed a single 'final' from the green swipe content.
       nextAgentSwipes = [
         AgentSwipe(
           content: msg.swipes[swipeId],
           kind: 'final',
-          reasoning: meta?['reasoning'] as String?,
-          genTime: meta?['genTime'] as String?,
-          tokens: meta?['tokens'] as int?,
-          time: meta?['time'] as String?,
+          reasoning: meta['reasoning'] as String?,
+          genTime: meta['genTime'] as String?,
+          tokens: meta['tokens'] as int?,
+          time: meta['time'] as String?,
           studioOutputs: _studioOutputsFromMeta(meta),
         ),
       ];
@@ -526,33 +547,33 @@ class ChatMessageService {
       // Error state is tracked per-swipe (swipesMeta[i]['isError']) so the
       // error styling follows the active variation only. Navigating to a
       // healthy swipe clears the error window; navigating back restores it.
-      isError: meta?['isError'] == true,
+      isError: incomingIsError,
       reasoning: nextAgentSwipes.isNotEmpty
           ? nextAgentSwipes[nextAgentSwipeId.clamp(
                   0,
                   nextAgentSwipes.length - 1,
                 )]
                 .reasoning
-          : meta?['reasoning'] as String?,
+          : meta['reasoning'] as String?,
       genTime: nextAgentSwipes.isNotEmpty
           ? nextAgentSwipes[nextAgentSwipeId.clamp(
                   0,
                   nextAgentSwipes.length - 1,
                 )]
                 .genTime
-          : meta?['genTime'] as String?,
+          : meta['genTime'] as String?,
       tokens: nextAgentSwipes.isNotEmpty
           ? nextAgentSwipes[nextAgentSwipeId.clamp(
                   0,
                   nextAgentSwipes.length - 1,
                 )]
                 .tokens
-          : meta?['tokens'] as int?,
+          : meta['tokens'] as int?,
       // Per-swipe, like the counts above: only the variation a Continue run
       // extended carries a boundary, so swiping to a sibling must clear it
       // rather than slice that sibling at a stale offset (INV-CM7).
-      continuationOffset: meta?['continuationOffset'] as int?,
-      time: activeAgentSwipe?.time,
+      continuationOffset: meta['continuationOffset'] as int?,
+      time: incomingIsError ? meta['time'] as String? : activeAgentSwipe?.time,
       // The guided-swipe instruction is per-variation: each swipe shows the
       // one it was generated with, and a variation generated without an
       // instruction shows none.
@@ -614,7 +635,8 @@ class ChatMessageService {
       return session;
     }
     final msg = session.messages[messageIndex];
-    if (msg.agentSwipes.isEmpty ||
+    if (variationIsError(msg, msg.swipeId) ||
+        msg.agentSwipes.isEmpty ||
         agentSwipeId < 0 ||
         agentSwipeId >= msg.agentSwipes.length) {
       return session;
@@ -928,16 +950,12 @@ class ChatMessageService {
           ? Map<String, dynamic>.from(message.swipesMeta[index])
           : <String, dynamic>{},
     );
-    meta[removed] = {
-      ...meta[removed],
-      'agentSwipes': message.agentSwipes.map((e) => e.toJson()).toList(),
-      'agentSwipeId': message.agentSwipeId,
-    };
     swipes.removeAt(removed);
     meta.removeAt(removed);
     final nextSwipeId = removed.clamp(0, swipes.length - 1);
     final nextMeta = meta[nextSwipeId];
-    final stored = _agentSwipesFromMeta(nextMeta);
+    final nextIsError = nextMeta['isError'] == true;
+    final stored = nextIsError ? null : _agentSwipesFromMeta(nextMeta);
     final agentSwipes = stored == null || stored.isEmpty
         ? [
             AgentSwipe(
@@ -955,16 +973,18 @@ class ChatMessageService {
       agentSwipes.length - 1,
     );
     final active = agentSwipes[agentSwipeId];
-    meta[nextSwipeId] = {
-      ...nextMeta,
-      'agentSwipes': agentSwipes.map((e) => e.toJson()).toList(),
-      'agentSwipeId': agentSwipeId,
-    };
+    meta[nextSwipeId] = nextIsError
+        ? errorVariationMeta(nextMeta)
+        : {
+            ...nextMeta,
+            'agentSwipes': agentSwipes.map((e) => e.toJson()).toList(),
+            'agentSwipeId': agentSwipeId,
+          };
     return message.copyWith(
       swipes: swipes,
       swipeId: nextSwipeId,
       swipesMeta: meta,
-      agentSwipes: agentSwipes,
+      agentSwipes: nextIsError ? const [] : agentSwipes,
       agentSwipeId: agentSwipeId,
       content: active.content,
       reasoning: active.reasoning,
@@ -978,7 +998,7 @@ class ChatMessageService {
       guidanceType: _guidanceTypeFromMeta(nextMeta),
       time: active.time,
       studioOutputs: active.studioOutputs,
-      isError: nextMeta['isError'] == true,
+      isError: nextIsError,
       triggeredLorebooks: _triggeredFromMeta(nextMeta, 'triggeredLorebooks'),
       triggeredMemories: _triggeredFromMeta(nextMeta, 'triggeredMemories'),
     );
@@ -986,7 +1006,8 @@ class ChatMessageService {
 
   /// Pure removal plan, also used for pre-queue action eligibility.
   static ChatMessage? removeActiveAgentSwipe(ChatMessage message) {
-    if (message.agentSwipes.length <= 1 ||
+    if (variationIsError(message, message.swipeId) ||
+        message.agentSwipes.length <= 1 ||
         message.agentSwipeId < 0 ||
         message.agentSwipeId >= message.agentSwipes.length) {
       return null;
@@ -1186,7 +1207,9 @@ class ChatMessageService {
       return const ChangeSwipeResult.noop();
     }
     final msg = session.messages[messageIndex];
-    if (msg.agentSwipes.length <= 1) return const ChangeSwipeResult.noop();
+    if (variationIsError(msg, msg.swipeId) || msg.agentSwipes.length <= 1) {
+      return const ChangeSwipeResult.noop();
+    }
 
     final animDir = fromSwipe
         ? (dir > 0 ? 'slide-next' : 'slide-prev')
@@ -1318,22 +1341,42 @@ class ChatMessageService {
     }
   }
 
-  /// Applies a session-wide message transformation to the latest durable row.
+  /// Applies a message transformation to the latest durable row. Pass
+  /// [messageIds] when the mutation is scoped to specific messages.
   Future<ChatSession> commitMessagesMutation(
     ChatSession snapshot,
-    ChatSession Function(ChatSession latest) mutate,
-  ) async {
-    final settle = _beginMutation(snapshot);
+    ChatSession Function(ChatSession latest) mutate, {
+    Set<String>? messageIds,
+    bool skipUnchanged = false,
+  }) async {
+    final settle = _beginMutation(snapshot, messageIds: messageIds);
     try {
       final repo = _ref.read(chatRepoProvider);
+      var wakeLoreEmbeddingWorker = false;
       final durable = await repo.mutateMessagesWithBeforeWrite(
         sessionId: snapshot.id,
         updatedAt: currentTimestampSeconds(),
         mutate: (messages) =>
             mutate(snapshot.copyWith(messages: messages)).messages,
-        beforeWrite: _invalidateChangedReconciliationAnchors,
+        beforeWrite: (before, after) async {
+          await _invalidateChangedReconciliationAnchors(before, after);
+          // Scoped hide/show shares the reconciliation of the single-row
+          // mutation it replaces.
+          if (messageIds == null) return;
+          final canonRollback = await _ref
+              .read(sessionCanonRollbackRepoProvider)
+              .reconcileInTransaction(
+                sessionId: after.id,
+                survivingMessages: after.messages,
+              );
+          wakeLoreEmbeddingWorker = canonRollback.shouldWakeLoreEmbeddingWorker;
+        },
+        skipUnchanged: skipUnchanged,
       );
       if (durable == null) return snapshot;
+      if (wakeLoreEmbeddingWorker && _ref.mounted) {
+        unawaited(_ref.read(sessionLorebookEmbeddingWorkerProvider).drain());
+      }
       ChatSessionService.updateCache(durable);
       return durable;
     } finally {

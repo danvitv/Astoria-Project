@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import '../app_db.dart';
@@ -1172,19 +1173,27 @@ ORDER BY $orderBy
     );
   }
 
+  /// With [skipUnchanged], returns the latest session without updating its
+  /// timestamp or invoking [beforeWrite] if the message list did not change.
   Future<ChatSession?> mutateMessagesWithBeforeWrite({
     required String sessionId,
     required List<ChatMessage> Function(List<ChatMessage> messages) mutate,
     required int updatedAt,
     required Future<void> Function(ChatSession before, ChatSession after)
     beforeWrite,
+    bool skipUnchanged = false,
   }) => _mutateSession(
     sessionId: sessionId,
     updatedAt: updatedAt,
-    mutate: (session) => session.copyWith(
-      messages: mutate(List<ChatMessage>.from(session.messages)),
-    ),
+    mutate: (session) {
+      final messages = mutate(List<ChatMessage>.from(session.messages));
+      if (skipUnchanged && listEquals(messages, session.messages)) {
+        return session;
+      }
+      return session.copyWith(messages: messages);
+    },
     beforeWrite: beforeWrite,
+    skipUnchanged: skipUnchanged,
   );
 
   /// Atomically transforms one message identified by its durable ID.
@@ -1278,6 +1287,7 @@ ORDER BY $orderBy
     required ChatSession? Function(ChatSession session) mutate,
     int? updatedAt,
     Future<void> Function(ChatSession before, ChatSession after)? beforeWrite,
+    bool skipUnchanged = false,
   }) async {
     return _db.transaction(() async {
       final row = await (_db.select(
@@ -1289,6 +1299,7 @@ ORDER BY $orderBy
       final current = _toModel(row, messages: storage.materialized);
       final updated = mutate(current);
       if (updated == null) return null;
+      if (skipUnchanged && identical(updated, current)) return current;
       if (beforeWrite != null) await beforeWrite(current, updated);
       final sessionVarsJson = _sessionVarsJsonWithDelta(
         row.sessionVarsJson,

@@ -37,6 +37,7 @@ import 'services/generation_pipeline.dart';
 import 'services/studio_writer_pending.dart';
 import '../../core/llm/studio/studio_writer_checkpoint.dart';
 import 'services/impersonation_service.dart';
+import 'services/variation_error_state.dart';
 import 'state/chat_session_write_queue.dart';
 import 'state/chat_native_owner_registry.dart';
 import 'state/chat_native_session_title_port.dart';
@@ -143,6 +144,7 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
     final abortHandler = _createAbortHandler(buildRef, current);
     _abortHandler = abortHandler;
     buildRef.onDispose(abortHandler.dispose);
+    _createMessageControllers(buildRef);
     _buildComplete = false;
     final gate = buildRef.read(sessionMutationGateProvider);
     final selection = gate.trySelection(arg) ?? await gate.waitSelection(arg);
@@ -440,27 +442,36 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
     return true;
   }
 
-  late final _messageOpsCtrl = ChatMessageOpsController(
-    ref: ref,
-    charId: arg,
-    setState: (s) {
-      state = s;
-    },
-    getState: () => state,
-    invalidateHistory: _invalidateHistory,
-    writes: _sessionWrites,
-  );
+  late ChatMessageOpsController _messageOpsCtrl;
+  late ChatSwipeController _swipeCtrl;
+  late ChatDraftController _draftCtrl;
 
-  late final _swipeCtrl = ChatSwipeController(
-    ref: ref,
-    charId: arg,
-    setState: (s) {
-      state = s;
-    },
-    getState: () => state,
-    invalidateHistory: _invalidateHistory,
-    writes: _sessionWrites,
-  );
+  void _createMessageControllers(Ref buildRef) {
+    // Keep in-flight work bound to its original Ref. Only new operations use
+    // the replacement controllers; the session write queue stays shared.
+    _messageOpsCtrl = ChatMessageOpsController(
+      ref: buildRef,
+      charId: arg,
+      setState: (s) => state = s,
+      getState: () => state,
+      invalidateHistory: _invalidateHistory,
+      writes: _sessionWrites,
+    );
+    _swipeCtrl = ChatSwipeController(
+      ref: buildRef,
+      charId: arg,
+      setState: (s) => state = s,
+      getState: () => state,
+      invalidateHistory: _invalidateHistory,
+      writes: _sessionWrites,
+    );
+    _draftCtrl = ChatDraftController(
+      ref: buildRef,
+      setState: (s) => state = s,
+      getState: () => state,
+      writes: _sessionWrites,
+    );
+  }
 
   late ChatSessionController _sessionCtrl;
   Completer<void>? _sessionBuildRetired;
@@ -497,31 +508,28 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
         fixupSwipesWithImageResults: _fixupSwipesWithImageResults,
       );
 
-  late final _draftCtrl = ChatDraftController(
-    ref: ref,
-    setState: (s) {
-      state = s;
-    },
-    getState: () => state,
-    writes: _sessionWrites,
-  );
-
   void _invalidateHistory() => ref.invalidate(chatHistoryProvider);
 
   // Delegate methods to controllers
-  Future<void> editMessage(
-    int index,
+  Future<bool> editMessage(
+    String messageId,
     String newContent, {
     String? tagStart,
     String? tagEnd,
-  }) => _withForegroundMutation(
-    () => _messageOpsCtrl.editMessage(
-      index,
-      newContent,
-      tagStart: tagStart,
-      tagEnd: tagEnd,
-    ),
-  );
+  }) async {
+    var saved = false;
+    await _withForegroundMutation(() async {
+      final index = state.value?.messages.indexWhere((m) => m.id == messageId);
+      if (index == null || index < 0) return;
+      saved = await _messageOpsCtrl.editMessage(
+        index,
+        newContent,
+        tagStart: tagStart,
+        tagEnd: tagEnd,
+      );
+    });
+    return saved;
+  }
 
   Future<void> moveMessage(int fromIndex, int toIndex) =>
       _withForegroundMutation(
@@ -536,6 +544,18 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
 
   Future<void> toggleMessageHidden(int index) =>
       _withForegroundMutation(() => _messageOpsCtrl.toggleMessageHidden(index));
+
+  Future<void> setMessagesHidden(
+    String sessionId,
+    Set<String> messageIds, {
+    required bool hidden,
+  }) => _withForegroundMutation(
+    () => _messageOpsCtrl.setMessagesHidden(
+      sessionId,
+      messageIds,
+      hidden: hidden,
+    ),
+  );
 
   Future<void> toggleImageHidden(int index) =>
       _withForegroundMutation(() => _messageOpsCtrl.toggleImageHidden(index));
@@ -1352,23 +1372,11 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
     abortHandler.restorationMessage = prevAssistant;
     abortHandler.writerOnlyGeneration = studioFinalOnly;
 
-    // The reply always lands as a *new* variation (`SavedMessageWriter`
-    // appends it to `swipes[]`), so open that slot the moment the run starts
-    // instead of when the text arrives: the counter steps N/N → N+1/N+1 on the
-    // tap. This is UI-only — `saveSession` below is the untouched pre-regen
-    // session, so nothing extra is persisted. Cancelling puts it back: the
-    // abort path reloads the durable row when nothing streamed, and rebuilds
-    // `swipes[]` from `restorationMessage` + the partial text when it did.
-    final pendingSwipes = [
-      ...(prevAssistant.swipes.isNotEmpty
-          ? prevAssistant.swipes
-          : [prevAssistant.content]),
-      '',
-    ];
-    final pendingSwipesMeta = [
-      ...?_previousSwipesMetaForRegen(prevAssistant),
-      <String, dynamic>{},
-    ];
+    // Open the result slot immediately. This is UI-only; saveSession and the
+    // restoration snapshot still hold the original variation for Stop.
+    final pending = studioFinalOnly
+        ? null
+        : planFullRegenSlot(prevAssistant, '', <String, dynamic>{});
 
     final clearedMsg = prevAssistant.copyWith(
       content: '',
@@ -1380,13 +1388,11 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
       tokens: null,
       time: null,
       isError: false,
-      swipes: studioFinalOnly ? prevAssistant.swipes : pendingSwipes,
-      swipeId: studioFinalOnly
-          ? prevAssistant.swipeId
-          : pendingSwipes.length - 1,
-      swipesMeta: studioFinalOnly
-          ? prevAssistant.swipesMeta
-          : pendingSwipesMeta,
+      swipes: pending?.swipes ?? prevAssistant.swipes,
+      swipeId: pending?.index ?? prevAssistant.swipeId,
+      swipesMeta: pending?.meta ?? prevAssistant.swipesMeta,
+      agentSwipes: studioFinalOnly ? prevAssistant.agentSwipes : const [],
+      agentSwipeId: studioFinalOnly ? prevAssistant.agentSwipeId : 0,
       // The pending variation owns the instruction from the moment it opens,
       // so the block is up while the reply streams; a plain regenerate clears
       // whatever the previous variation showed.
@@ -1426,14 +1432,6 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
       guidanceType: guidanceType,
       regenTargetId: regenTargetId,
       studioFinalOnly: studioFinalOnly,
-      previousSwipes: prevAssistant.swipes.isNotEmpty
-          ? prevAssistant.swipes
-          : [prevAssistant.content],
-      previousSwipeId: prevAssistant.swipeId,
-      previousReasoning: prevAssistant.reasoning,
-      previousGenTime: prevAssistant.genTime,
-      previousTokens: prevAssistant.tokens,
-      previousSwipesMeta: _previousSwipesMetaForRegen(prevAssistant),
     );
   }
 
@@ -1540,39 +1538,6 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
         }
       }
     }
-  }
-
-  List<Map<String, dynamic>>? _previousSwipesMetaForRegen(ChatMessage message) {
-    final swipes = message.swipes.isNotEmpty
-        ? message.swipes
-        : [message.content];
-    final meta = List<Map<String, dynamic>>.generate(
-      swipes.length,
-      (i) => i < message.swipesMeta.length
-          ? Map<String, dynamic>.from(message.swipesMeta[i])
-          : <String, dynamic>{},
-    );
-    if (message.swipeId >= 0 && message.swipeId < meta.length) {
-      final active = meta[message.swipeId];
-      final nested = message.agentSwipes
-          .map((swipe) => swipe.toJson())
-          .toList();
-      if (message.agentSwipeId >= 0 &&
-          message.agentSwipeId < nested.length &&
-          nested[message.agentSwipeId]['time'] == null) {
-        nested[message.agentSwipeId]['time'] = message.time;
-      }
-      meta[message.swipeId] = <String, dynamic>{
-        ...active,
-        if (!active.containsKey('genTime')) 'genTime': message.genTime,
-        if (!active.containsKey('reasoning')) 'reasoning': message.reasoning,
-        if (!active.containsKey('tokens')) 'tokens': message.tokens,
-        if (!active.containsKey('time')) 'time': message.time,
-        if (nested.isNotEmpty) 'agentSwipes': nested,
-        if (nested.isNotEmpty) 'agentSwipeId': message.agentSwipeId,
-      };
-    }
-    return meta;
   }
 
   /// Extend the trailing assistant message with a fresh generation, then fold
@@ -1710,12 +1675,6 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
     ChatSession? saveSession,
     String? guidanceText,
     String guidanceType = 'GENERATION',
-    List<String>? previousSwipes,
-    int previousSwipeId = 0,
-    String? previousReasoning,
-    String? previousGenTime,
-    int? previousTokens,
-    List<Map<String, dynamic>>? previousSwipesMeta,
     String? regenTargetId,
     String? continueTargetId,
     bool studioFinalOnly = false,
@@ -1749,12 +1708,7 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
       saveSession: saveSession,
       guidanceText: guidanceText,
       guidanceType: guidanceType,
-      previousSwipes: previousSwipes,
-      previousSwipeId: previousSwipeId,
-      previousReasoning: previousReasoning,
-      previousGenTime: previousGenTime,
-      previousTokens: previousTokens,
-      previousSwipesMeta: previousSwipesMeta,
+      previousSwipes: null,
       regenTargetId: regenTargetId,
       continueTargetId: continueTargetId,
       studioFinalOnly: studioFinalOnly,

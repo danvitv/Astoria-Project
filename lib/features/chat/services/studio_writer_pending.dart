@@ -7,6 +7,7 @@ import '../../../core/llm/studio/studio_writer_checkpoint.dart';
 import '../../../core/llm/studio_agent_executor.dart';
 import '../../../core/models/chat_message.dart';
 import 'saved_message_writer.dart';
+import 'variation_error_state.dart';
 
 /// A completed controller phase waiting for its owning run to settle. The
 /// target anchor includes both variation levels: a matching message ID alone
@@ -157,6 +158,19 @@ class StudioWriterPending {
     final pending = _fromJson(data);
     if (pending == null || !pending.matchesSource(cleared)) return cleared;
 
+    final hasPartial = partialText.trim().isNotEmpty;
+    final target = pending.targetId == null
+        ? null
+        : cleared.messages.lastOrNull;
+    // An explicit Stop before any new text leaves the error that was retried
+    // untouched. Only clear the owned checkpoint, in the same transaction.
+    if (ownerId != null &&
+        !hasPartial &&
+        target != null &&
+        variationIsError(target, target.swipeId)) {
+      return cleared;
+    }
+
     final think = pending.checkpoint.briefs
         .where((brief) => brief.isThinkReplacement)
         .firstOrNull;
@@ -167,7 +181,6 @@ class StudioWriterPending {
             null,
             controllerReasoning: think.nativeReasoning,
           );
-    final hasPartial = partialText.trim().isNotEmpty;
     // A stopped draft keeps its text, but remains an error variation: it was
     // never completed and should offer writer retry, not cleaner.
     final text = hasPartial ? partialText : interruptedText;

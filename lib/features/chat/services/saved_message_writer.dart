@@ -4,6 +4,7 @@ import '../../../core/utils/id_generator.dart';
 import '../../../core/utils/time_helpers.dart';
 import '../../image_gen/services/image_tag_markup.dart';
 import '../chat_state.dart';
+import 'variation_error_state.dart';
 
 const _studioWriterCheckpointKey = 'studioWriterCheckpoint';
 
@@ -22,9 +23,8 @@ class SavedMessageWriter {
   /// If [regenTargetId] is given, update that message rather than appending
   /// a new message.
   ///
-  /// On regen, the new text is appended to `swipes[]` (green icons) as a
-  /// new swipe and `swipeId` points at it; on a new generation, `swipes[]`
-  /// is seeded with a single swipe pointing at the new text.
+  /// A full regen appends a swipe after a healthy reply, or replaces an
+  /// error in place. A new generation seeds a single swipe.
   /// A [studioFinalOnly] regen stays in the current outer swipe: it appends
   /// a nested final to a healthy swipe or replaces an errored swipe in place.
   /// It leaves the session unchanged if the saved target is missing.
@@ -157,7 +157,7 @@ class SavedMessageWriter {
               : existing.swipeId.clamp(0, swipes.length - 1);
           swipesMeta = _alignedMeta(existing, swipes.length);
           final activeMeta = swipesMeta[swipeId];
-          if (!existing.isError && activeMeta['isError'] != true) {
+          if (!variationIsError(existing, swipeId)) {
             agentSwipes.addAll(_activeAgentSwipes(existing));
             if (agentSwipes.isEmpty) {
               // Backfill the old reply before adding a final to a legacy swipe.
@@ -188,6 +188,11 @@ class SavedMessageWriter {
             'triggeredLorebooks': currentSwipeMeta['triggeredLorebooks'],
             'triggeredMemories': currentSwipeMeta['triggeredMemories'],
           };
+        } else {
+          final slot = planFullRegenSlot(existing, text, currentSwipeMeta);
+          swipes = slot.swipes;
+          swipesMeta = slot.meta;
+          swipeId = slot.index;
         }
         agentSwipes.add(finalSwipe.copyWith(parentSwipeId: swipeId));
         final agentSwipeId = agentSwipes.length - 1;
@@ -218,9 +223,7 @@ class SavedMessageWriter {
           isTyping: false,
           genTime: genTime,
           tokens: tokens,
-          continuationOffset: studioFinalOnly
-              ? null
-              : existing.continuationOffset,
+          continuationOffset: null,
           swipes: swipes,
           swipeId: swipeId,
           swipesMeta: swipesMeta,
@@ -361,7 +364,7 @@ class SavedMessageWriter {
     );
   }
 
-  /// Error path (full regen): append an error outer swipe to [regenTargetId]
+  /// Error path (full regen): write an error outer swipe on [regenTargetId]
   /// without changing session variables (INV-C5).
   ChatState writeRegenError({
     required String errorText,
@@ -388,61 +391,9 @@ class SavedMessageWriter {
       );
     }
     final original = saveSession.messages[idx];
-    final priorSwipes = original.swipes.isNotEmpty
-        ? [...original.swipes]
-        : [original.content];
-    final errorSwipes = [...priorSwipes, errorText];
-    // Build metas for the prior (healthy) swipes, then append the error
-    // swipe's meta carrying a per-swipe 'isError' marker so the error
-    // styling stays bound to this variation only (see
-    // ChatMessageService.setSwipe). The list is kept aligned 1:1 with
-    // [errorSwipes] so the marker lands on the error swipe's index.
-    final priorMeta = _alignedMeta(original, priorSwipes.length);
-    final priorId = original.swipes.isEmpty ? 0 : original.swipeId;
-    if (priorId >= 0 && priorId < priorMeta.length) {
-      final activeMeta = priorMeta[priorId];
-      final priorIsError = activeMeta['isError'] == true || original.isError;
-      final nested = priorIsError
-          ? const <AgentSwipe>[]
-          : _activeAgentSwipes(original);
-      priorMeta[priorId] = {
-        ...activeMeta,
-        if (!activeMeta.containsKey('genTime')) 'genTime': original.genTime,
-        if (!activeMeta.containsKey('reasoning'))
-          'reasoning': original.reasoning,
-        if (!activeMeta.containsKey('tokens')) 'tokens': original.tokens,
-        if (!activeMeta.containsKey('time')) 'time': original.time,
-        if (!activeMeta.containsKey('studioOutputs'))
-          'studioOutputs': original.studioOutputs,
-        if (!activeMeta.containsKey('continuationOffset') &&
-            original.continuationOffset != null)
-          'continuationOffset': original.continuationOffset,
-        if (!activeMeta.containsKey('guidanceText') &&
-            original.guidanceText != null)
-          'guidanceText': original.guidanceText,
-        if (!activeMeta.containsKey('guidanceType') &&
-            original.guidanceText != null)
-          'guidanceType': original.guidanceType,
-        if (!activeMeta.containsKey('triggeredLorebooks') &&
-            original.triggeredLorebooks.isNotEmpty)
-          'triggeredLorebooks': original.triggeredLorebooks
-              .map((e) => e.toJson())
-              .toList(),
-        if (!activeMeta.containsKey('triggeredMemories') &&
-            original.triggeredMemories.isNotEmpty)
-          'triggeredMemories': original.triggeredMemories
-              .map((e) => e.toJson())
-              .toList(),
-        if (!activeMeta.containsKey('isError') && original.isError)
-          'isError': true,
-        if (nested.isNotEmpty)
-          'agentSwipes': nested.map((e) => e.toJson()).toList(),
-        if (nested.isNotEmpty)
-          'agentSwipeId': original.agentSwipeId.clamp(0, nested.length - 1),
-      };
-    }
-    final errorSwipesMeta = [
-      ...priorMeta,
+    final slot = planFullRegenSlot(
+      original,
+      errorText,
       _errorMeta(
         studioWriterCheckpoint,
         studioOutputs,
@@ -450,14 +401,14 @@ class SavedMessageWriter {
         guidanceText,
         guidanceType,
       ),
-    ];
+    );
     final updated = original.copyWith(
       content: errorText,
       isError: true,
       isTyping: false,
-      swipes: errorSwipes,
-      swipesMeta: errorSwipesMeta,
-      swipeId: errorSwipes.length - 1,
+      swipes: slot.swipes,
+      swipesMeta: slot.meta,
+      swipeId: slot.index,
       reasoning: studioWriterCheckpoint != null ? reasoning : null,
       studioOutputs: studioWriterCheckpoint != null ? studioOutputs : const [],
       guidanceText: guidanceText,

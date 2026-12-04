@@ -8,6 +8,8 @@ import 'package:glaze_flutter/core/models/persona.dart';
 import 'package:glaze_flutter/core/models/preset.dart';
 import 'package:glaze_flutter/core/utils/think_tags.dart';
 
+import '../services/variation_error_state.dart';
+
 part 'chat_message_mapper.freezed.dart';
 
 /// A persona as the chat needs it for rendering: the live name and its avatar,
@@ -99,7 +101,14 @@ class ChatMessageMapper {
         m.swipesMeta[m.swipeId]['studioWriterCheckpoint']
             is Map<Object?, Object?>;
 
-    String content = m.content;
+    final isError = !m.isTyping && variationIsError(m, m.swipeId);
+    final hasNestedVariations = !isError && m.agentSwipes.isNotEmpty;
+    // Older builds could save a healthy sub-swipe as the visible text of an
+    // error. The outer swipe still carries the original error text.
+    final source = isError && m.swipeId >= 0 && m.swipeId < m.swipes.length
+        ? m.swipes[m.swipeId]
+        : m.content;
+    String content = source;
     // Expand macros for display (mirrors reference Glaze ChatMessage.vue,
     // where replaceMacros runs on the rendered text before regexes). Without
     // this, macros typed manually into a sent/edited message stay literal in
@@ -201,7 +210,7 @@ class ChatMessageMapper {
     // The stored content rides along whenever it differs so `startEdit` can
     // open the source instead of the rendering.
     final displayText = stripThinkTags(content);
-    final sourceText = stripThinkTags(m.content);
+    final sourceText = stripThinkTags(source);
 
     return {
       'id': m.id,
@@ -238,13 +247,13 @@ class ChatMessageMapper {
       // Exact nested state for this outer variation, including zero so a
       // message update can clear the previous variation's controls.
       if (isAssistant || m.agentSwipes.isNotEmpty) ...{
-        'agentSwipeIndex': m.agentSwipeId,
-        'agentSwipeTotal': m.agentSwipes.length,
+        'agentSwipeIndex': hasNestedVariations ? m.agentSwipeId : 0,
+        'agentSwipeTotal': hasNestedVariations ? m.agentSwipes.length : 0,
       },
-      if (m.agentSwipes.length > 1)
+      if (hasNestedVariations && m.agentSwipes.length > 1)
         'agentSwipeKinds': m.agentSwipes.map((s) => s.kind).toList(),
       // Historical bridge field; the switcher now reads agentSwipeTotal.
-      if (m.agentSwipes.length > 1)
+      if (hasNestedVariations && m.agentSwipes.length > 1)
         'agentSwipeFinalCount': m.agentSwipes.length,
       if (isAssistant)
         'studioFinalOnly': hasStudioWriterCheckpoint
@@ -256,7 +265,7 @@ class ChatMessageMapper {
       if (m.genTime != null) 'genTime': m.genTime,
       if (m.time != null && m.time!.isNotEmpty) 'gameTime': m.time,
       if (m.tokens != null) 'tokens': m.tokens,
-      'isError': m.isError,
+      'isError': isError,
       if (m.isTyping) 'isTyping': true,
       if (m.reasoning != null && m.reasoning!.isNotEmpty)
         'reasoning': m.reasoning,

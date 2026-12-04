@@ -19,10 +19,8 @@ class ChatMessageSelectionController {
 
   bool allSelectedHidden(List<ChatMessage> messages) {
     if (selectedMessageIds.isEmpty) return false;
-    return selectedMessageIds.every((id) {
-      final idx = messages.indexWhere((m) => m.id == id);
-      return idx >= 0 && messages[idx].isHidden;
-    });
+    final selected = messages.where((m) => selectedMessageIds.contains(m.id));
+    return selected.isNotEmpty && selected.every((m) => m.isHidden);
   }
 
   /// Whether the current selection is allowed to be deleted.
@@ -41,18 +39,17 @@ class ChatMessageSelectionController {
         .every((message) => selectedMessageIds.contains(message.id));
   }
 
+  /// Clears the toolbar on the tap and submits one explicit visibility target.
   Future<void> hideSelected(
-    WidgetRef ref,
-    String charId,
     List<ChatMessage> messages,
-  ) async {
-    for (final id in selectedMessageIds) {
-      final idx = messages.indexWhere((m) => m.id == id);
-      if (idx >= 0) {
-        await ref.read(chatProvider(charId).notifier).toggleMessageHidden(idx);
-      }
-    }
+    Future<void> Function(Set<String> ids, {required bool hidden}) setHidden,
+  ) {
+    final selected = messages.where((m) => selectedMessageIds.contains(m.id));
+    final ids = selected.map((m) => m.id).toSet();
+    final hidden = !allSelectedHidden(messages);
     clearSelection();
+    if (ids.isEmpty) return Future<void>.value();
+    return setHidden(ids, hidden: hidden);
   }
 
   /// Deletes every selected message and leaves selection mode.

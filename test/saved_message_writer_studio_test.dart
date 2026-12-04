@@ -143,7 +143,10 @@ void main() {
     expect(message.swipeId, 2);
     expect(message.agentSwipes.single.content, 'new full reply');
     expect(message.swipesMeta[0], original.swipesMeta[0]);
-    expect(message.swipesMeta[1], original.swipesMeta[1]);
+    final previous = message.swipesMeta[1];
+    expect(previous, containsPair('studioWriterCheckpoint', _checkpoint));
+    expect(previous, containsPair('agentSwipeId', 1));
+    expect((previous['agentSwipes'] as List)[1]['content'], 'cleaned');
     expect(message.swipesMeta[2]['studioWriterCheckpoint'], {
       'source': 'new source',
     });

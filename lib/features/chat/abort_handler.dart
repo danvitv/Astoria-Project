@@ -16,6 +16,7 @@ import 'chat_session_service.dart';
 import 'chat_state.dart';
 import 'services/continuation_message_merger.dart';
 import 'services/studio_writer_pending.dart';
+import 'services/variation_error_state.dart';
 
 typedef AbortSessionMutation =
     Future<ChatSession?> Function(
@@ -361,43 +362,40 @@ class AbortHandler {
             target.agentSwipeId != restoration.agentSwipeId) {
           return null;
         }
-        final keptSwipes = List<String>.from(
-          restoration.swipes.isNotEmpty
-              ? restoration.swipes
-              : [restoration.content],
-        );
-        final keptSwipesMeta = List<Map<String, dynamic>>.from(
-          restoration.swipesMeta.isNotEmpty
-              ? restoration.swipesMeta
-              : [
-                  <String, dynamic>{
-                    'genTime': restoration.genTime,
-                    'reasoning': restoration.reasoning,
-                    'tokens': restoration.tokens,
-                    'time': restoration.time,
-                  },
-                ],
-        );
-        keptSwipes.add(partialText);
+        final pending = current.messages
+            .where((m) => m.id == regenId)
+            .firstOrNull;
+        final partialMeta = <String, dynamic>{
+          'reasoning': partialStreaming.reasoning,
+          if (pending != null && pending.guidanceText != null) ...{
+            'guidanceText': pending.guidanceText,
+            'guidanceType': pending.guidanceType,
+          },
+        };
+        final slot = planFullRegenSlot(target, partialText, partialMeta);
         final partialAgentSwipe = AgentSwipe(
           content: partialText,
           reasoning: partialStreaming.reasoning,
-          parentSwipeId: keptSwipes.length - 1,
+          parentSwipeId: slot.index,
         );
-        keptSwipesMeta.add(<String, dynamic>{
-          'agentSwipes': [partialAgentSwipe.toJson()],
-          'agentSwipeId': 0,
-        });
-        final newSwipeId = keptSwipes.length - 1;
+        partialMeta['agentSwipes'] = [partialAgentSwipe.toJson()];
+        partialMeta['agentSwipeId'] = 0;
         final updated = target.copyWith(
           content: partialText,
-          swipeId: newSwipeId,
-          swipes: keptSwipes,
-          swipesMeta: keptSwipesMeta,
+          swipeId: slot.index,
+          swipes: slot.swipes,
+          swipesMeta: slot.meta,
           reasoning: partialStreaming.reasoning,
           genTime: null,
           tokens: null,
           time: null,
+          continuationOffset: null,
+          studioOutputs: const [],
+          triggeredLorebooks: const [],
+          triggeredMemories: const [],
+          guidanceText: pending?.guidanceText,
+          guidanceType: pending?.guidanceType ?? 'GENERATION',
+          isAllReasoning: false,
           agentSwipes: [partialAgentSwipe],
           agentSwipeId: 0,
           isTyping: false,

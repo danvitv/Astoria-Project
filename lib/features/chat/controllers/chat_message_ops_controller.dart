@@ -58,22 +58,22 @@ class ChatMessageOpsController {
       .read(chatSourceMutationRegistryProvider)
       .beginMutation(sessionId: session.id, messageIds: messageIds);
 
-  Future<void> editMessage(
+  Future<bool> editMessage(
     int index,
     String newContent, {
     String? tagStart,
     String? tagEnd,
   }) async {
-    if (!_ref.mounted) return;
+    if (!_ref.mounted) return false;
     final current = _getState().value;
     if (current == null ||
         current.session == null ||
         current.isGenerating ||
         current.isGeneratingImage ||
         current.isPostGenRunning) {
-      return;
+      return false;
     }
-    if (index < 0 || index >= current.session!.messages.length) return;
+    if (index < 0 || index >= current.session!.messages.length) return false;
     final settle = _beginMutation(
       current.session!,
       messageIds: {current.session!.messages[index].id},
@@ -88,11 +88,15 @@ class ChatMessageOpsController {
         tagEnd: tagEnd,
       );
       edited = await _applyRunOnEditRegexes(edited, index);
-      final updated = await _writes.run(
-        () => _messageSvc.commitMessageMutation(current.session!, index, (
+      if (!_ref.mounted) return false;
+      var found = false;
+      final updated = await _writes.run(() async {
+        if (!_ref.mounted) return current.session!;
+        return _messageSvc.commitMessageMutation(current.session!, index, (
           latest,
           latestIndex,
         ) {
+          found = true;
           var result = _messageSvc.editMessage(
             latest,
             latestIndex,
@@ -105,12 +109,13 @@ class ChatMessageOpsController {
             result = _messageSvc.editMessage(result, latestIndex, regexContent);
           }
           return result;
-        }),
-      );
-      if (!_ref.mounted) return;
+        });
+      });
+      if (!_ref.mounted) return false;
       _ref.read(cachedTokenBreakdownProvider(_charId).notifier).state = null;
       _ref.read(lastVectorLoreTokensProvider(_charId).notifier).state = 0;
       _publish(updated, token: token);
+      return found;
     } finally {
       settle();
     }
@@ -122,10 +127,12 @@ class ChatMessageOpsController {
   ) async {
     if (index < 0 || index >= session.messages.length) return session;
     final scripts = await _ref.read(activeRegexesProvider.future);
+    if (!_ref.mounted) return session;
     final editScripts = scripts.where((r) => r.runOnEdit).toList();
     if (editScripts.isEmpty) return session;
 
     final char = await _ref.read(characterRepoProvider).getById(_charId);
+    if (!_ref.mounted) return session;
     final msg = session.messages[index];
     final placement = msg.role == 'user' ? 1 : 2;
     final personas = _ref.read(personaListProvider).value ?? [];
@@ -261,25 +268,78 @@ class ChatMessageOpsController {
 
   Future<void> toggleMessageHidden(int index) async {
     if (!_ref.mounted) return;
+    final session = _getState().value?.session;
+    if (session == null || index < 0 || index >= session.messages.length) {
+      return;
+    }
+    final message = session.messages[index];
+    await setMessagesHidden(session.id, {
+      message.id,
+    }, hidden: !message.isHidden);
+  }
+
+  Future<void> setMessagesHidden(
+    String sessionId,
+    Set<String> messageIds, {
+    required bool hidden,
+  }) async {
+    if (!_ref.mounted || messageIds.isEmpty) return;
     final current = _getState().value;
-    if (current == null || current.session == null) return;
-    if (index < 0 || index >= current.session!.messages.length) return;
-    final settle = _beginMutation(
-      current.session!,
-      messageIds: {current.session!.messages[index].id},
-    );
+    final original = current?.session;
+    if (current == null || original == null || original.id != sessionId) return;
+    final ids = Set<String>.unmodifiable(messageIds);
+    final svc = _messageSvc;
+    ChatSession apply(ChatSession latest) =>
+        svc.setMessagesHidden(latest, ids, hidden: hidden);
+
+    final preview = apply(original);
+    if (identical(preview, original)) return;
+    final settle = _beginMutation(original, messageIds: ids);
     try {
       final token = _writes.beginPublication();
-      final updated = await _writes.run(
-        () => _messageSvc.commitMessageMutation(
-          current.session!,
-          index,
-          _messageSvc.toggleMessageHidden,
-        ),
-      );
-      if (!_ref.mounted) return;
       _dropTokenBreakdown();
-      _publish(updated, token: token);
+      _setState(AsyncData(current.copyWith(session: preview)));
+      await _writes.run(() async {
+        try {
+          final updated = await svc.commitMessagesMutation(
+            original,
+            apply,
+            messageIds: ids,
+            skipUnchanged: true,
+          );
+          _publish(updated, token: token);
+        } catch (_) {
+          if (!_ref.mounted) return;
+          // A prior queued edit or a concurrent append may have committed.
+          // Restore the durable session only if this preview still owns it.
+          bool ownsPreview() =>
+              _ref.mounted &&
+              _writes.isCurrentPublication(token) &&
+              identical(_getState().value?.session, preview);
+
+          if (ownsPreview()) {
+            ChatSession? durable;
+            try {
+              durable = await _ref.read(chatRepoProvider).getById(sessionId);
+            } catch (_) {
+              debugPrint('[ChatMessageOps] visibility reload failed');
+              durable = original;
+            }
+            if (durable != null && ownsPreview()) {
+              _dropTokenBreakdown();
+              ChatSessionService.updateCache(durable);
+              _publish(durable, token: token);
+            }
+          }
+          if (!_ref.mounted) return;
+          debugPrint('[ChatMessageOps] visibility write failed');
+          GlazeToast.showWithoutContext(
+            'error_hide_message_failed'.tr(),
+            isError: true,
+            duration: 5000,
+          );
+        }
+      });
     } finally {
       settle();
     }

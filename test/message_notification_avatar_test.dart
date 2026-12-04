@@ -27,6 +27,34 @@ void main() {
 
   void write(String path) => File(path).writeAsBytesSync(const [0]);
 
+  test(
+    'Darwin can consume the copy without moving the library avatar',
+    () async {
+      final source = avatar('aria');
+      write(source);
+      late String staging;
+      await withDarwinNotificationAvatar(source, (attachment) async {
+        expect(attachment, isNotNull);
+        expect(attachment, isNot(source));
+        expect(p.extension(attachment!), '.png');
+        staging = p.dirname(attachment);
+        await File(attachment).rename(p.join(root.path, 'consumed.png'));
+      });
+      expect(await File(source).readAsBytes(), [0]);
+      expect(await Directory(staging).exists(), isFalse);
+    },
+  );
+
+  test('Darwin still posts when an avatar disappears before staging', () async {
+    expect(
+      await withDarwinNotificationAvatar(avatar('missing'), (copy) async {
+        expect(copy, isNull);
+        return true;
+      }),
+      isTrue,
+    );
+  });
+
   group('notificationAvatarPath', () {
     test('prefers the thumbnail over the full-resolution card', () {
       // The platform decodes this file into a bitmap before it will draw the
@@ -80,26 +108,28 @@ void main() {
   });
 
   group('resolveGlazeFilePath', () {
-    test('leaves a URL alone instead of joining it onto the data root',
-        () async {
-      // The base has to be cached for this to mean anything — without one the
-      // function returns its input whatever it is.
-      await getAppDataDir();
-      expect(cachedAppDataDir, isNotNull);
+    test(
+      'leaves a URL alone instead of joining it onto the data root',
+      () async {
+        // The base has to be cached for this to mean anything — without one the
+        // function returns its input whatever it is.
+        await getAppDataDir();
+        expect(cachedAppDataDir, isNotNull);
 
-      expect(
-        resolveGlazeFilePath('https://example.test/a.png'),
-        'https://example.test/a.png',
-      );
-      expect(
-        resolveGlazeFilePath('data:image/png;base64,AA'),
-        'data:image/png;base64,AA',
-      );
-      // A genuine relative path still gets the base.
-      expect(
-        resolveGlazeFilePath('avatars/a.png'),
-        p.join(cachedAppDataDir!, 'avatars', 'a.png'),
-      );
-    });
+        expect(
+          resolveGlazeFilePath('https://example.test/a.png'),
+          'https://example.test/a.png',
+        );
+        expect(
+          resolveGlazeFilePath('data:image/png;base64,AA'),
+          'data:image/png;base64,AA',
+        );
+        // A genuine relative path still gets the base.
+        expect(
+          resolveGlazeFilePath('avatars/a.png'),
+          p.join(cachedAppDataDir!, 'avatars', 'a.png'),
+        );
+      },
+    );
   });
 }

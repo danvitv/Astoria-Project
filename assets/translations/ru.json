@@ -1,4 +1,5 @@
 {
+  "chat_edit_not_saved": "Не удалось сохранить правку сообщения.",
   "background_evolution_pending": "Card Evolution ожидает фонового запуска",
   "background_evolution_running": "Card Evolution работает в фоне",
   "background_evolution_completed": "Подготовка предложений Card Evolution завершена",
@@ -3635,6 +3636,7 @@
   "error_handle_password_required": "Введите логин и пароль.",
   "error_token_required": "Вставьте bearer-токен.",
   "error_delete_message_failed": "Не удалось удалить сообщение: {error}",
+  "error_hide_message_failed": "Не удалось изменить видимость сообщений.",
   "vector_error_rebuild_cancelled": "Переиндексация отменена.",
   "vector_error_rebuild_failed": "Переиндексация не удалась: {error}"
 }

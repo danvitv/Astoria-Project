@@ -1993,15 +1993,22 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                             final idx = widget.state.messages.indexWhere(
                               (m) => m.id == id,
                             );
+                            var saved = false;
                             if (idx >= 0 && text.isNotEmpty) {
-                              await ref
-                                  .read(chatProvider(widget.charId).notifier)
-                                  .editMessage(
-                                    idx,
-                                    text,
-                                    tagStart: '<think>',
-                                    tagEnd: '</think>',
-                                  );
+                              try {
+                                saved = await ref
+                                    .read(chatProvider(widget.charId).notifier)
+                                    .editMessage(
+                                      id,
+                                      text,
+                                      tagStart: '<think>',
+                                      tagEnd: '</think>',
+                                    );
+                              } catch (error, stack) {
+                                debugPrint(
+                                  'Message edit failed: $error\n$stack',
+                                );
+                              }
                             }
                             if (!mounted ||
                                 ref.read(
@@ -2009,6 +2016,13 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                                     ) !=
                                     id) {
                               return;
+                            }
+                            if (!saved) {
+                              GlazeToast.show(
+                                this.context,
+                                'chat_edit_not_saved'.tr(),
+                              );
+                              if (idx >= 0) return;
                             }
                             ref
                                     .read(
@@ -2413,12 +2427,24 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                                             ?.selectMessagesBelow();
                                       },
                                       onHideSelected: () async {
-                                        await _selectionCtrl.hideSelected(
-                                          ref,
-                                          widget.charId,
-                                          widget.state.messages,
+                                        final sessionId =
+                                            widget.state.session?.id;
+                                        if (sessionId == null) return;
+                                        final notifier = ref.read(
+                                          chatProvider(widget.charId).notifier,
                                         );
+                                        final pending = _selectionCtrl
+                                            .hideSelected(
+                                              widget.state.messages,
+                                              (ids, {required hidden}) =>
+                                                  notifier.setMessagesHidden(
+                                                    sessionId,
+                                                    ids,
+                                                    hidden: hidden,
+                                                  ),
+                                            );
                                         if (mounted) setState(() {});
+                                        await pending;
                                       },
                                       onDeleteSelected: () async {
                                         final originalSessionId =

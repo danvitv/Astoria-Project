@@ -2,12 +2,89 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/features/chat/bridge/chat_message_mapper.dart';
 import 'package:glaze_flutter/features/chat/chat_message_service.dart';
 import 'package:glaze_flutter/features/chat/services/saved_message_writer.dart';
 
 final _messageServiceProvider = Provider(ChatMessageService.new);
 
 void main() {
+  test('legacy error variations never show or acquire blue sub-swipes', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final service = container.read(_messageServiceProvider);
+    const error = ChatMessage(
+      id: 'm1',
+      role: 'assistant',
+      content: 'Leaked cleaned text',
+      isError: true,
+      swipeId: 1,
+      swipes: ['Reply', 'Actual error'],
+      agentSwipeId: 1,
+      agentSwipes: [
+        AgentSwipe(content: 'Reply'),
+        AgentSwipe(content: 'Leaked cleaned text', kind: 'cleaned'),
+      ],
+      swipesMeta: [
+        {
+          'agentSwipes': [
+            {'content': 'Reply'},
+            {'content': 'Healthy cleaned text', 'kind': 'cleaned'},
+          ],
+          'agentSwipeId': 1,
+        },
+        {
+          // Legacy error flag only exists at message level.
+          'agentSwipes': [
+            {'content': 'Leaked cleaned text'},
+          ],
+        },
+      ],
+    );
+    const session = ChatSession(
+      id: 's1',
+      characterId: 'c1',
+      sessionIndex: 0,
+      messages: [error],
+    );
+    final data = ChatMessageMapper.toMap(
+      error,
+      const ChatMessageMapperContext(isGenerating: false),
+    );
+    expect(data['text'], 'Actual error');
+    expect(data['agentSwipeTotal'], 0);
+    expect(data['agentSwipeKinds'], isNull);
+    expect(service.setAgentSwipe(session, 0, 0), same(session));
+    expect(ChatMessageService.removeActiveAgentSwipe(error), isNull);
+
+    final healthy = service.setSwipe(session, 0, 0);
+    expect(healthy.messages.single.content, 'Healthy cleaned text');
+    expect(healthy.messages.single.isError, isFalse);
+    expect(healthy.messages.single.swipesMeta[1], {'isError': true});
+
+    // Simulate arriving at an older corrupt error as the surviving variation
+    // after deletion, or via a normal outer swipe switch.
+    final legacy = healthy.copyWith(
+      messages: [
+        healthy.messages.single.copyWith(
+          swipesMeta: [
+            healthy.messages.single.swipesMeta.first,
+            {...error.swipesMeta[1], 'isError': true},
+          ],
+        ),
+      ],
+    );
+    for (final landed in [
+      service.setSwipe(legacy, 0, 1).messages.single,
+      ChatMessageService.removeActiveSwipe(legacy.messages.single)!,
+    ]) {
+      expect(landed.isError, isTrue);
+      expect(landed.content, 'Actual error');
+      expect(landed.agentSwipes, isEmpty);
+      expect(landed.swipesMeta[landed.swipeId], {'isError': true});
+    }
+  });
+
   group('AgentSwipe', () {
     test('toJson/fromJson roundtrip preserves all fields', () {
       final swipe = AgentSwipe(
@@ -396,7 +473,6 @@ void main() {
           },
           <String, dynamic>{},
           <String, dynamic>{
-            'isError': true,
             'agentSwipeId': 1,
             'agentSwipes': [
               const AgentSwipe(content: 'last final').toJson(),
@@ -428,7 +504,7 @@ void main() {
       expect(result.reasoning, 'last reasoning');
       expect(result.tokens, 17);
       expect(result.time, '12.05.2027 · RP_Day 2 · 14:15');
-      expect(result.isError, isTrue);
+      expect(result.isError, isFalse);
     });
 
     test('green deletion rejects the sole variation', () {

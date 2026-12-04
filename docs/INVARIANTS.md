@@ -1143,6 +1143,20 @@ normal-looking bubble whose text is an error message, and re-opened the
 post-gen chain gated on `isError` (INV-EG4). Partial text is a new, healthy
 swipe and stays `isError: false`.
 
+### INV-A2c: Full regeneration replaces an active error
+
+`planFullRegenSlot` uses the same outer slot for the optimistic placeholder,
+success, failure and a retained partial response. Retrying an error replaces
+that slot in place, keeping sibling variation indices stable. Retrying a
+healthy reply appends a slot. Metadata stays aligned with the outer variations.
+Stopping a retry of an error before any reply text arrives leaves that error
+intact, even if a Studio checkpoint was staged. Studio writer-only generation
+retains its own checkpoint and nested-final rules.
+
+An error variation has no blue sub-swipes. Navigation and deletion ignore and
+remove nested metadata on an error, and the WebView receives zero nested
+variations even when a legacy row still carries them.
+
 ### INV-A3: Regen during active generation aborts first
 
 `ChatNotifier.regenerateLastAssistant()` does not simply reject when generation is active.

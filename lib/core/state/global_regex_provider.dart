@@ -241,64 +241,54 @@ class GlobalRegexNotifier extends AsyncNotifier<List<PresetRegex>> {
     });
   }
 
-  Future<void> _persist(List<PresetRegex> scripts) =>
+  Future<void> _mutate(List<PresetRegex>? Function(List<PresetRegex>) update) =>
       SavedPreferencesWrites.run([_globalRegexKey], () async {
-        final prefs = await ref.read(sharedPreferencesProvider.future);
-        final json = scripts.map((e) => e.toJson()).toList();
-        await prefs.setString(_globalRegexKey, jsonEncode(json));
+        // Resolve the current build and its producer before waiting. A write
+        // queued during hydration must not publish into a replacement build.
+        final snapshot = state;
+        final isCurrent = _nativeBuildCurrent;
+        final preferences = ref.read(sharedPreferencesProvider.future);
+        if (snapshot.isLoading || snapshot.hasError) await future;
+        final prefs = await preferences;
+        if (!isCurrent()) return;
+        final current = state.asData?.value;
+        if (!isCurrent() || current == null) return;
+        final updated = update(current);
+        if (updated == null) return;
+        _nativeRevision++;
+        state = AsyncData(updated);
+        if (!isCurrent()) return;
+        await prefs.setString(
+          _globalRegexKey,
+          jsonEncode(updated.map((e) => e.toJson()).toList()),
+        );
       });
 
   Future<void> addRegex(PresetRegex regex) =>
-      SavedPreferencesWrites.run([_globalRegexKey], () async {
-        _nativeRevision++;
-        final current = state.value ?? [];
-        final updated = [...current, regex];
-        state = AsyncData(updated);
-        await _persist(updated);
-      });
+      _mutate((current) => [...current, regex]);
 
-  Future<void> updateRegex(PresetRegex regex) => SavedPreferencesWrites.run(
-    [_globalRegexKey],
-    () async {
-      _nativeRevision++;
-      final current = state.value ?? [];
-      final updated = current.map((r) => r.id == regex.id ? regex : r).toList();
-      state = AsyncData(updated);
-      await _persist(updated);
-    },
+  Future<void> updateRegex(PresetRegex regex) => _mutate(
+    (current) => current.map((r) => r.id == regex.id ? regex : r).toList(),
   );
 
   Future<void> removeRegex(String id) =>
-      SavedPreferencesWrites.run([_globalRegexKey], () async {
-        _nativeRevision++;
-        final current = state.value ?? [];
-        final updated = current.where((r) => r.id != id).toList();
-        state = AsyncData(updated);
-        await _persist(updated);
-      });
+      _mutate((current) => current.where((r) => r.id != id).toList());
 
-  Future<void> importFromJsBackup(List<dynamic> rawList) =>
-      SavedPreferencesWrites.run([_globalRegexKey], () async {
-        _nativeRevision++;
-        final existing = state.value ?? [];
-        final existingIds = existing.map((e) => e.id).toSet();
-        final imported = <PresetRegex>[];
-        for (final raw in rawList) {
-          if (raw is! Map<String, dynamic>) continue;
-          try {
-            final regex = PresetRegex.fromJson(normalizeJsGlobalRegex(raw));
-            if (!existingIds.contains(regex.id)) {
-              imported.add(regex);
-              existingIds.add(regex.id);
-            }
-          } catch (_) {}
+  Future<void> importFromJsBackup(List<dynamic> rawList) => _mutate((existing) {
+    final existingIds = existing.map((e) => e.id).toSet();
+    final imported = <PresetRegex>[];
+    for (final raw in rawList) {
+      if (raw is! Map<String, dynamic>) continue;
+      try {
+        final regex = PresetRegex.fromJson(normalizeJsGlobalRegex(raw));
+        if (!existingIds.contains(regex.id)) {
+          imported.add(regex);
+          existingIds.add(regex.id);
         }
-        if (imported.isNotEmpty) {
-          final updated = [...existing, ...imported];
-          state = AsyncData(updated);
-          await _persist(updated);
-        }
-      });
+      } catch (_) {}
+    }
+    return imported.isEmpty ? null : [...existing, ...imported];
+  });
 }
 
 final globalRegexProvider =

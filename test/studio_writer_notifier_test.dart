@@ -25,6 +25,7 @@ import 'package:glaze_flutter/features/chat/chat_provider.dart';
 import 'package:glaze_flutter/features/chat/chat_session_service.dart';
 import 'package:glaze_flutter/features/chat/chat_state.dart';
 import 'package:glaze_flutter/features/chat/image_recovery_service.dart';
+import 'package:glaze_flutter/features/chat/services/saved_message_writer.dart';
 import 'package:glaze_flutter/features/chat/services/studio_writer_pending.dart';
 import 'package:glaze_flutter/features/chat/state/generation_phase_provider.dart';
 
@@ -57,6 +58,18 @@ const _session = ChatSession(
   messages: [
     ChatMessage(id: 'user', role: 'user', content: 'Hello', timestamp: 1),
     _target,
+  ],
+);
+const _errorTarget = ChatMessage(
+  id: 'assistant',
+  role: 'assistant',
+  content: 'Old error',
+  isError: true,
+  swipeId: 1,
+  swipes: ['Left reply', 'Old error', 'Right reply'],
+  swipesMeta: [
+    {'tokens': 12},
+    {'isError': true},
   ],
 );
 const _wait = Duration(seconds: 10);
@@ -178,6 +191,7 @@ void main() {
   Future<ChatNotifier> setUpChat({
     Future<void> Function()? loadApiConfigs,
     bool rowBacked = false,
+    ChatSession session = _session,
   }) async {
     SharedPreferences.setMockInitialValues({});
     db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -219,17 +233,89 @@ void main() {
       // write (which deliberately yields an unproven snapshot).
       await repo.insertIfAbsent(
         ImageRecoveryService.fixupSwipesWithImageResults(
-          _session.copyWith(id: 'c1_0'),
+          session.copyWith(id: 'c1_0'),
         ),
       );
     } else {
-      await repo.put(_session);
+      await repo.put(session);
     }
     await container.read(chatProvider('c1').future);
     service =
         container.read(chatGenerationServiceProvider)
             as _ControlledWriterService;
     return container.read(chatProvider('c1').notifier);
+  }
+
+  for (final outcome in ['success', 'failure', 'partial', 'cancel']) {
+    test('row-backed full retry over an error: $outcome', () async {
+      final notifier = await setUpChat(
+        rowBacked: true,
+        session: _session.copyWith(
+          messages: [_session.messages.first, _errorTarget],
+        ),
+      );
+      final repo = container.read(chatRepoProvider);
+      final before = (await repo.getById('c1_0'))!;
+      final run = notifier.regenerateLastAssistant();
+      final request = await service.entered.future.timeout(_wait);
+      final pending = request.optimistic.messages.last;
+      expect(pending.swipes, ['Left reply', '', 'Right reply']);
+      expect(pending.swipeId, 1);
+      expect(pending.swipesMeta, hasLength(3));
+      expect(pending.isError, isFalse);
+      expect(pending.agentSwipes, isEmpty);
+      _expectSameSession(await repo.getById(before.id), before);
+
+      const writer = SavedMessageWriter();
+      if (outcome == 'success') {
+        service.result.complete(
+          writer.writeAssistant(
+            text: 'success',
+            reasoning: null,
+            currentSession: request.saved!,
+            isAborted: request.isAborted,
+            regenTargetId: request.targetId,
+          ),
+        );
+      } else if (outcome == 'failure') {
+        service.result.complete(
+          writer.writeRegenError(
+            errorText: 'failure',
+            saveSession: request.saved!,
+            regenTargetId: request.targetId!,
+          ),
+        );
+      } else {
+        if (outcome == 'partial') {
+          container.read(streamingStateProvider('c1').notifier).state =
+              const StreamingState(text: 'partial');
+        }
+        await notifier.abortGeneration().timeout(_wait);
+        service.result.complete(_unwantedResult(session: before));
+      }
+      await run.timeout(_wait);
+
+      final durable = (await repo.getById(before.id))!;
+      final settled = container.read(chatProvider('c1')).requireValue;
+      expect(settled.isGenerating, isFalse);
+      _expectSameSession(settled.session, durable);
+      if (outcome == 'cancel') {
+        _expectSameSession(durable, before);
+      } else {
+        final message = durable.messages.last;
+        expect(message.swipes, ['Left reply', outcome, 'Right reply']);
+        expect(message.swipeId, 1);
+        expect(message.swipesMeta, hasLength(3));
+        expect(message.swipesMeta.first, {'tokens': 12});
+        expect(message.swipesMeta[1]['isError'] == true, outcome == 'failure');
+        expect(message.isError, outcome == 'failure');
+        expect(message.agentSwipes, hasLength(outcome == 'failure' ? 0 : 1));
+      }
+      final row = await (db.select(
+        db.chatSessions,
+      )..where((row) => row.sessionId.equals(before.id))).getSingle();
+      expect(row.messagesJson, '[]');
+    });
   }
 
   test('Writer-only error keeps the outer and durable target intact', () async {
