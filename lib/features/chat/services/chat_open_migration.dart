@@ -23,12 +23,13 @@ const chatOpenLedgerMigrationEnabled = bool.fromEnvironment(
 );
 const chatOpenManifestStorageEnabled = lorebookEntrySnapshotsEnabled;
 
-// Keep automatic VACUUM off by default on Android after the phone abort.
+// Keep automatic VACUUM off by default on Android and iOS.
 // An explicit build flag can override the platform default for diagnostics.
 const _compactionOverride = bool.fromEnvironment('ASTORIA_DB_COMPACTION');
 const _compactionForced = bool.hasEnvironment('ASTORIA_DB_COMPACTION');
-bool get chatOpenCompactionEnabled =>
-    _compactionForced ? _compactionOverride : !Platform.isAndroid;
+bool get chatOpenCompactionEnabled => _compactionForced
+    ? _compactionOverride
+    : !(Platform.isAndroid || Platform.isIOS);
 
 typedef ChatOpenMigrationRunner =
     Future<ChatMessageMigrationStatus> Function(
