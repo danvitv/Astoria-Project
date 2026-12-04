@@ -98,6 +98,81 @@ problem. **Sync check:** the read-only/performance path must not enqueue writes,
 change sync hashes or create remote work; verify manifest and cloud payload hashes
 are unchanged across the measurement.
 
+#### Open investigation: slow creation of a new chat session
+
+Reported delay from starting a new chat session until it is usable: up to
+about one minute on Android, shorter but noticeable on Windows. The time spent
+inside the database transaction has not been measured separately yet.
+
+- Reproduce through the normal **New Session** action on a physical Android
+  device and on Windows, with equivalent disposable data. Compare the first
+  creation after app launch with a subsequent creation, and use a small DB as
+  a control.
+- Time the path from the action to the composer becoming usable. Measure the
+  wait before the write transaction starts, SQL and commit time, and the work
+  after commit separately. If the delay is before the transaction, check which
+  queued write or DB initialization owns that interval; if it is after commit,
+  check session reload and UI publication.
+- Identify the dominant stage before choosing a fix. Use the same reproduction
+  to measure any improvement and verify that the new session still persists and
+  opens correctly.
+
+**Windows headless baseline (2026-12-04):** the opt-in
+[`new_session_benchmark_test.dart`](../../test/performance/new_session_benchmark_test.dart)
+uses a disposable file-backed schema-v148 database (SQLite 3.53.1, DELETE
+journal) and a single native Drift background connection. It follows the chat
+route's `forceNewSession` sequence: await the chat provider, call the real
+New Session notifier, then observe the new non-loading state after the notifier
+returns. This is the provider-side readiness boundary. There was no GUI launch;
+navigation, app startup jobs, WebView, frames, and actual composer input were
+not measured. “First” starts with a fresh provider container and a lazy SQLite
+connection on a new fixture copy, not a cold OS cache; “next” reuses both.
+
+Each fixture starts with a 10-message current chat. The two large controls
+have the same 32 additional row-backed chats of 1,000 messages each, either on
+the target character or another character. Eight pairs per fixture; all
+timings are in ms. SQL measures client-side executor round trips, including
+SQLite work and isolate transfer, not just native statement execution. SQL and
+index-history hydration overlap; both are included in the transaction body.
+
+Final run, with the persona compatibility column initialized during fixture
+setup. Values are medians except the total's nearest-rank p95 (the observed
+maximum with eight samples):
+
+| Fixture / action | Initial load | Prep before transaction request | Transaction admission | Body | SQL round trips | Index-history hydration | Outer commit | Post-commit to provider ready | Total p50 / p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Small (1.43 MB), first | 7.15 | 1.50 | 0.20 | 5.27 | 2.73 | 2.12 | 9.15 | 1.76 | 26.05 / 91.21 |
+| Small, next | 0.06 | 0.96 | 0.18 | 4.56 | 2.20 | 1.77 | 7.52 | 1.69 | 14.97 / 17.78 |
+| Large, target (156.00 MB), first | 6.31 | 1.12 | 0.12 | 635.86 | 291.37 | 630.27 | 113.74 | 1.55 | 765.30 / 833.24 |
+| Large, target, next | 0.05 | 0.67 | 0.12 | 626.30 | 288.89 | 619.93 | 18.12 | 1.33 | 646.40 / 700.85 |
+| Large, unrelated (156.07 MB), first | 5.67 | 0.91 | 0.11 | 3.13 | 1.84 | 1.03 | 147.22 | 1.32 | 157.90 / 348.00 |
+| Large, unrelated, next | 0.03 | 0.57 | 0.11 | 2.58 | 1.36 | 0.97 | 17.45 | 1.02 | 21.89 / 37.79 |
+
+The next-index calculation hydrates the target character's complete session
+histories while holding the transaction, even though it only needs session
+indexes. The same-sized unrelated-history control avoids that cost; its first
+action was dominated by commit, whose cost on these copied files was variable
+between runs. An earlier run on a pristine fixture also had 110–182 ms median
+first-action prep on the large fixtures; prep fell to about 1 ms after the
+one-time persona schema repair was moved into setup. A bounded
+index query is the candidate for a separate fix; preserve the durable
+high-water mark and collision retry when evaluating it. The benchmark checks
+that both new sessions and their greetings persist after reopening and that the
+character's current-session index points to the second creation. The action
+intentionally writes local session state; no cloud sync was enabled or tested.
+
+The one-minute delay was not reproduced in the headless Windows path. Windows
+GUI/composer latency and the cause of the Android report remain open.
+
+Reproduce on Windows with `TEMP` and `TMP` set to the physical scratch
+directory and the shared `Local\AstoriaFocusedFlutter` mutex held:
+
+```powershell
+flutter test --no-pub --reporter expanded --dart-define=CHAT_NEW_SESSION_PERF=true test/performance/new_session_benchmark_test.dart
+```
+
+Each `NEW_SESSION` line contains the raw stage timings in microseconds.
+
 ### 3. Finish and evaluate the active message-row slice
 
 The chat row-storage implementation is accepted; do not restart A–C. For any
