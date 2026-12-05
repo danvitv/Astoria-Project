@@ -131,32 +131,19 @@ class ExtensionPostGenService {
       agentSwipeId,
     );
 
-    final cancelToken = _startBlockRun();
-    try {
-      await _runChain(
-        charId: charId,
-        sessionId: sessionId,
-        messageId: messageId,
-        swipeId: swipeId,
-        agentSwipeId: agentSwipeId,
-        messages: messages,
-        preset: preset,
-        character: character,
-        persona: persona,
-        cancelToken: cancelToken,
-        trigger: BlockTrigger.afterAssistant,
-        mainModelContextSnapshot: mainModelContextSnapshot,
-      );
-    } finally {
-      _finishBlockRun(cancelToken);
-      _refreshPanelForMessage(
-        charId,
-        sessionId,
-        messageId,
-        swipeId,
-        agentSwipeId,
-      );
-    }
+    await _runTrackedChain(
+      charId: charId,
+      sessionId: sessionId,
+      messageId: messageId,
+      swipeId: swipeId,
+      agentSwipeId: agentSwipeId,
+      messages: messages,
+      preset: preset,
+      character: character,
+      persona: persona,
+      trigger: BlockTrigger.afterAssistant,
+      mainModelContextSnapshot: mainModelContextSnapshot,
+    );
     return true;
   }
 
@@ -250,29 +237,75 @@ class ExtensionPostGenService {
     if (lastMessage.role != 'user') {
       return;
     }
+    await _runTrackedChain(
+      charId: charId,
+      sessionId: session.id,
+      messageId: lastMessage.id,
+      swipeId: lastMessage.swipeId,
+      agentSwipeId: -1,
+      messages: session.messages,
+      preset: preset,
+      character: character,
+      persona: persona,
+      trigger: BlockTrigger.afterUser,
+    );
+  }
+
+  Future<void> _runTrackedChain({
+    required String charId,
+    required String sessionId,
+    required String messageId,
+    required int swipeId,
+    required int agentSwipeId,
+    required List<ChatMessage> messages,
+    required ExtensionPreset preset,
+    required Character character,
+    required Persona? persona,
+    required BlockTrigger trigger,
+    MainModelContextSnapshot? mainModelContextSnapshot,
+  }) async {
     final cancelToken = _startBlockRun();
     try {
-      await _runChain(
-        charId: charId,
-        sessionId: session.id,
-        messageId: lastMessage.id,
-        swipeId: lastMessage.swipeId,
-        agentSwipeId: -1,
-        messages: session.messages,
+      await _blockProcessor.run(
         preset: preset,
-        character: character,
-        persona: persona,
+        trigger: trigger,
         cancelToken: cancelToken,
-        trigger: BlockTrigger.afterUser,
+        runBlock: ({required blockConfig, required previousOutput}) {
+          return _runSingleBlock(
+            charId: charId,
+            sessionId: sessionId,
+            messageId: messageId,
+            swipeId: swipeId,
+            agentSwipeId: agentSwipeId,
+            messages: messages,
+            blockConfig: blockConfig,
+            preset: preset,
+            character: character,
+            persona: persona,
+            previousOutput: previousOutput,
+            cancelToken: cancelToken,
+            mainModelContextSnapshot: mainModelContextSnapshot,
+          );
+        },
+        onBlockComplete: (result) {
+          if (!_ref.mounted ||
+              cancelToken.isCancelled ||
+              !BlockImageRenderer.canPublishResult(result)) {
+            return;
+          }
+          _ref
+              .read(infoBlocksProvider(sessionId).notifier)
+              .addOrReplace(result);
+        },
       );
     } finally {
       _finishBlockRun(cancelToken);
       _refreshPanelForMessage(
         charId,
-        session.id,
-        lastMessage.id,
-        lastMessage.swipeId,
-        -1,
+        sessionId,
+        messageId,
+        swipeId,
+        agentSwipeId,
       );
     }
   }
@@ -504,55 +537,6 @@ class ExtensionPostGenService {
         );
       }
     }
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // Chain execution
-  // ─────────────────────────────────────────────────────────────────────────
-
-  Future<void> _runChain({
-    required String charId,
-    required String sessionId,
-    required String messageId,
-    required int swipeId,
-    required int agentSwipeId,
-    required List<ChatMessage> messages,
-    required ExtensionPreset preset,
-    required Character character,
-    required Persona? persona,
-    required CancelToken cancelToken,
-    BlockTrigger trigger = BlockTrigger.afterAssistant,
-    MainModelContextSnapshot? mainModelContextSnapshot,
-  }) async {
-    await _blockProcessor.run(
-      preset: preset,
-      trigger: trigger,
-      cancelToken: cancelToken,
-      runBlock: ({required blockConfig, required previousOutput}) {
-        return _runSingleBlock(
-          charId: charId,
-          sessionId: sessionId,
-          messageId: messageId,
-          swipeId: swipeId,
-          agentSwipeId: agentSwipeId,
-          messages: messages,
-          blockConfig: blockConfig,
-          preset: preset,
-          character: character,
-          persona: persona,
-          previousOutput: previousOutput,
-          cancelToken: cancelToken,
-          mainModelContextSnapshot: mainModelContextSnapshot,
-        );
-      },
-      onBlockComplete: (result) {
-        if (!_ref.mounted ||
-            cancelToken.isCancelled ||
-            !BlockImageRenderer.canPublishResult(result))
-          return;
-        _ref.read(infoBlocksProvider(sessionId).notifier).addOrReplace(result);
-      },
-    );
   }
 
   // ─────────────────────────────────────────────────────────────────────────
