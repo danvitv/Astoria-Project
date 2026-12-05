@@ -36,6 +36,7 @@ import 'ledger_stage.dart';
 import 'stage_context.dart';
 import 'fact_checker_runner.dart';
 import 'beauty_state_handler.dart';
+import 'cleaner_swipe_outcome.dart';
 
 /// Stage 4: POST-cleaner trigger.
 ///
@@ -791,8 +792,15 @@ class CleanerStage {
     // ── Swipe-first finalization (Fix 1) ─────────────────────────────────
     final genTime = '${(result.totalElapsedMs / 1000).toStringAsFixed(1)}s';
     final chatRepo = ctx.ref.read(chatRepoProvider);
+    final outcome = CleanerSwipeOutcome.resolve(
+      wasCleaned: result.wasCleaned,
+      status: result.status,
+      streamedText: _lastStreamedText,
+      hasPreparedSwipe: _preCreatedCleanerSwipeId >= 0,
+    );
+    int? extBlocksSwipeId;
 
-    if (result.wasCleaned) {
+    if (outcome == CleanerSwipeOutcome.cleaned) {
       var cleanedAgentSwipeId = _preCreatedCleanerSwipeId >= 0
           ? _preCreatedCleanerSwipeId
           : (targetMessage.agentSwipes.isNotEmpty
@@ -833,45 +841,8 @@ class CleanerStage {
             postFallbackMsg?.agentSwipeId ?? cleanedAgentSwipeId;
       }
       _finalized = true;
-      // Launch extension blocks bound to the NEW cleaned swipe.
-      // Skip on manual rerun when both auto toggles were off — ExtBlocks
-      // already ran on the raw text during auto post-gen.
-      if (character != null && ctx.ref.mounted && !skipPostGenOnRerun) {
-        final refreshed = await ctx.ref
-            .read(chatRepoProvider)
-            .getById(sessionId);
-        if (refreshed != null) {
-          await extBlocks.launchForSwipe(
-            session: refreshed,
-            character: character,
-            agentSwipeId: cleanedAgentSwipeId,
-            mainModelContextSnapshot: mainModelContextSnapshot,
-          );
-        }
-      }
-    } else if (result.status == 'ok') {
-      if (_preCreatedCleanerSwipeId >= 0) {
-        await chatRepo.removeAgentSwipe(
-          sessionId: sessionId,
-          messageId: targetMessage.id,
-          agentSwipeId: _preCreatedCleanerSwipeId,
-        );
-      }
-      _finalized = true;
-      if (character != null && ctx.ref.mounted && !skipPostGenOnRerun) {
-        final refreshed = await ctx.ref
-            .read(chatRepoProvider)
-            .getById(sessionId);
-        if (refreshed != null) {
-          await extBlocks.launchForSwipe(
-            session: refreshed,
-            character: character,
-            agentSwipeId: -1,
-            mainModelContextSnapshot: mainModelContextSnapshot,
-          );
-        }
-      }
-    } else if (_lastStreamedText.trim().isNotEmpty) {
+      extBlocksSwipeId = cleanedAgentSwipeId;
+    } else if (outcome == CleanerSwipeOutcome.partial) {
       // Partial save: the cleaner timed out or was skipped mid-stream but
       // produced partial text the user already saw live. Save it into the
       // pre-created swipe instead of discarding it. This branch is checked
@@ -896,22 +867,10 @@ class CleanerStage {
         );
       }
       _finalized = true;
-      if (character != null && ctx.ref.mounted && !skipPostGenOnRerun) {
-        final refreshed = await ctx.ref
-            .read(chatRepoProvider)
-            .getById(sessionId);
-        if (refreshed != null) {
-          await extBlocks.launchForSwipe(
-            session: refreshed,
-            character: character,
-            agentSwipeId: _preCreatedCleanerSwipeId >= 0
-                ? _preCreatedCleanerSwipeId
-                : -1,
-            mainModelContextSnapshot: mainModelContextSnapshot,
-          );
-        }
-      }
-    } else if (result.status == 'skipped') {
+      extBlocksSwipeId = _preCreatedCleanerSwipeId >= 0
+          ? _preCreatedCleanerSwipeId
+          : -1;
+    } else if (outcome == CleanerSwipeOutcome.useOriginal) {
       if (_preCreatedCleanerSwipeId >= 0) {
         await chatRepo.removeAgentSwipe(
           sessionId: sessionId,
@@ -920,38 +879,21 @@ class CleanerStage {
         );
       }
       _finalized = true;
-      if (character != null && ctx.ref.mounted && !skipPostGenOnRerun) {
-        final refreshed = await ctx.ref
-            .read(chatRepoProvider)
-            .getById(sessionId);
-        if (refreshed != null) {
-          await extBlocks.launchForSwipe(
-            session: refreshed,
-            character: character,
-            agentSwipeId: -1,
-            mainModelContextSnapshot: mainModelContextSnapshot,
-          );
-        }
-      }
-    } else if (_preCreatedCleanerSwipeId >= 0) {
-      await chatRepo.removeAgentSwipe(
-        sessionId: sessionId,
-        messageId: targetMessage.id,
-        agentSwipeId: _preCreatedCleanerSwipeId,
-      );
-      _finalized = true;
-      if (character != null && ctx.ref.mounted && !skipPostGenOnRerun) {
-        final refreshed = await ctx.ref
-            .read(chatRepoProvider)
-            .getById(sessionId);
-        if (refreshed != null) {
-          await extBlocks.launchForSwipe(
-            session: refreshed,
-            character: character,
-            agentSwipeId: -1,
-            mainModelContextSnapshot: mainModelContextSnapshot,
-          );
-        }
+      extBlocksSwipeId = -1;
+    }
+
+    if (extBlocksSwipeId != null &&
+        character != null &&
+        ctx.ref.mounted &&
+        !skipPostGenOnRerun) {
+      final refreshed = await ctx.ref.read(chatRepoProvider).getById(sessionId);
+      if (refreshed != null) {
+        await extBlocks.launchForSwipe(
+          session: refreshed,
+          character: character,
+          agentSwipeId: extBlocksSwipeId,
+          mainModelContextSnapshot: mainModelContextSnapshot,
+        );
       }
     }
 
