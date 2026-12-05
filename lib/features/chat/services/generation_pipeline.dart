@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/llm/generation_phase.dart';
 import '../../../core/models/character.dart';
 import '../../../core/models/chat_message.dart';
+import '../../../core/models/generation_anchor.dart';
 import '../../../core/llm/studio_turn_config_snapshot.dart';
 import '../../../core/services/generation_notification_service.dart';
 import '../../../core/state/db_provider.dart';
@@ -576,20 +576,6 @@ class GenerationPipeline {
     return GenerationOutcome(state: settled, clearRestorationMessage: null);
   }
 
-  static bool _sameGenerationAnchor(ChatMessage expected, ChatMessage current) {
-    return expected.content == current.content &&
-        expected.swipeId == current.swipeId &&
-        expected.agentSwipeId == current.agentSwipeId &&
-        jsonEncode(expected.swipes) == jsonEncode(current.swipes) &&
-        jsonEncode(expected.swipesMeta) == jsonEncode(current.swipesMeta) &&
-        jsonEncode(
-              expected.agentSwipes.map((swipe) => swipe.toJson()).toList(),
-            ) ==
-            jsonEncode(
-              current.agentSwipes.map((swipe) => swipe.toJson()).toList(),
-            );
-  }
-
   /// Re-run the POST-cleaner against an existing assistant message.
   /// Delegates to [CleanerStage.rerun].
   Future<void> rerunCleaner({
@@ -724,9 +710,9 @@ class GenerationPipeline {
       );
       if (latestIndex < 0) return null;
       final current = latest.messages[latestIndex];
-      if (_sameGenerationAnchor(restoration, current)) return latest;
+      if (sameGenerationAnchor(restoration, current)) return latest;
       if (expectedIndex < 0 ||
-          !_sameGenerationAnchor(expected.messages[expectedIndex], current)) {
+          !sameGenerationAnchor(expected.messages[expectedIndex], current)) {
         return null;
       }
       final messages = [...latest.messages];

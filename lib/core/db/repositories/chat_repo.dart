@@ -15,6 +15,7 @@ import 'session_deletion_queries.dart';
 import 'support_repo.dart';
 import '../../models/support_models.dart';
 import '../../models/chat_message.dart';
+import '../../models/generation_anchor.dart';
 import '../../models/session_branch_identity.dart';
 import '../../utils/time_helpers.dart';
 import '../../application/sync_repo_interfaces.dart';
@@ -1438,7 +1439,7 @@ ORDER BY $orderBy
           }
           final base = baseSession.messages[baseIndex];
           final current = messages[latestIndex];
-          if (!_sameGenerationAnchor(base, current)) return null;
+          if (!sameGenerationAnchor(base, current)) return null;
           replaced = current;
           committed = generatedSession.messages[generatedIndex].copyWith(
             isHidden: current.isHidden,
@@ -1639,20 +1640,6 @@ ORDER BY $orderBy
       }
     }
     return true;
-  }
-
-  static bool _sameGenerationAnchor(ChatMessage expected, ChatMessage current) {
-    return expected.content == current.content &&
-        expected.swipeId == current.swipeId &&
-        expected.agentSwipeId == current.agentSwipeId &&
-        jsonEncode(expected.swipes) == jsonEncode(current.swipes) &&
-        jsonEncode(expected.swipesMeta) == jsonEncode(current.swipesMeta) &&
-        jsonEncode(
-              expected.agentSwipes.map((swipe) => swipe.toJson()).toList(),
-            ) ==
-            jsonEncode(
-              current.agentSwipes.map((swipe) => swipe.toJson()).toList(),
-            );
   }
 
   Future<Map<String, dynamic>> updateSessionVarsJson(

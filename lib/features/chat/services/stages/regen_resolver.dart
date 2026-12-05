@@ -1,9 +1,8 @@
-import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/models/chat_message.dart';
+import '../../../../core/models/generation_anchor.dart';
 import '../../../../core/state/db_provider.dart';
 import '../../../../core/utils/time_helpers.dart';
 import '../../../chat_history/chat_history_provider.dart';
@@ -119,7 +118,7 @@ class RegenResolver {
                   (message) => message.id == regenTargetId,
                 );
                 if (latestIdx < 0 ||
-                    !_sameGenerationAnchor(
+                    !sameGenerationAnchor(
                       expected,
                       latest.messages[latestIdx],
                     )) {
@@ -173,19 +172,5 @@ class RegenResolver {
       state: ctx.getState().value ?? result,
       clearRestorationMessage: null,
     );
-  }
-
-  static bool _sameGenerationAnchor(ChatMessage expected, ChatMessage current) {
-    return expected.content == current.content &&
-        expected.swipeId == current.swipeId &&
-        expected.agentSwipeId == current.agentSwipeId &&
-        jsonEncode(expected.swipes) == jsonEncode(current.swipes) &&
-        jsonEncode(expected.swipesMeta) == jsonEncode(current.swipesMeta) &&
-        jsonEncode(
-              expected.agentSwipes.map((swipe) => swipe.toJson()).toList(),
-            ) ==
-            jsonEncode(
-              current.agentSwipes.map((swipe) => swipe.toJson()).toList(),
-            );
   }
 }
