@@ -27,6 +27,31 @@ ChatSession _session(int messageCount) => ChatSession(
 );
 
 void main() {
+  test('plans a suffix with invalid indices and an empty message ID', () {
+    final seed = _session(4);
+    final session = seed.copyWith(
+      sessionVars: {ChatSessionX.deletedMessagesVarKey: '3'},
+      messages: [
+        ...seed.messages.take(3),
+        seed.messages.last.copyWith(id: ''),
+      ],
+    );
+
+    final plan = MessageDeletionPlan.forSelection(session, {
+      3,
+      -1,
+      2,
+      9,
+    }, timestamp: () => 42)!;
+
+    expect(plan.session.messages, seed.messages.take(2).toList());
+    expect(plan.session.updatedAt, 42);
+    expect(plan.session.deletedMessageCount, 5);
+    expect(plan.deletedIndices, {2, 3});
+    expect(plan.deletedMessageIds, {'m2'});
+    expect(plan.invalidatedMessageIds, {'m2'});
+  });
+
   test('planDeleteMessages shortens the session without a write', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final container = ProviderContainer(
@@ -191,6 +216,46 @@ void main() {
     expect(persisted?.messages[1].swipeId, 1);
     expect(persisted?.deletedMessageCount, 0);
   });
+
+  test(
+    'row-backed chat rejects a stale suffix and accepts a fresh plan',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [appDbProvider.overrideWithValue(db)],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await db.close();
+      });
+
+      final session = _session(3);
+      final repo = container.read(chatRepoProvider);
+      expect(await repo.insertIfAbsent(session), isTrue);
+      final service = container.read(_messageServiceProvider);
+      final stalePlan = service.planDeleteMessages(session, {2})!;
+      final current = (await repo.mutateMessages(
+        sessionId: session.id,
+        updatedAt: 2,
+        mutate: (messages) => [
+          ...messages,
+          const ChatMessage(id: 'reply', role: 'assistant', content: 'Landed'),
+        ],
+      ))!;
+
+      await expectLater(
+        service.commitDeleteMessages(session, stalePlan),
+        throwsStateError,
+      );
+      expect(await repo.getById(session.id), current);
+
+      final freshPlan = service.planDeleteMessages(current, {2, 3})!;
+      final committed = await service.commitDeleteMessages(current, freshPlan);
+      expect(committed.messages.map((message) => message.id), ['m0', 'm1']);
+      expect(committed.deletedMessageCount, 2);
+      expect(await repo.getById(session.id), committed);
+    },
+  );
 
   test(
     'a concurrent prefix edit is retained in the committed result',

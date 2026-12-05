@@ -12,7 +12,10 @@ import '../../core/state/lorebook_embedding_provider.dart';
 import '../../core/db/repositories/lorebook_use_manifest_repo.dart';
 import '../extensions/providers/info_blocks_provider.dart';
 import 'chat_session_service.dart';
+import 'services/message_deletion_plan.dart';
 import 'services/variation_error_state.dart';
+
+export 'services/message_deletion_plan.dart' show MessageDeletionPlan;
 
 class ChatMessageService {
   final Ref _ref;
@@ -162,53 +165,11 @@ class ChatMessageService {
   MessageDeletionPlan? planDeleteMessages(
     ChatSession session,
     Set<int> indices,
-  ) {
-    final validIndices = indices
-        .where((index) => index >= 0 && index < session.messages.length)
-        .toSet();
-    if (validIndices.isEmpty) return null;
-
-    final earliestDeletedIndex = validIndices.reduce((a, b) => a < b ? a : b);
-    // The menu and selection toolbar enforce this too, but other callers can
-    // reach the service directly. Never leave a hole in the chat history.
-    if (validIndices.length != session.messages.length - earliestDeletedIndex) {
-      return null;
-    }
-    final invalidatedMessageIds = session.messages
-        .skip(earliestDeletedIndex)
-        .map((message) => message.id)
-        .where((id) => id.isNotEmpty)
-        .toSet();
-    final deletedMessageIds = validIndices
-        .map((index) => session.messages[index].id)
-        .where((id) => id.isNotEmpty)
-        .toSet();
-    final newMessages = <ChatMessage>[
-      for (var i = 0; i < session.messages.length; i++)
-        if (!validIndices.contains(i)) session.messages[i],
-    ];
-
-    // Track the running count of deleted messages so the chat statistics can
-    // report it after the messages themselves are gone. Every per-message
-    // delete path (single + bulk, native menu, selection mode) funnels through
-    // here, so this is the single choke point. Chat deletion drops the whole
-    // session and this counter with it, which is the one excluded case.
-    final updatedVars = Map<String, String>.from(session.sessionVars)
-      ..[ChatSessionX.deletedMessagesVarKey] =
-          (session.deletedMessageCount + validIndices.length).toString();
-
-    return MessageDeletionPlan(
-      session: session.copyWith(
-        messages: newMessages,
-        sessionVars: updatedVars,
-        updatedAt: currentTimestampSeconds(),
-      ),
-      deletedIndices: validIndices,
-      earliestDeletedIndex: earliestDeletedIndex,
-      invalidatedMessageIds: invalidatedMessageIds,
-      deletedMessageIds: deletedMessageIds,
-    );
-  }
+  ) => MessageDeletionPlan.forSelection(
+    session,
+    indices,
+    timestamp: currentTimestampSeconds,
+  );
 
   /// Persists [plan] and rolls back everything anchored at or after the
   /// earliest deleted message. [session] is the *pre-delete* session — the
@@ -1434,43 +1395,6 @@ class ChatMessageService {
       a.isHidden == b.isHidden &&
       a.isError == b.isError &&
       a.isTyping == b.isTyping;
-}
-
-/// Everything a message deletion needs, computed synchronously by
-/// [ChatMessageService.planDeleteMessages] and consumed by
-/// [ChatMessageService.commitDeleteMessages].
-///
-/// Splitting the plan from the commit lets the chat publish [session] (and its
-/// bumped deleted-message counter) before the DB work starts, so the bubbles
-/// leave the list on the frame of the tap instead of after the transaction.
-class MessageDeletionPlan {
-  /// The session as it looks once the deletion lands: messages removed,
-  /// `deletedMessages` session var bumped, `updatedAt` restamped.
-  final ChatSession session;
-
-  /// Indices that were actually in range — the ones this plan deletes.
-  final Set<int> deletedIndices;
-
-  /// Lowest index in [deletedIndices]. Everything from here on is invalidated.
-  final int earliestDeletedIndex;
-
-  /// Ids of every message at or after [earliestDeletedIndex] in the *original*
-  /// session, including the deleted ones. Snapshots, memory entries, knowledge
-  /// facts and ext blocks anchored to these ids no longer describe the chat.
-  final Set<String> invalidatedMessageIds;
-
-  /// Only physically deleted messages. Reconciliation invalidation matches
-  /// these against immutable anchors; the wider causal suffix is used by the
-  /// mutable Ledger/memory rollback only.
-  final Set<String> deletedMessageIds;
-
-  const MessageDeletionPlan({
-    required this.session,
-    required this.deletedIndices,
-    required this.earliestDeletedIndex,
-    required this.invalidatedMessageIds,
-    required this.deletedMessageIds,
-  });
 }
 
 /// Result of [ChatMessageService.changeSwipe].
