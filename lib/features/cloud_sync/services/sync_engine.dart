@@ -774,6 +774,43 @@ class SyncEngine {
     return path.substring(0, slash);
   }
 
+  bool _isPullEntryEligible(
+    SyncManifestEntry entry,
+    Map<String, SyncManifestEntry> cloudEntries,
+  ) {
+    if (_coveredByChatDeletion(entry, cloudEntries)) return false;
+    switch (entry.type) {
+      case 'rewrite_job_history':
+        if (_rewriteJobHistoryStore == null || entry.deleted) return false;
+      case 'memory_event_registry':
+        if (_memoryEventRegistryStore == null) return false;
+        if (entry.deleted) return true;
+      default:
+        return true;
+    }
+    // A local deletion marker does not disqualify the owner: ordered pull
+    // can restore the chat before importing its dependent entries.
+    final owner = cloudEntries[entryKey('chat', entry.id)];
+    return owner != null && !owner.deleted;
+  }
+
+  static bool _isAmbiguousRegistryDeletion(
+    SyncManifestEntry cloud,
+    SyncManifestEntry local,
+    SyncManifestEntry? previouslyAccepted,
+  ) =>
+      cloud.type == 'memory_event_registry' &&
+      cloud.deleted &&
+      !local.deleted &&
+      (previouslyAccepted == null ||
+          (!previouslyAccepted.deleted &&
+              previouslyAccepted.hash != local.hash));
+
+  static bool _requiresOrderedPull(SyncManifestEntry entry) =>
+      entry.type == 'reconciliation_state' ||
+      entry.type == 'rewrite_job_history' ||
+      (entry.type == 'memory_event_registry' && !entry.deleted);
+
   Future<void> pullEntities({
     required void Function(SyncProgress) onProgress,
     required void Function(SyncConflict) onConflict,
@@ -802,37 +839,14 @@ class SyncEngine {
     final acceptedCloudEntries = <SyncManifestEntry>[];
 
     for (final cloudEntry in entries) {
-      if (_coveredByChatDeletion(cloudEntry, cloudManifest.entries)) continue;
-      if (cloudEntry.type == 'rewrite_job_history') {
-        if (_rewriteJobHistoryStore == null || cloudEntry.deleted) continue;
-        final chatEntry =
-            cloudManifest.entries[entryKey('chat', cloudEntry.id)];
-        if (chatEntry == null || chatEntry.deleted) {
-          // The owning cloud chat is absent or deleted; don't import an orphan.
-          // A local deletion marker does not apply here: this pull can restore
-          // the chat before the ordered rewrite-history import. The marker is
-          // cleared only after the pull finishes.
-          continue;
-        }
-      } else if (cloudEntry.type == 'memory_event_registry') {
-        if (_memoryEventRegistryStore == null) continue;
-        if (!cloudEntry.deleted) {
-          final chatEntry =
-              cloudManifest.entries[entryKey('chat', cloudEntry.id)];
-          if (chatEntry == null || chatEntry.deleted) continue;
-        }
-      }
+      if (!_isPullEntryEligible(cloudEntry, cloudManifest.entries)) continue;
       final localEntry = localManifest.entries[cloudEntry.key];
-      final previouslyAccepted = previousManifest.entries[cloudEntry.key];
-      final ambiguousRegistryDeletion =
-          cloudEntry.type == 'memory_event_registry' &&
-          cloudEntry.deleted &&
-          localEntry != null &&
-          !localEntry.deleted &&
-          (previouslyAccepted == null ||
-              (!previouslyAccepted.deleted &&
-                  previouslyAccepted.hash != localEntry.hash));
-      if (ambiguousRegistryDeletion) {
+      if (localEntry != null &&
+          _isAmbiguousRegistryDeletion(
+            cloudEntry,
+            localEntry,
+            previousManifest.entries[cloudEntry.key],
+          )) {
         conflicts.add(
           SyncConflict(
             key: cloudEntry.key,
@@ -890,9 +904,7 @@ class SyncEngine {
 
       // This aggregate is merge-only, but validating it reads the owning chat.
       // Defer the merge until the ordered pull phase has applied that chat.
-      if (cloudEntry.type == 'reconciliation_state' ||
-          cloudEntry.type == 'rewrite_job_history' ||
-          (cloudEntry.type == 'memory_event_registry' && !cloudEntry.deleted)) {
+      if (_requiresOrderedPull(cloudEntry)) {
         pullEntries.add(cloudEntry);
         continue;
       }
@@ -1044,33 +1056,14 @@ class SyncEngine {
     }
 
     for (final cloudEntry in cloudManifest.entries.values) {
-      if (_coveredByChatDeletion(cloudEntry, cloudManifest.entries)) continue;
-      if (cloudEntry.type == 'rewrite_job_history') {
-        if (_rewriteJobHistoryStore == null || cloudEntry.deleted) continue;
-        final chatEntry =
-            cloudManifest.entries[entryKey('chat', cloudEntry.id)];
-        if (chatEntry == null || chatEntry.deleted) {
-          continue;
-        }
-      } else if (cloudEntry.type == 'memory_event_registry') {
-        if (_memoryEventRegistryStore == null) continue;
-        if (!cloudEntry.deleted) {
-          final chatEntry =
-              cloudManifest.entries[entryKey('chat', cloudEntry.id)];
-          if (chatEntry == null || chatEntry.deleted) continue;
-        }
-      }
+      if (!_isPullEntryEligible(cloudEntry, cloudManifest.entries)) continue;
       final localEntry = localManifest.entries[cloudEntry.key];
-      final previouslyAccepted = previousManifest.entries[cloudEntry.key];
-      final ambiguousRegistryDeletion =
-          cloudEntry.type == 'memory_event_registry' &&
-          cloudEntry.deleted &&
-          localEntry != null &&
-          !localEntry.deleted &&
-          (previouslyAccepted == null ||
-              (!previouslyAccepted.deleted &&
-                  previouslyAccepted.hash != localEntry.hash));
-      if (ambiguousRegistryDeletion) {
+      if (localEntry != null &&
+          _isAmbiguousRegistryDeletion(
+            cloudEntry,
+            localEntry,
+            previousManifest.entries[cloudEntry.key],
+          )) {
         if (resolvedAsCloud != null &&
             resolvedAsCloud.contains(cloudEntry.key)) {
           pullEntries.add(cloudEntry);
@@ -1104,9 +1097,7 @@ class SyncEngine {
         }
         continue;
       }
-      if (cloudEntry.type == 'reconciliation_state' ||
-          cloudEntry.type == 'rewrite_job_history' ||
-          (cloudEntry.type == 'memory_event_registry' && !cloudEntry.deleted)) {
+      if (_requiresOrderedPull(cloudEntry)) {
         pullEntries.add(cloudEntry);
         continue;
       }
