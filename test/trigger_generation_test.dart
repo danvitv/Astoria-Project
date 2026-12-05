@@ -2,12 +2,14 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/character_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/features/chat/chat_provider.dart';
 import 'package:glaze_flutter/features/chat/chat_state.dart';
 import 'package:glaze_flutter/features/chat/editing_message_provider.dart';
@@ -45,18 +47,13 @@ class _MockChatNotifier extends ChatNotifier {
   }
 
   @override
-  Future<void> regenerateLastAssistant({String? guidanceText}) async {
+  Future<void> regenerateLastAssistant({
+    String? guidanceText,
+    bool studioFinalOnly = false,
+    String? expectedMessageId,
+  }) async {
     calls.add('regenerate');
   }
-}
-
-class _GuardedChatNotifier extends ChatNotifier {
-  _GuardedChatNotifier(this._initial, String charId) : super(charId);
-
-  final ChatState _initial;
-
-  @override
-  Future<ChatState> build() async => _initial;
 }
 
 ProviderContainer _container({
@@ -75,6 +72,7 @@ ProviderContainer _container({
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late AppDatabase db;
   late CharacterRepo characterRepo;
   late ChatRepo chatRepo;
@@ -349,8 +347,9 @@ void main() {
   test(
     'ChatNotifier blocks every generation entry point during editing',
     () async {
-      final initial = ChatState(
-        session: ChatSession(
+      SharedPreferences.setMockInitialValues({});
+      await chatRepo.put(
+        ChatSession(
           id: 's1',
           characterId: 'c1',
           sessionIndex: 0,
@@ -359,14 +358,11 @@ void main() {
         ),
       );
       final container = ProviderContainer(
-        overrides: [
-          chatProvider.overrideWith2(
-            (charId) => _GuardedChatNotifier(initial, charId),
-          ),
-        ],
+        overrides: [appDbProvider.overrideWithValue(db)],
       );
       addTearDown(container.dispose);
-      await container.read(chatProvider('c1').future);
+      final initial = await container.read(chatProvider('c1').future);
+      expect(initial.session?.messages.single.id, 'm1');
       container.read(editingMessageIdProvider('c1').notifier).state = 'm1';
       final notifier = container.read(chatProvider('c1').notifier);
 
@@ -374,7 +370,11 @@ void main() {
       await notifier.regenerateLastAssistant();
       await notifier.continueMessage();
 
-      expect(container.read(chatProvider('c1')).value, same(initial));
+      final current = container.read(chatProvider('c1')).requireValue;
+      expect(current.session, initial.session);
+      expect(current.isGenerating, isFalse);
+      expect(current.isPostGenRunning, isFalse);
+      expect((await chatRepo.getById('s1'))?.messages, initial.messages);
     },
   );
 
