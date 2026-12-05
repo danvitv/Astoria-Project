@@ -282,6 +282,8 @@ class FakeRepository implements NavigationRepository {
     SourceDomain.ledgerSnapshot => SectionKind.ledgerSnapshot,
     SourceDomain.reconciliation => SectionKind.reconciliationCheckpoint,
     SourceDomain.characterKnowledge => SectionKind.knowledgeFact,
+    SourceDomain.applicationData => SectionKind.applicationRecord,
+    SourceDomain.astoriaConversation => SectionKind.astoriaMessage,
   };
   List<DataRecord> saved(SourceKey key) =>
       records[key] ??

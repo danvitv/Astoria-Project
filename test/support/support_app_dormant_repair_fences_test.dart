@@ -354,16 +354,15 @@ void main() {
       scriptDormantRepair(f, collector: true);
       await f.start(tester);
       await configurationAction(tester, () async {
+        final repo = c.read(cardEvolutionCollectorRunRepoProvider);
+        final expected = (await repo.getById('domain-failed-collector'))!;
         expect(
-          (await c
-                  .read(cardEvolutionCollectorRunRepoProvider)
-                  .claimFailed(
-                    id: 'domain-failed-collector',
-                    ownerId: 'competing-native-owner',
-                    now: 20,
-                    leaseSeconds: 60,
-                  ))
-              .canRun,
+          (await repo.claimFailed(
+            expected: expected,
+            ownerId: 'competing-native-owner',
+            now: 20,
+            leaseSeconds: 60,
+          )).canRun,
           true,
         );
       });
