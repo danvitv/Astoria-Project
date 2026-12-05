@@ -454,6 +454,49 @@ class AuxLlmClient {
     return Exception(last.error ?? 'Aux call failed');
   }
 
+  static ChatTransportRequest _buildRequest({
+    required AuxApiConfig config,
+    required bool Function() isAttemptCurrent,
+    required List<Map<String, String>> messages,
+    required int maxTokens,
+    required double temperature,
+    required int receiveTimeoutMs,
+    required bool stream,
+    required bool omitTopP,
+    required bool omitReasoning,
+    required bool omitReasoningEffort,
+    required bool requestReasoning,
+    required String? reasoningEffort,
+    required LlmCaptureContext? captureContext,
+    void Function(ChatTransportCompletionMetadata)? completionMetadataSink,
+  }) => ChatTransportRequest(
+    savedConnectionAuth: config.savedConnectionAuth,
+    savedConnectionId: config.savedConnectionId,
+    nativeSourceIsCurrent: config.nativeSource?.bindNativeCurrent(
+      isCurrent: isAttemptCurrent,
+    ),
+    endpoint: config.endpoint,
+    apiKey: config.apiKey,
+    model: config.model,
+    messages: messages,
+    maxTokens: maxTokens,
+    temperature: temperature,
+    omitTemperature: config.omitTemperature,
+    // Transports no longer interpret 1.0 as "unset". Use the explicit flag.
+    topP: 1.0,
+    omitTopP: omitTopP,
+    stream: stream,
+    requestReasoning: requestReasoning,
+    useResponsesApi: config.useResponsesApi,
+    reasoningEffort: reasoningEffort,
+    omitReasoning: omitReasoning,
+    omitReasoningEffort: omitReasoningEffort,
+    extraRequestParameters: config.extraRequestParameters,
+    receiveTimeoutMs: receiveTimeoutMs,
+    captureContext: captureContext,
+    completionMetadataSink: completionMetadataSink,
+  );
+
   Future<String> _callOnce({
     required AuxApiConfig config,
     String prompt = '',
@@ -480,7 +523,6 @@ class AuxLlmClient {
             custom,
             adapterFactory: memoryCustomAdapterFactory,
           );
-    final nativeSource = config.nativeSource;
     String? result;
     Object? transportError;
     ChatTransportCompletionMetadata? completion;
@@ -508,18 +550,12 @@ class AuxLlmClient {
       // timeout the request is cancelled above and fully drained here before
       // this attempt may return and the retry runner may start another one.
       await transport.stream(
-        request: ChatTransportRequest(
-          savedConnectionAuth: config.savedConnectionAuth,
-          savedConnectionId: config.savedConnectionId,
-          nativeSourceIsCurrent: nativeSource?.bindNativeCurrent(
-            isCurrent: () =>
-                acceptingCallbacks &&
-                cancelToken?.isCancelled != true &&
-                isCurrent?.call() != false,
-          ),
-          endpoint: config.endpoint,
-          apiKey: config.apiKey,
-          model: config.model,
+        request: _buildRequest(
+          config: config,
+          isAttemptCurrent: () =>
+              acceptingCallbacks &&
+              cancelToken?.isCancelled != true &&
+              isCurrent?.call() != false,
           messages:
               messages ??
               [
@@ -527,19 +563,12 @@ class AuxLlmClient {
               ],
           maxTokens: maxTokens,
           temperature: temperature,
-          omitTemperature: config.omitTemperature,
-          topP: 1.0,
-          // Aux calls pin their own temperature and deliberately don't steer
-          // top_p. Say so explicitly — the transports no longer treat 1.0 as
-          // "unset".
           omitTopP: omitTopP,
           stream: false,
           requestReasoning: requestReasoning,
-          useResponsesApi: config.useResponsesApi,
           reasoningEffort: reasoningEffort,
           omitReasoning: omitReasoning,
           omitReasoningEffort: omitReasoningEffort,
-          extraRequestParameters: config.extraRequestParameters,
           // 0 also disables the transport-level HTTP receive timeout, so a
           // caller that opted out of the idle guard is not cut off by Dio
           // instead.
@@ -632,7 +661,6 @@ class AuxLlmClient {
       throw const NativeProviderException(NativeProviderFailure.denied);
     }
     final transport = transportPicker(config.protocol);
-    final nativeSource = config.nativeSource;
     final accumulated = StringBuffer();
     String? result;
     Object? transportError;
@@ -653,34 +681,23 @@ class AuxLlmClient {
 
     try {
       await transport.stream(
-        request: ChatTransportRequest(
-          savedConnectionAuth: config.savedConnectionAuth,
-          savedConnectionId: config.savedConnectionId,
-          nativeSourceIsCurrent: nativeSource?.bindNativeCurrent(
-            isCurrent: () =>
-                acceptingCallbacks &&
-                cancelToken?.isCancelled != true &&
-                isCurrent?.call() != false,
-          ),
-          endpoint: config.endpoint,
-          apiKey: config.apiKey,
-          model: config.model,
+        request: _buildRequest(
+          config: config,
+          isAttemptCurrent: () =>
+              acceptingCallbacks &&
+              cancelToken?.isCancelled != true &&
+              isCurrent?.call() != false,
           messages: [
             {'role': 'user', 'content': prompt},
           ],
           maxTokens: maxTokens,
           temperature: temperature,
-          omitTemperature: config.omitTemperature,
-          topP: 1.0,
-          // See `_callOnce` — top_p is intentionally not steered here.
           omitTopP: true,
           stream: true,
           requestReasoning: requestReasoning,
-          useResponsesApi: config.useResponsesApi,
           reasoningEffort: reasoningEffort,
           omitReasoning: omitReasoning,
           omitReasoningEffort: omitReasoningEffort,
-          extraRequestParameters: config.extraRequestParameters,
           receiveTimeoutMs: timeoutMs,
           captureContext: captureContext,
         ),

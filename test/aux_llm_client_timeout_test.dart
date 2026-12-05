@@ -150,7 +150,7 @@ void main() {
     });
 
     test(
-      'configured timeout is propagated for one-shot and stream requests',
+      'one-shot and streaming requests keep their distinct transport options',
       () async {
         final requests = <ChatTransportRequest>[];
         final transport = _FakeTransport(({
@@ -167,10 +167,15 @@ void main() {
 
         await client.callOnceWithLog(
           config: _config,
-          prompt: 'one',
+          messages: const [
+            {'role': 'system', 'content': 'instructions'},
+            {'role': 'user', 'content': 'one'},
+          ],
           maxTokens: 10,
           temperature: 0.2,
           timeoutMs: 1234,
+          omitTopP: false,
+          requireVisibleText: true,
         );
         await client.callStreamWithLog(
           config: _config,
@@ -182,6 +187,16 @@ void main() {
 
         expect(requests.map((r) => r.receiveTimeoutMs), [1234, 5678]);
         expect(requests.map((r) => r.stream), [false, true]);
+        expect(requests.map((r) => r.omitTopP), [false, true]);
+        expect(requests.first.completionMetadataSink, isNotNull);
+        expect(requests.last.completionMetadataSink, isNull);
+        expect(requests.first.messages, [
+          {'role': 'system', 'content': 'instructions'},
+          {'role': 'user', 'content': 'one'},
+        ]);
+        expect(requests.last.messages, [
+          {'role': 'user', 'content': 'stream'},
+        ]);
       },
     );
 
