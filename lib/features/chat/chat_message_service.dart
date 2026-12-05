@@ -17,6 +17,8 @@ import 'services/variation_error_state.dart';
 
 export 'services/message_deletion_plan.dart' show MessageDeletionPlan;
 
+part 'services/message_swipe_transforms.dart';
+
 class ChatMessageService {
   final Ref _ref;
 
@@ -463,7 +465,7 @@ class ChatMessageService {
     // Load incoming agentSwipes.
     List<AgentSwipe> nextAgentSwipes;
     int nextAgentSwipeId;
-    final storedAgentSwipes = _agentSwipesFromMeta(meta);
+    final storedAgentSwipes = _SwipeTransforms.agentSwipesFromMeta(meta);
     if (incomingIsError) {
       nextAgentSwipes = const [];
       nextAgentSwipeId = 0;
@@ -483,7 +485,7 @@ class ChatMessageService {
           genTime: meta['genTime'] as String?,
           tokens: meta['tokens'] as int?,
           time: meta['time'] as String?,
-          studioOutputs: _studioOutputsFromMeta(meta),
+          studioOutputs: _SwipeTransforms.studioOutputsFromMeta(meta),
         ),
       ];
       nextAgentSwipeId = 0;
@@ -538,17 +540,23 @@ class ChatMessageService {
       // The guided-swipe instruction is per-variation: each swipe shows the
       // one it was generated with, and a variation generated without an
       // instruction shows none.
-      guidanceText: _guidanceTextFromMeta(meta),
-      guidanceType: _guidanceTypeFromMeta(meta),
-      triggeredLorebooks: _triggeredFromMeta(meta, 'triggeredLorebooks'),
-      triggeredMemories: _triggeredFromMeta(meta, 'triggeredMemories'),
+      guidanceText: _SwipeTransforms.guidanceTextFromMeta(meta),
+      guidanceType: _SwipeTransforms.guidanceTypeFromMeta(meta),
+      triggeredLorebooks: _SwipeTransforms.triggeredFromMeta(
+        meta,
+        'triggeredLorebooks',
+      ),
+      triggeredMemories: _SwipeTransforms.triggeredFromMeta(
+        meta,
+        'triggeredMemories',
+      ),
       studioOutputs: nextAgentSwipes.isNotEmpty
           ? nextAgentSwipes[nextAgentSwipeId.clamp(
                   0,
                   nextAgentSwipes.length - 1,
                 )]
                 .studioOutputs
-          : _studioOutputsFromMeta(meta),
+          : _SwipeTransforms.studioOutputsFromMeta(meta),
       swipesMeta: swipesMeta,
       agentSwipes: nextAgentSwipes,
       agentSwipeId: nextAgentSwipeId,
@@ -556,32 +564,6 @@ class ChatMessageService {
     final newMessages = List<ChatMessage>.from(session.messages);
     newMessages[messageIndex] = updated;
     return _persist(session, newMessages);
-  }
-
-  /// Parse agentSwipes stored in [swipesMeta] meta. Returns null if absent.
-  static List<AgentSwipe>? _agentSwipesFromMeta(Map<String, dynamic>? meta) {
-    final raw = meta?['agentSwipes'];
-    if (raw is! List) return null;
-    final swipes = raw
-        .whereType<Map<dynamic, dynamic>>()
-        .map((m) => AgentSwipe.fromJson(Map<String, dynamic>.from(m)))
-        .toList();
-    // Lazy migration: older 'cleaned' swipes were saved with empty
-    // studioOutputs (before appendAgentSwipe started inheriting them from
-    // the parent 'final'). Backfill so that switching to a cleaned blue
-    // swipe keeps the Studio regen button visible.
-    for (var i = 0; i < swipes.length; i++) {
-      if (swipes[i].kind == 'cleaned' &&
-          swipes[i].studioOutputs.isEmpty &&
-          swipes[i].parentSwipeId != null &&
-          swipes[i].parentSwipeId! < swipes.length) {
-        final parent = swipes[swipes[i].parentSwipeId!];
-        if (parent.studioOutputs.isNotEmpty) {
-          swipes[i] = swipes[i].copyWith(studioOutputs: parent.studioOutputs);
-        }
-      }
-    }
-    return swipes;
   }
 
   /// Set the active blue sub-swipe (agentSwipeId) for a message without
@@ -602,9 +584,9 @@ class ChatMessageService {
         agentSwipeId >= msg.agentSwipes.length) {
       return session;
     }
-    final agentSwipes = _withActiveTime(msg);
+    final agentSwipes = _SwipeTransforms.withActiveTime(msg);
     final swipe = agentSwipes[agentSwipeId];
-    final swipesMeta = _syncAgentSwipesToMeta(
+    final swipesMeta = _SwipeTransforms.syncAgentSwipesToMeta(
       msg.swipesMeta,
       msg.swipeId,
       agentSwipes,
@@ -897,216 +879,12 @@ class ChatMessageService {
   }
 
   /// Pure removal plan, also used for pre-queue action eligibility.
-  static ChatMessage? removeActiveSwipe(ChatMessage message) {
-    if (message.swipes.length <= 1 ||
-        message.swipeId < 0 ||
-        message.swipeId >= message.swipes.length) {
-      return null;
-    }
-    final removed = message.swipeId;
-    final swipes = List<String>.from(message.swipes);
-    final meta = List<Map<String, dynamic>>.generate(
-      swipes.length,
-      (index) => index < message.swipesMeta.length
-          ? Map<String, dynamic>.from(message.swipesMeta[index])
-          : <String, dynamic>{},
-    );
-    swipes.removeAt(removed);
-    meta.removeAt(removed);
-    final nextSwipeId = removed.clamp(0, swipes.length - 1);
-    final nextMeta = meta[nextSwipeId];
-    final nextIsError = nextMeta['isError'] == true;
-    final stored = nextIsError ? null : _agentSwipesFromMeta(nextMeta);
-    final agentSwipes = stored == null || stored.isEmpty
-        ? [
-            AgentSwipe(
-              content: swipes[nextSwipeId],
-              reasoning: nextMeta['reasoning'] as String?,
-              genTime: nextMeta['genTime'] as String?,
-              tokens: nextMeta['tokens'] as int?,
-              time: nextMeta['time'] as String?,
-              studioOutputs: _studioOutputsFromMeta(nextMeta),
-            ),
-          ]
-        : stored;
-    final agentSwipeId = ((nextMeta['agentSwipeId'] as int?) ?? 0).clamp(
-      0,
-      agentSwipes.length - 1,
-    );
-    final active = agentSwipes[agentSwipeId];
-    meta[nextSwipeId] = nextIsError
-        ? errorVariationMeta(nextMeta)
-        : {
-            ...nextMeta,
-            'agentSwipes': agentSwipes.map((e) => e.toJson()).toList(),
-            'agentSwipeId': agentSwipeId,
-          };
-    return message.copyWith(
-      swipes: swipes,
-      swipeId: nextSwipeId,
-      swipesMeta: meta,
-      agentSwipes: nextIsError ? const [] : agentSwipes,
-      agentSwipeId: agentSwipeId,
-      content: active.content,
-      reasoning: active.reasoning,
-      isAllReasoning:
-          active.content.isEmpty && (active.reasoning?.isNotEmpty ?? false),
-      genTime: active.genTime,
-      tokens: active.tokens,
-      // The surviving swipe owns its own boundary — or none (INV-CM7).
-      continuationOffset: nextMeta['continuationOffset'] as int?,
-      guidanceText: _guidanceTextFromMeta(nextMeta),
-      guidanceType: _guidanceTypeFromMeta(nextMeta),
-      time: active.time,
-      studioOutputs: active.studioOutputs,
-      isError: nextIsError,
-      triggeredLorebooks: _triggeredFromMeta(nextMeta, 'triggeredLorebooks'),
-      triggeredMemories: _triggeredFromMeta(nextMeta, 'triggeredMemories'),
-    );
-  }
+  static ChatMessage? removeActiveSwipe(ChatMessage message) =>
+      _SwipeTransforms.removeActiveSwipe(message);
 
   /// Pure removal plan, also used for pre-queue action eligibility.
-  static ChatMessage? removeActiveAgentSwipe(ChatMessage message) {
-    if (variationIsError(message, message.swipeId) ||
-        message.agentSwipes.length <= 1 ||
-        message.agentSwipeId < 0 ||
-        message.agentSwipeId >= message.agentSwipes.length) {
-      return null;
-    }
-    final removed = message.agentSwipeId;
-    final removedSwipe = message.agentSwipes[removed];
-    final swipes = List<AgentSwipe>.from(message.agentSwipes)
-      ..removeAt(removed);
-    final fallbackParent = swipes.indexWhere((swipe) => swipe.kind == 'final');
-    for (var i = 0; i < swipes.length; i++) {
-      final swipe = swipes[i];
-      var parent = swipe.parentSwipeId;
-      if (parent != null) {
-        if (parent > removed) {
-          parent--;
-        } else if (parent == removed) {
-          parent = fallbackParent >= 0 ? fallbackParent : null;
-        }
-      }
-      swipes[i] = AgentSwipe(
-        content: swipe.content,
-        kind: swipe.kind,
-        reasoning: swipe.reasoning,
-        genTime: swipe.genTime,
-        tokens: swipe.tokens,
-        time: swipe.time,
-        studioOutputs: swipe.studioOutputs,
-        parentSwipeId: parent,
-      );
-    }
-    final nextAgentSwipeId = removed.clamp(0, swipes.length - 1);
-    final active = swipes[nextAgentSwipeId];
-    final greenSwipes = List<String>.from(message.swipes);
-    if (removedSwipe.kind == 'final' &&
-        message.swipeId >= 0 &&
-        message.swipeId < greenSwipes.length) {
-      final replacement = swipes.firstWhere(
-        (swipe) => swipe.kind == 'final',
-        orElse: () => active,
-      );
-      greenSwipes[message.swipeId] = replacement.content;
-    }
-    final meta = _syncAgentSwipesToMeta(
-      message.swipesMeta,
-      message.swipeId,
-      swipes,
-      nextAgentSwipeId,
-    );
-    return message.copyWith(
-      content: active.content,
-      reasoning: active.reasoning,
-      isAllReasoning:
-          active.content.isEmpty && (active.reasoning?.isNotEmpty ?? false),
-      genTime: active.genTime,
-      tokens: active.tokens,
-      time: active.time,
-      studioOutputs: active.studioOutputs,
-      swipes: greenSwipes,
-      swipesMeta: meta,
-      agentSwipes: swipes,
-      agentSwipeId: nextAgentSwipeId,
-    );
-  }
-
-  /// Sync agentSwipes + agentSwipeId into swipesMeta[swipeId].
-  static List<Map<String, dynamic>> _syncAgentSwipesToMeta(
-    List<Map<String, dynamic>> swipesMeta,
-    int swipeId,
-    List<AgentSwipe> agentSwipes,
-    int agentSwipeId,
-  ) {
-    if (swipeId < 0 || agentSwipes.isEmpty) return swipesMeta;
-    final meta = List<Map<String, dynamic>>.from(swipesMeta);
-    while (meta.length <= swipeId) {
-      meta.add(<String, dynamic>{});
-    }
-    meta[swipeId] = {
-      ...meta[swipeId],
-      'agentSwipes': agentSwipes.map((e) => e.toJson()).toList(),
-      'agentSwipeId': agentSwipeId,
-    };
-    return meta;
-  }
-
-  static List<AgentSwipe> _withActiveTime(ChatMessage message) {
-    final swipes = List<AgentSwipe>.from(message.agentSwipes);
-    if (message.time == null ||
-        message.agentSwipeId < 0 ||
-        message.agentSwipeId >= swipes.length ||
-        swipes[message.agentSwipeId].time != null) {
-      return swipes;
-    }
-    swipes[message.agentSwipeId] = swipes[message.agentSwipeId].copyWith(
-      time: message.time,
-    );
-    return swipes;
-  }
-
-  /// The guided-swipe instruction a variation was generated with, if any.
-  /// Only a guided swipe leaves one: a reply steered from the composer is
-  /// described by the user message that carries the instruction.
-  static String? _guidanceTextFromMeta(Map<String, dynamic>? meta) {
-    final text = meta?['guidanceText'];
-    if (text is! String || text.isEmpty) return null;
-    return meta?['guidanceType'] == 'SWIPE' ? text : null;
-  }
-
-  static String _guidanceTypeFromMeta(Map<String, dynamic>? meta) {
-    final type = meta?['guidanceType'];
-    return type is String && type.isNotEmpty ? type : 'GENERATION';
-  }
-
-  /// Parse the per-swipe triggered entries stored in [swipesMeta]. Each
-  /// variation persists its own lorebook/memory activations so the chat UI
-  /// (native sheet + webview) shows them per swipe instead of leaking the
-  /// last-generated swipe's entries onto every variation.
-  static List<TriggeredEntry> _triggeredFromMeta(
-    Map<String, dynamic>? meta,
-    String key,
-  ) {
-    final raw = meta?[key];
-    if (raw is! List) return const [];
-    return raw
-        .whereType<Map<dynamic, dynamic>>()
-        .map((m) => TriggeredEntry.fromJson(Map<String, dynamic>.from(m)))
-        .toList();
-  }
-
-  static List<Map<String, dynamic>> _studioOutputsFromMeta(
-    Map<String, dynamic>? meta,
-  ) {
-    final raw = meta?['studioOutputs'];
-    if (raw is! List) return const [];
-    return raw
-        .whereType<Map<dynamic, dynamic>>()
-        .map((m) => Map<String, dynamic>.from(m))
-        .toList();
-  }
+  static ChatMessage? removeActiveAgentSwipe(ChatMessage message) =>
+      _SwipeTransforms.removeActiveAgentSwipe(message);
 
   /// Mirrors Glaze/src/composables/chat/useSwipeNavigation.js → `changeSwipe`.
   /// `dir`: +1 forward, -1 back. `fromSwipe`: animation hint (slide vs fade).
@@ -1190,9 +968,9 @@ class ChatMessageService {
       return const ChangeSwipeResult.noop();
     }
 
-    final agentSwipes = _withActiveTime(msg);
+    final agentSwipes = _SwipeTransforms.withActiveTime(msg);
     final swipe = agentSwipes[newIndex];
-    final swipesMeta = _syncAgentSwipesToMeta(
+    final swipesMeta = _SwipeTransforms.syncAgentSwipesToMeta(
       msg.swipesMeta,
       msg.swipeId,
       agentSwipes,
