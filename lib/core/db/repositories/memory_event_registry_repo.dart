@@ -492,18 +492,17 @@ class MemoryEventRegistryRepo {
                 !MemoryEntryRevisions.verifiesStoryAt(entry, history))) {
           return false;
         }
-        final revision = MemoryEntryRevisions.find(entry, source.revisionId);
+        final revision = MemoryEntryRevisions.findActive(
+          entry,
+          source.revisionId,
+        );
         final manifest = revision?.sourceManifest;
         if (revision == null ||
-            revision.id != entry.activeRevisionId ||
             !const ListEquality<String>().equals(
               revision.messageIds,
               source.messageIds,
             ) ||
-            !const ListEquality<String>().equals(
-              entry.messageIds,
-              revision.messageIds,
-            ) ||
+            !MemoryEntryRevisions.hasMatchingMessageIds(entry, revision) ||
             manifest == null ||
             manifest.originSessionId.isEmpty ||
             manifest.invalidated ||
@@ -928,11 +927,10 @@ class MemoryEventRegistryRepo {
         !MemoryEntryRevisions.isUsable(entry)) {
       return null;
     }
-    final revision = MemoryEntryRevisions.find(entry, row.revisionId);
+    final revision = MemoryEntryRevisions.findActive(entry, row.revisionId);
     final manifest = revision?.sourceManifest;
     final messageIds = _decodeStringList(row.messageIdsJson);
     if (revision == null ||
-        revision.id != entry.activeRevisionId ||
         manifest == null ||
         manifest.originSessionId.isEmpty ||
         manifest != entry.sourceManifest ||
@@ -940,7 +938,7 @@ class MemoryEventRegistryRepo {
             true ||
         messageIds == null ||
         !const ListEquality<String>().equals(messageIds, revision.messageIds) ||
-        !const ListEquality<String>().equals(entry.messageIds, messageIds) ||
+        !MemoryEntryRevisions.hasMatchingMessageIds(entry, revision) ||
         manifest.validate(messageIds, history) !=
             MemorySourceValidity.verified ||
         row.sourceSwipeId != entry.sourceSwipeId ||

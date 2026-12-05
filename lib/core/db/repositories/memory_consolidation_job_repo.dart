@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 
 import '../../models/chat_message.dart';
@@ -969,16 +968,12 @@ class MemoryConsolidationJobRepo {
           !MemoryEntryRevisions.isUsable(entry)) {
         return false;
       }
-      final revision = MemoryEntryRevisions.find(entry, item.revisionId);
+      final revision = MemoryEntryRevisions.findActive(entry, item.revisionId);
       final manifest = revision?.sourceManifest;
       if (revision == null ||
-          revision.id != entry.activeRevisionId ||
           manifest == null ||
           manifest != entry.sourceManifest ||
-          !const ListEquality<String>().equals(
-            entry.messageIds,
-            revision.messageIds,
-          ) ||
+          !MemoryEntryRevisions.hasMatchingMessageIds(entry, revision) ||
           manifest.validate(revision.messageIds, history) !=
               MemorySourceValidity.verified ||
           item.fingerprint !=

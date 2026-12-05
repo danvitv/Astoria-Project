@@ -211,6 +211,22 @@ class MemoryEntryRevisions {
     ledgerRange: revision.ledgerRange,
   );
 
+  /// Resolves an exact revision only while it is the entry's active revision.
+  /// Callers still decide whether the entry is eligible for their operation.
+  static MemoryEntryRevision? findActive(MemoryEntry entry, String revisionId) {
+    final revision = find(entry, revisionId);
+    return revision?.id == entry.activeRevisionId ? revision : null;
+  }
+
+  /// The revision and its entry must cite the same messages in the same order.
+  static bool hasMatchingMessageIds(
+    MemoryEntry entry,
+    MemoryEntryRevision revision,
+  ) => const ListEquality<String>().equals(
+    entry.messageIds,
+    revision.messageIds,
+  );
+
   static MemoryEntryRevision? find(MemoryEntry entry, String revisionId) {
     for (final revision in entry.revisions) {
       if (revision.id == revisionId) return revision;

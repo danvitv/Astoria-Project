@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 
 import '../../llm/vector_math.dart';
@@ -529,8 +528,8 @@ class MemoryConsolidationPackBuilder {
         !MemoryEntryRevisions.verifiesStoryAt(entry, history)) {
       return null;
     }
-    final revision = MemoryEntryRevisions.find(entry, row.revisionId);
-    if (revision == null || revision.id != entry.activeRevisionId) return null;
+    final revision = MemoryEntryRevisions.findActive(entry, row.revisionId);
+    if (revision == null) return null;
     final manifest = revision.sourceManifest;
     final storedManifest = _decodeManifest(row.sourceManifestJson);
     if (manifest == null ||
@@ -595,8 +594,7 @@ class MemoryConsolidationPackBuilder {
         entry.activeRevisionId == null) {
       return null;
     }
-    final revision = MemoryEntryRevisions.find(entry, entry.activeRevisionId!);
-    return revision?.id == entry.activeRevisionId ? revision : null;
+    return MemoryEntryRevisions.findActive(entry, entry.activeRevisionId!);
   }
 
   static bool _validManifest(
@@ -611,10 +609,7 @@ class MemoryConsolidationPackBuilder {
       revision.messageIds.asMap().entries.every(
         (item) => manifest.messages[item.key].messageId == item.value,
       ) &&
-      const ListEquality<String>().equals(
-        entry.messageIds,
-        revision.messageIds,
-      );
+      MemoryEntryRevisions.hasMatchingMessageIds(entry, revision);
 
   static String _sourceIdentity(MemoryConsolidationSource source) =>
       '${source.memoryEntryId}\u0000${source.revisionId}\u0000${source.fingerprint}';
