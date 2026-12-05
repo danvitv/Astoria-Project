@@ -1,6 +1,7 @@
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/sync_index_schema.dart';
-import 'package:glaze_flutter/features/cloud_sync/adapters/ext_blocks_sync_stores.dart';
+
+import 'reconciliation_state_sync_store.dart';
 
 /// Local, disposable derived state stored alongside its source data. Main
 /// schema triggers make edits and invalidation atomic even between app runs.

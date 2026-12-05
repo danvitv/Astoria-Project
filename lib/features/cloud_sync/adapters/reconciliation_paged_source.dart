@@ -1,4 +1,4 @@
-part of 'ext_blocks_sync_stores.dart';
+part of 'reconciliation_state_sync_store.dart';
 
 /// A transaction-scoped DB source. Pages contain exactly one physical
 /// row: effects can contain entire knowledge snapshots and must not accumulate.
