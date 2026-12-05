@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../preferences/saved_preferences_owner.dart';
@@ -11,8 +11,7 @@ import '../../preferences/tracked_shared_preferences.dart';
 import '../../preferences/native_recall_capture_key.dart';
 
 import '../../db/app_db.dart';
-import '../../db/repositories/session_lorebook_embedding_job_repo.dart';
-import '../../llm/vector_math.dart';
+import '../../db/repositories/portable_backup_restore_repo.dart';
 import '../../llm/transport/endpoint_normalizer.dart';
 import '../../models/studio_agent_codec.dart';
 import '../../models/studio_preset_codec.dart';
@@ -31,15 +30,10 @@ class FlutterBackupImporter extends BackupHelpers {
   /// back from disk instead of being materialised in memory.
   static const int _spillToDiskBytes = 8 * 1024 * 1024;
   static const int _maxSchemaVersion = 15;
-  static const Set<String> _reconciliationStateTables = {
-    'reconciliation_state_storage_rows',
-    'reconciliation_state_checkpoint_rows',
-    'reconciliation_state_transition_rows',
-  };
   // Never restore device-local support state, the physical compact backend,
   // or its transient verification ticket through the generic importer.
   static const Set<String> _excludedArchiveTables = {
-    ..._reconciliationStateTables,
+    ...PortableBackupRestoreRepo.compactStateTables,
     'reconciliation_publication_ticket',
     'support_sessions',
     'support_messages',
@@ -47,23 +41,20 @@ class FlutterBackupImporter extends BackupHelpers {
     'support_mutation_journal',
     'support_reports',
   };
-  static const _chatTable = 'chat_sessions';
-  static const _runTable = 'reconciliation_successful_runs';
-  static const _effectTable = 'ledger_reconciliation_effects';
-  static const _compactRestoreInputs = {_chatTable, _runTable, _effectTable};
-
   @override
   final AppDatabase db;
   @override
   final ImageStorageService imageStorage;
   final ImportCancellationToken _cancel;
+  final PortableBackupRestoreRepo _restoreRepo;
   final List<Map<String, dynamic>> _legacyStudioRuntimeRows = [];
   final _localRoutes = <String, Map<String, dynamic>>{};
   final _restoredRoutes = <String, Map<String, dynamic>>{};
   final _localRoutingPrefs = <String, dynamic>{};
   final _restoredRoutingPrefs = <String, dynamic>{};
 
-  FlutterBackupImporter(this.db, this.imageStorage, [this._cancel = noCancel]);
+  FlutterBackupImporter(this.db, this.imageStorage, [this._cancel = noCancel])
+    : _restoreRepo = PortableBackupRestoreRepo(db);
 
   /// Imports a v2 Glaze backup (ZIP container with manifest.json and
   /// tables/*.jsonl). Streamed — file is never read fully into memory.
@@ -284,18 +275,7 @@ class FlutterBackupImporter extends BackupHelpers {
         .toList();
 
     // Pre-fetch existing columns.
-    final existingColumns = <String, Set<String>>{};
-    final allTableNames = await db
-        .customSelect(
-          "SELECT name FROM sqlite_master WHERE type='table' "
-          "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'drift_%'",
-        )
-        .get();
-    for (final t in allTableNames) {
-      final tName = t.read<String>('name');
-      final cols = await db.customSelect("PRAGMA table_info('$tName')").get();
-      existingColumns[tName] = cols.map((c) => c.read<String>('name')).toSet();
-    }
+    final existingColumns = await _restoreRepo.readExistingColumns();
 
     const importOrder = [
       'characters',
@@ -343,13 +323,13 @@ class FlutterBackupImporter extends BackupHelpers {
     });
 
     onProgress?.call('Importing tables...');
-    await db.customStatement('PRAGMA foreign_keys = OFF');
+    await _restoreRepo.disableForeignKeys();
     try {
       if (schemaVersion < 14) {
-        await _clearMemoryEventRegistryMissingFromLegacyBackup();
+        await _restoreRepo.clearMemoryEventRegistryMissingFromLegacyBackup();
       }
       if (schemaVersion < 15) {
-        await db.customStatement('DELETE FROM memory_event_invalidation_rows');
+        await _restoreRepo.clearMemoryEventInvalidations();
       }
       await _restoreTableSequence(
         [
@@ -376,12 +356,16 @@ class FlutterBackupImporter extends BackupHelpers {
         clearLegacyAgentOps: schemaVersion < 12,
       );
       if (schemaVersion < 13) {
-        await _clearLegacyCollectorCadence();
+        await _restoreRepo.clearLegacyCollectorCadence();
       }
-      await db.applyLegacyStudioRuntimePayloads(_legacyStudioRuntimeRows);
-      if (schemaVersion >= 11) await _rebuildSessionLorebookEmbeddingQueue();
+      await _restoreRepo.applyLegacyStudioRuntimePayloads(
+        _legacyStudioRuntimeRows,
+      );
+      if (schemaVersion >= 11) {
+        await _restoreRepo.rebuildSessionLorebookEmbeddingQueue();
+      }
     } finally {
-      await db.customStatement('PRAGMA foreign_keys = ON');
+      await _restoreRepo.enableForeignKeys();
     }
 
     onProgress?.call('Restoring avatars...');
@@ -401,8 +385,7 @@ class FlutterBackupImporter extends BackupHelpers {
     // Consolidation packages and leases are local work state, not backup
     // data. Preserve them unless the complete database/assets/settings restore
     // reaches its success boundary.
-    await db.customStatement('DELETE FROM memory_consolidation_job_item_rows');
-    await db.customStatement('DELETE FROM memory_consolidation_job_rows');
+    await _restoreRepo.clearLocalConsolidationJobs();
   }
 
   Future<void> _restoreTableSequence<T>(
@@ -412,10 +395,16 @@ class FlutterBackupImporter extends BackupHelpers {
     bool clearLegacyAgentOps = false,
   }) async {
     final names = entries.map(tableNameOf).toList();
-    final first = names.indexWhere(_compactRestoreInputs.contains);
-    final last = names.lastIndexWhere(_compactRestoreInputs.contains);
+    final first = names.indexWhere(
+      PortableBackupRestoreRepo.compactRestoreInputs.contains,
+    );
+    final last = names.lastIndexWhere(
+      PortableBackupRestoreRepo.compactRestoreInputs.contains,
+    );
     if (first == -1 && clearLegacyAgentOps) {
-      await _clearAgentOpsStateMissingFromLegacyBackup();
+      await _restoreRepo.clearAgentOpsStateMissingFromLegacyBackup(
+        _cancel.check,
+      );
     }
     for (var i = 0; i < entries.length; i++) {
       _cancel.check();
@@ -423,11 +412,13 @@ class FlutterBackupImporter extends BackupHelpers {
         // Deleting chats also deletes their compact state. Replacing runs can
         // change how that state is read. Keep the old chat/Ledger rows readable
         // until the replacement effects are committed, even if import stops.
-        await db.transaction(() async {
+        await _restoreRepo.restoreCompactInputSpan(() async {
           if (clearLegacyAgentOps) {
-            await _clearAgentOpsStateMissingFromLegacyBackup();
-          } else if (!names.contains(_effectTable) &&
-              await _hasPublishedReconciliation()) {
+            await _restoreRepo.clearAgentOpsStateMissingFromLegacyBackup(
+              _cancel.check,
+            );
+          } else if (!names.contains(PortableBackupRestoreRepo.effectTable) &&
+              await _restoreRepo.hasPublishedReconciliation()) {
             throw const FormatException(
               'Backup must include Ledger effects to replace chats or runs '
               'with compacted history.',
@@ -445,68 +436,9 @@ class FlutterBackupImporter extends BackupHelpers {
       }
       // The protected span still streams in bounded batches, but its WAL
       // cannot be checkpointed until the transaction commits.
-      await db.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
+      await _restoreRepo.checkpointWal();
     }
   }
-
-  Future<bool> _hasPublishedReconciliation() async {
-    final marker = await db.customSelect('''
-      SELECT 1 FROM reconciliation_state_storage_rows
-      WHERE is_published = 1 LIMIT 1
-    ''').getSingleOrNull();
-    return marker != null;
-  }
-
-  Future<void> _clearCompactReconciliationState() async {
-    // Restored effects are full legacy rows. In particular a stale published
-    // marker must not make a reader use the target's old compact history.
-    _cancel.check();
-    for (final table in _reconciliationStateTables) {
-      await db.customStatement('DELETE FROM $table');
-    }
-  }
-
-  Future<void> _clearAgentOpsStateMissingFromLegacyBackup() =>
-      db.transaction(() async {
-        await _clearCompactReconciliationState();
-        for (final table in const [
-          'card_evolution_writer_calls',
-          'card_evolution_claims',
-          'card_evolution_observations',
-          'card_evolution_collector_runs',
-          'ledger_reconciliation_cursors',
-          'ledger_reconciliation_cleanup_journals',
-          'ledger_reconciliation_checkpoints',
-          'ledger_reconciliation_effects',
-          'reconciliation_run_invalidations',
-          'reconciliation_successful_runs',
-          'lorebook_use_acceptance_records',
-          'lorebook_use_manifest_entries',
-          'lorebook_use_manifests',
-        ]) {
-          await db.customStatement('DELETE FROM $table');
-        }
-      });
-
-  Future<void> _clearLegacyCollectorCadence() => db.transaction(() async {
-    await db.customStatement(
-      'DELETE FROM card_evolution_writer_calls WHERE claim_id IN '
-      "(SELECT id FROM card_evolution_claims WHERE status <> 'completed')",
-    );
-    await db.customStatement(
-      "DELETE FROM card_evolution_claims WHERE status <> 'completed'",
-    );
-    await db.customStatement('DELETE FROM card_evolution_collector_runs');
-    await db.customStatement('DELETE FROM card_evolution_observations');
-  });
-
-  Future<void> _clearMemoryEventRegistryMissingFromLegacyBackup() =>
-      db.transaction(() async {
-        await db.customStatement('DELETE FROM memory_event_invalidation_rows');
-        await db.customStatement('DELETE FROM memory_event_link_rows');
-        await db.customStatement('DELETE FROM memory_event_source_rows');
-        await db.customStatement('DELETE FROM memory_event_rows');
-      });
 
   /// Restores all SharedPreferences from [preferences.json] inside the ZIP.
   /// Keys are written as-is; missing file is silently ignored (v1 legacy or
@@ -621,7 +553,7 @@ class FlutterBackupImporter extends BackupHelpers {
     Set<String> knownCols, {
     Map<String, Map<String, dynamic>>? localSecrets,
   }) async {
-    await _clearTableForRestore(tableName);
+    await _restoreRepo.clearTableForRestore(tableName, _cancel.check);
 
     // This table is inserted in a specific order (variation rows first), so its
     // lines have to be buffered before anything can be written. It holds one
@@ -666,19 +598,6 @@ class FlutterBackupImporter extends BackupHelpers {
       pending,
       localSecrets: localSecrets,
     );
-  }
-
-  Future<void> _clearTableForRestore(String table) async {
-    if (_compactRestoreInputs.contains(table)) {
-      // The sequence already owns a transaction for these inputs. A failed
-      // delete must abort the group instead of leaving old and new rows mixed.
-      if (table == _effectTable) await _clearCompactReconciliationState();
-      await db.customStatement('DELETE FROM $table');
-      return;
-    }
-    try {
-      await db.customStatement('DELETE FROM $table');
-    } catch (_) {}
   }
 
   /// Streams the non-empty lines of a `.jsonl` archive entry.
@@ -767,7 +686,7 @@ class FlutterBackupImporter extends BackupHelpers {
   }) async {
     if (lines.isEmpty) return;
     _cancel.check();
-    await db.batch((batch) {
+    Iterable<Map<String, dynamic>> prepareRows() sync* {
       for (final line in lines) {
         Map<String, dynamic> row;
         try {
@@ -840,91 +759,20 @@ class FlutterBackupImporter extends BackupHelpers {
         } catch (_) {
           continue;
         }
-        final statement = _insertStatement(tableName, knownCols, row);
-        if (statement == null) continue;
-        batch.customStatement(statement.$1, statement.$2);
+        yield row;
       }
-    });
-  }
-
-  /// Builds the INSERT for one decoded row, or null when the row carries no
-  /// column this build knows about.
-  (String, List<dynamic>)? _insertStatement(
-    String tableName,
-    Set<String> knownCols,
-    Map<String, dynamic> row,
-  ) {
-    final columns = row.keys.where(knownCols.contains).toList();
-    if (columns.isEmpty) return null;
-
-    final placeholders = columns.map((_) => '?').join(', ');
-    final quotedColumns = columns.map((c) => '"$c"').join(', ');
-    final args = <dynamic>[];
-    for (final c in columns) {
-      final v = row[c];
-      args.add(_columnValue(tableName, c, v));
     }
-    return (
-      'INSERT OR REPLACE INTO $tableName ($quotedColumns) VALUES ($placeholders)',
-      args,
-    );
-  }
 
-  dynamic _columnValue(String tableName, String column, dynamic value) {
-    if (tableName == 'embeddings' && column == 'vectors_blob') {
-      final bytes = vectorBytesFromJson(value);
-      if (bytes != null) return bytes;
-    }
-    return value is List || value is Map ? jsonEncode(value) : value;
-  }
-
-  Future<void> _rebuildSessionLorebookEmbeddingQueue() async {
-    await db.transaction(() async {
-      await db.customStatement(
-        "DELETE FROM embeddings WHERE source_type = 'session_lorebook_entry'",
-      );
-      await db.delete(db.sessionLorebookEmbeddingJobRows).go();
-      final overlays = await db.select(db.sessionLorebookEvolutionRows).get();
-      final jobs = SessionLorebookEmbeddingJobRepo(db);
-      for (final overlay in overlays) {
-        final checkpoint =
-            await (db.select(db.sessionCanonCheckpointRows)
-                  ..where(
-                    (row) => row.chatSessionId.equals(overlay.chatSessionId),
-                  )
-                  ..orderBy([(row) => OrderingTerm.desc(row.sequence)])
-                  ..limit(1))
-                .getSingleOrNull();
-        if (checkpoint == null) continue;
-        await jobs.enqueueInTransaction(
-          sessionId: overlay.chatSessionId,
-          checkpointId: checkpoint.id,
-          lorebookId: overlay.lorebookId,
-          entryId: overlay.entryId,
-          expectedContentHash: overlay.contentHash,
-        );
-      }
-    });
+    await _restoreRepo.insertRows(tableName, knownCols, prepareRows());
   }
 
   Future<void> _importTablesFromJson(
     Map<String, dynamic> tables, {
     void Function(String stage)? onProgress,
   }) async {
-    final existingColumns = <String, Set<String>>{};
-    final allTableNames = await db
-        .customSelect(
-          "SELECT name FROM sqlite_master WHERE type='table' "
-          "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'drift_%'",
-        )
-        .get();
-    for (final t in allTableNames) {
-      final tName = t.read<String>('name');
-      final cols = await db.customSelect("PRAGMA table_info('$tName')").get();
-      existingColumns[tName] = cols.map((c) => c.read<String>('name')).toSet();
-    }
+    final existingColumns = await _restoreRepo.readExistingColumns();
 
-    await db.customStatement('PRAGMA foreign_keys = OFF');
+    await _restoreRepo.disableForeignKeys();
     try {
       await _restoreTableSequence(
         [
@@ -938,26 +786,27 @@ class FlutterBackupImporter extends BackupHelpers {
         (entry, tableName) async {
           onProgress?.call('Importing $tableName...');
           _cancel.check();
-          await _clearTableForRestore(tableName);
+          await _restoreRepo.clearTableForRestore(tableName, _cancel.check);
           final knownCols = existingColumns[tableName]!;
           final rows = entry.value as List<dynamic>;
-          await db.batch((batch) {
+          Iterable<Map<String, dynamic>> prepareRows() sync* {
             var i = 0;
             for (final row in rows) {
               if ((++i % _batchSize) == 0) _cancel.check();
               final source = Map<String, dynamic>.from(row as Map);
               _stageLegacyStudioRuntimeRow(tableName, source);
-              final r = _canonicalizeRow(tableName, source);
-              final statement = _insertStatement(tableName, knownCols, r);
-              if (statement == null) continue;
-              batch.customStatement(statement.$1, statement.$2);
+              yield _canonicalizeRow(tableName, source);
             }
-          });
+          }
+
+          await _restoreRepo.insertRows(tableName, knownCols, prepareRows());
         },
       );
-      await db.applyLegacyStudioRuntimePayloads(_legacyStudioRuntimeRows);
+      await _restoreRepo.applyLegacyStudioRuntimePayloads(
+        _legacyStudioRuntimeRows,
+      );
     } finally {
-      await db.customStatement('PRAGMA foreign_keys = ON');
+      await _restoreRepo.enableForeignKeys();
     }
   }
 
@@ -1078,9 +927,9 @@ class FlutterBackupImporter extends BackupHelpers {
 
       if (restoredEntries.isNotEmpty) {
         try {
-          await db.customStatement(
-            'UPDATE characters SET gallery_json = ? WHERE char_id = ?',
-            [jsonEncode(restoredEntries), charId],
+          await _restoreRepo.updateCharacterGallery(
+            charId,
+            jsonEncode(restoredEntries),
           );
         } catch (_) {}
       }
@@ -1101,10 +950,7 @@ class FlutterBackupImporter extends BackupHelpers {
             e.key,
             Uint8List.fromList(bytes),
           );
-          await db.customStatement(
-            'UPDATE characters SET avatar_path = ? WHERE char_id = ?',
-            [savedPath, e.key],
-          );
+          await _restoreRepo.updateCharacterAvatar(e.key, savedPath);
         } catch (_) {}
       }
     }
@@ -1120,10 +966,7 @@ class FlutterBackupImporter extends BackupHelpers {
             e.key,
             Uint8List.fromList(bytes),
           );
-          await db.customStatement(
-            'UPDATE personas SET avatar_path = ? WHERE persona_id = ?',
-            [savedPath, e.key],
-          );
+          await _restoreRepo.updatePersonaAvatar(e.key, savedPath);
         } catch (_) {}
       }
     }
@@ -1141,15 +984,9 @@ class FlutterBackupImporter extends BackupHelpers {
         if (bytes == null) continue;
         final savedPath = await imageStorage.saveAvatar(base, bytes);
         if (f.name.startsWith('avatars/characters/') || !f.name.contains('/')) {
-          await db.customStatement(
-            'UPDATE characters SET avatar_path = ? WHERE char_id = ?',
-            [savedPath, base],
-          );
+          await _restoreRepo.updateCharacterAvatar(base, savedPath);
         } else if (f.name.startsWith('avatars/personas/')) {
-          await db.customStatement(
-            'UPDATE personas SET avatar_path = ? WHERE persona_id = ?',
-            [savedPath, base],
-          );
+          await _restoreRepo.updatePersonaAvatar(base, savedPath);
         }
       } catch (_) {}
     }
@@ -1186,10 +1023,7 @@ class FlutterBackupImporter extends BackupHelpers {
     }
     for (final e in grouped.entries) {
       try {
-        await db.customStatement(
-          'UPDATE characters SET gallery_json = ? WHERE char_id = ?',
-          [jsonEncode(e.value), e.key],
-        );
+        await _restoreRepo.updateCharacterGallery(e.key, jsonEncode(e.value));
       } catch (_) {}
     }
   }
