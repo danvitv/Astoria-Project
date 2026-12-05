@@ -14,8 +14,7 @@ import '../../../core/llm/native_saved_connection_source.dart';
 import '../../../core/llm/generation_phase.dart';
 import '../../../core/llm/history_assembler.dart';
 import '../../../core/llm/history_trim.dart';
-import '../../../core/llm/prompt_isolate.dart';
-import '../../../core/llm/prompt/ordinary_prompt_history_cursor.dart';
+import '../../../core/llm/prompt/ordinary_generation_prompt.dart';
 import '../../../core/llm/prompt/main_model_context_snapshot.dart';
 import '../../../core/llm/prompt/exact_lorebook_manifest.dart';
 import '../../../core/llm/studio/studio_stream_interceptor.dart';
@@ -47,7 +46,7 @@ import '../../../core/utils/error_format.dart';
 import '../../../core/utils/cast_helpers.dart';
 import '../../../core/utils/time_helpers.dart';
 import 'studio_writer_pending.dart';
-import '../../../core/llm/tokenizer.dart';
+import '../../../core/llm/tokenizer.dart' show estimateTokens;
 import '../../../core/llm/studio_turn_config_snapshot.dart';
 import '../../../core/state/studio_turn_config_resolver.dart';
 import '../../../core/state/studio_regex_provider.dart';
@@ -395,50 +394,22 @@ class StreamGenerationService {
           continueTargetId == null &&
           !studioFinalOnly &&
           session.messages.lastOrNull?.role == 'user';
-      final cursorDb = cursorOrdinarySendPromptEnabled && ordinarySend
-          ? _ref.read(appDbProvider)
-          : null;
-      final cursor = cursorDb == null
-          ? null
-          : OrdinaryPromptHistoryCursor.forAppend(
-              database: cursorDb,
-              session: session,
-              ownsSource: () =>
-                  !_isAborted() &&
-                  !cancelToken.isCancelled &&
-                  identical(_ref.read(appDbProvider), cursorDb),
-            );
-      final useO200k = o200kBaseLoaded;
-      final cursorRead = await cursor?.preparePromptRead(
-        finalPayload,
-        useO200k: useO200k,
+      final promptSource = await OrdinaryGenerationPrompt.prepare(
+        ordinarySend: ordinarySend,
+        session: session,
+        payload: finalPayload,
+        readDatabase: () => _ref.read(appDbProvider),
+        ownsTurn: () => !_isAborted() && !cancelToken.isCancelled,
       );
-      final cursorHistory = cursorRead?.plain;
-      final rawCursorHistory = cursorRead?.raw;
       if (_isAborted() || cancelToken.isCancelled) {
         return currentState.copyWith(isGenerating: false);
       }
-      Future<void> ensureCursorCurrent() async {
-        if ((cursorHistory != null || rawCursorHistory != null) &&
-            !await cursor!.isCurrent()) {
-          throw const PromptBuildStaleException(
-            'Chat history changed while preparing the request.',
-          );
-        }
-      }
 
       final promptResult = studioConfig == null
-          ? await buildPromptInIsolate(
+          ? await OrdinaryGenerationPrompt.build(
               finalPayload,
-              debugLabel: 'generation',
-              boundedOrdinaryHistory:
-                  boundedOrdinarySendPromptEnabled && ordinarySend,
-              cursorPlan: cursorHistory == null
-                  ? null
-                  : (history: cursorHistory, useO200k: useO200k),
-              rawCursorPlan: rawCursorHistory == null
-                  ? null
-                  : (raw: rawCursorHistory, useO200k: useO200k),
+              ordinarySend: ordinarySend,
+              source: promptSource,
             )
           : _studioCompatibilityResult(finalStudioContext!);
       timing('prompt result');
@@ -468,8 +439,8 @@ class StreamGenerationService {
         selection: inputs.memorySelection,
         triggered: promptResult.triggeredMemories,
       );
-      if (cursorHistory != null || rawCursorHistory != null) {
-        await ensureCursorCurrent();
+      if (promptSource != null) {
+        await promptSource.ensureCurrent();
       }
       if (_isAborted()) {
         return ChatState(
@@ -1058,8 +1029,8 @@ class StreamGenerationService {
         selection: inputs.memorySelection,
         triggered: promptResult.triggeredMemories,
       );
-      if (cursorHistory != null || rawCursorHistory != null) {
-        await ensureCursorCurrent();
+      if (promptSource != null) {
+        await promptSource.ensureCurrent();
       }
       if (_isAborted()) {
         throw const PromptBuildStaleException('Generation cancelled.');
