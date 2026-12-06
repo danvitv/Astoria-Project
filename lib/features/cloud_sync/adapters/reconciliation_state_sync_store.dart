@@ -514,8 +514,19 @@ class ReconciliationStateSyncStore
       throw StateError('Cannot resolve reconciliation chains without chat');
     }
     final messageIds = messages.map((message) => message.id).toList();
-    final localHead = localVisible.last;
-    final incomingHead = incomingVisible.last;
+    return _chooseDivergentRunHead(
+      messageIds: messageIds,
+      localHead: localVisible.last,
+      incomingHead: incomingVisible.last,
+    );
+  }
+
+  /// Prefer coverage of the current transcript, then use a stable tie break.
+  static _RunMergeDecision _chooseDivergentRunHead({
+    required List<String> messageIds,
+    required LedgerReconciliationSuccessfulRunRow localHead,
+    required LedgerReconciliationSuccessfulRunRow incomingHead,
+  }) {
     final localEndpoint = messageIds.indexOf(localHead.endMessageId);
     final incomingEndpoint = messageIds.indexOf(incomingHead.endMessageId);
     if (localEndpoint < 0 && incomingEndpoint >= 0) {
