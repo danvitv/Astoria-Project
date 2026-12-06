@@ -39,6 +39,15 @@ final class NativeToolSession {
   bool _started = false;
   bool _expired = false;
   int _round = 0;
+  static int _nextTraceSession = 0;
+  static final _traceHasher = Hmac(sha256, _newTraceKey());
+  late final int _traceSession = ++_nextTraceSession;
+
+  static List<int> _newTraceKey() {
+    final random = Random.secure();
+    return List.generate(32, (_) => random.nextInt(256));
+  }
+
   int _callCount = 0;
   ProviderTokenUsage? _reportedUsage;
   Object? _legacyAbsence;
@@ -254,9 +263,44 @@ final class NativeToolSession {
               _check();
               _ntFail(NativeToolReason.denied);
             }
+            if (LlmRequestDump.enabled) {
+              try {
+                String fingerprint(Object? value) => _traceHasher
+                    .convert(utf8.encode(jsonEncode(value)))
+                    .toString();
+                LlmRequestDump.recordToolTrace({
+                  'kind': 'native_tool_request',
+                  'run': _traceSession,
+                  'round': _round + 1,
+                  'protocol': protocol.name,
+                  'routeHash': fingerprint(route.endpoint.toString()),
+                  'fields': body.map(
+                    (key, value) => MapEntry(
+                      key,
+                      value is List
+                          ? value.map(fingerprint).toList()
+                          : fingerprint(value),
+                    ),
+                  ),
+                });
+              } catch (_) {
+                // Diagnostics must not change the provider outcome.
+              }
+            }
             final raw = await _awaitOwned(job.pending!);
             _check();
             _reportedUsage = _toolUsage(protocol, raw);
+            if (LlmRequestDump.enabled) {
+              LlmRequestDump.recordToolTrace({
+                'kind': 'native_tool_usage',
+                'run': _traceSession,
+                'round': _round + 1,
+                'inputTokens': _reportedUsage?.inputTokens,
+                'cachedInputTokens': _reportedUsage?.cachedInputTokens,
+                'cacheCreationInputTokens':
+                    _reportedUsage?.cacheCreationInputTokens,
+              });
+            }
             final decoded = _decodeToolResponse(
               protocol,
               raw,

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 
 import '../../credentials/native_provider_credentials.dart';
@@ -9,6 +11,7 @@ import '../../credentials/secret_redactor.dart';
 import '../../models/api_config.dart';
 import '../converters/reasoning_effort.dart';
 import '../converters/thinking_budget.dart';
+import 'llm_request_dump.dart';
 import 'native_tool_types.dart';
 
 export 'native_tool_types.dart';

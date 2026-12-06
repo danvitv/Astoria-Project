@@ -9,25 +9,24 @@ import 'chat_transport.dart';
 import 'chat_transport_request.dart';
 import 'llm_request_capture.dart';
 
-/// Debug-only dump of every outgoing LLM request payload.
+/// Opt-in local dump of requests before provider-specific encoding.
 ///
 /// Writes one JSON object per line (JSONL) to a temp file so all LLM calls
 /// made while answering a single chat turn — studio shards, the main model,
 /// the post-cleaner factchecker + cleaner passes, and the agentic-memory
 /// writer — can be inspected after the fact.
 ///
-/// Toggle with [enabled]. When off, [LoggingChatTransport] delegates with zero
-/// overhead. This is a diagnostics aid, NOT a production logging facility:
-/// the dump contains full prompts and is overwritten on app start.
+/// Enable with `--dart-define=GLAZE_LLM_REQUEST_DUMP=true`. The dump may
+/// contain private prompts and is overwritten on the first write in each run.
 class LlmRequestDump {
   LlmRequestDump._();
 
-  /// Master switch. Flip to `true` to enable dumping for diagnostics.
-  static bool enabled = false;
+  static bool enabled = const bool.fromEnvironment('GLAZE_LLM_REQUEST_DUMP');
 
   /// Absolute path of the dump file. Defaults to the OS temp dir.
-  static String filePath =
-      '${Directory.systemTemp.path}${Platform.pathSeparator}glaze_llm_dump.jsonl';
+  static String filePath = const String.fromEnvironment(
+    'GLAZE_LLM_REQUEST_DUMP_PATH',
+  );
 
   static bool _truncatedThisSession = false;
 
@@ -51,13 +50,33 @@ class LlmRequestDump {
       });
     }
 
+    _writeLine(line);
+  }
+
+  static void _writeLine(String line) {
     _chain = _chain.then((_) => _append(line)).catchError((Object e) {
       debugPrint('[LlmRequestDump] write failed: $e');
     });
   }
 
+  /// Metadata-only diagnostics for the private tool transport.
+  static void recordToolTrace(Map<String, Object?> trace) {
+    if (!enabled) return;
+    try {
+      _writeLine(
+        jsonEncode({'ts': DateTime.now().toUtc().toIso8601String(), ...trace}),
+      );
+    } catch (_) {
+      // The private tool transport must not fail because of diagnostics.
+    }
+  }
+
   static Future<void> _append(String line) async {
-    final file = File(filePath);
+    final file = File(
+      filePath.isNotEmpty
+          ? filePath
+          : '${Directory.systemTemp.path}${Platform.pathSeparator}glaze_llm_dump.jsonl',
+    );
     final mode = _truncatedThisSession ? FileMode.append : FileMode.write;
     _truncatedThisSession = true;
     await file.writeAsString('$line\n', mode: mode, flush: true);
