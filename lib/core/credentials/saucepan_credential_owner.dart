@@ -23,12 +23,10 @@ final class SaucepanCredentialAccount {
 /// Saucepan-only trusted custody. No LLM broker/purpose or model-facing reader.
 final class SaucepanCredentialOwner {
   SaucepanCredentialOwner({
-    required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._vault,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
-  }) : _vault = vault,
-       _redaction = redaction,
-       _originalPreferences = originalPreferences,
+  }) : _originalPreferences = originalPreferences,
        _preferencesOwner = _capturePreferencesOwner(),
        _legacy = SaucepanLegacyCredentialSource(originalPreferences);
 

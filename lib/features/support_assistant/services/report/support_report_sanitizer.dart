@@ -86,8 +86,9 @@ final class SupportReportSanitizer {
             (aliases[key] ??= []).add(name);
           }
         }
-        if (aliases.values.any((names) => names.length != 1))
+        if (aliases.values.any((names) => names.length != 1)) {
           return <String, Object?>{};
+        }
         if (aliases.containsKey('value')) {
           final name = aliases['name']?.single;
           final discriminator = name == null ? null : current[name];

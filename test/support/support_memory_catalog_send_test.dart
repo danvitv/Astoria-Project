@@ -176,8 +176,9 @@ void main() {
       final unsubscribe = f.mutations.subscribe((change) {
         if (nested ||
             change.phase != ChatSourceMutationPhase.began ||
-            change.sessionId != MemoryCatalogSendFixture.target)
+            change.sessionId != MemoryCatalogSendFixture.target) {
           return;
+        }
         nested = true;
         f.mutations.beginMutation(sessionId: MemoryCatalogSendFixture.target)();
       });
@@ -270,13 +271,15 @@ void main() {
       final release = Completer<void>();
       Future<bool>? queued;
       native.primitive.afterEncrypt = (aad) async {
-        if (aad.contains('workspace-permissions-global-v1'))
+        if (aad.contains('workspace-permissions-global-v1')) {
           await release.future;
+        }
       };
       native.primitive.beforeDecrypt = (_) async {
         if (queued != null ||
-            f.confirmation.last?.context.nativeDomainCustody == null)
+            f.confirmation.last?.context.nativeDomainCustody == null) {
           return;
+        }
         queued = controller.setGrant(
           review!,
           SupportPermission.confirmedConnectionTests,

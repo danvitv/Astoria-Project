@@ -103,8 +103,9 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
           (model) =>
               _publicRoutmyText(model.id) && _publicRoutmyText(model.name),
         )) {
-      if (mounted)
+      if (mounted) {
         setState(() => _connectionError = 'Image model selection unavailable');
+      }
       return;
     }
     final displayedNovelAiBefore = _displayNovelAi(_settings.novelai);
@@ -287,14 +288,16 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
     ref.listen(imageNaisteraAuthProvider, (previous, next) {
       if (_settings.apiType == ImageGenApiType.naistera &&
           (previous?.value?.revision != next.value?.revision ||
-              previous?.value?.unavailable != next.value?.unavailable))
+              previous?.value?.unavailable != next.value?.unavailable)) {
         _invalidateRoutmyAuth();
+      }
     });
     ref.listen(imageNovelAiAuthProvider, (previous, next) {
       if (_settings.apiType == ImageGenApiType.novelai &&
           (previous?.value?.revision != next.value?.revision ||
-              previous?.value?.unavailable != next.value?.unavailable))
+              previous?.value?.unavailable != next.value?.unavailable)) {
         _invalidateRoutmyAuth();
+      }
     });
     ref.listen(imageOpenRouterAuthProvider, (previous, next) {
       if (_settings.apiType == ImageGenApiType.openrouter &&
@@ -820,8 +823,9 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
     final epoch = _connectionEpoch;
     final current = ref.read(imageRoutmyCredentialOwnerProvider).captureGuard();
     final catalog = await _connectionService.fetchRoutmyModels(settings);
-    if (!mounted || !current() || epoch != _connectionEpoch || catalog.isEmpty)
+    if (!mounted || !current() || epoch != _connectionEpoch || catalog.isEmpty) {
       return const [];
+    }
     final publicCatalog = catalog
         .where(
           (model) =>
@@ -951,8 +955,9 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
         onSelected: (model) {
           if (!current() ||
               _settings.apiType != provider ||
-              !publicSelection(model))
+              !publicSelection(model)) {
             return;
+          }
           _applyModel(model);
         },
         isPublicText: naistera ? publicSelection : publicText,

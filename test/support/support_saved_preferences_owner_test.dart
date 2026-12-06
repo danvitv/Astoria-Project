@@ -104,8 +104,9 @@ void main() {
             tracked.store,
             'memorySettings',
           )!;
-          if (uncertain)
+          if (uncertain) {
             owner.acknowledge(tracked.store, 'memorySettings', false);
+          }
           expect(admission.finishUnstarted(), isNull);
           expect(admission.current, isFalse);
           expect(original.current, isFalse);

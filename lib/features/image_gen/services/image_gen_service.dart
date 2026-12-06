@@ -137,8 +137,9 @@ class ImageGenService {
     if (!settings.enabled) {
       currentText = ImageTagMarkup.replaceAllImageGenTagsWithDisabled(text);
       final disabledText = publicationText();
-      if (!publicationDenied && disabledText != text)
+      if (!publicationDenied && disabledText != text) {
         onUpdate?.call(disabledText);
+      }
       return disabledText;
     }
 
@@ -178,8 +179,9 @@ class ImageGenService {
               settings.apiType == ImageGenApiType.naistera) &&
           (!errors.messageErrorsAreCurrent(safe) ||
               settings.apiType == ImageGenApiType.naistera &&
-                  !errors.naisteraTextIsCurrent(safe)))
+                  !errors.naisteraTextIsCurrent(safe))) {
         return;
+      }
       currentText = safe;
       onUpdate?.call(currentText);
     }
@@ -278,21 +280,25 @@ class ImageGenService {
         instructionNegativePrompt: instruction['negative_prompt'] as String?,
         cancelToken: cancelToken,
       );
-      if (cancelToken?.isCancelled == true || !ownsPublication())
+      if (cancelToken?.isCancelled == true || !ownsPublication()) {
         return _ImageOutcome.cancelled();
+      }
       if (settings.apiType == ImageGenApiType.naistera &&
-          !NaisteraImageProvider.nativeJsonIsPublic(instruction, publicPath!))
+          !NaisteraImageProvider.nativeJsonIsPublic(instruction, publicPath!)) {
         return _ImageOutcome.cancelled();
+      }
       if (imageBytes.isEmpty) {
         return _ImageOutcome.failure('Provider returned no image data');
       }
 
       final savedPath = await _saveGeneratedImage(imageBytes);
-      if (cancelToken?.isCancelled == true || !ownsPublication())
+      if (cancelToken?.isCancelled == true || !ownsPublication()) {
         return _ImageOutcome.cancelled();
+      }
       if (settings.apiType == ImageGenApiType.naistera &&
-          !NaisteraImageProvider.nativeJsonIsPublic(instruction, publicPath!))
+          !NaisteraImageProvider.nativeJsonIsPublic(instruction, publicPath!)) {
         return _ImageOutcome.cancelled();
+      }
       if ((settings.apiType == ImageGenApiType.openrouter ||
               settings.apiType == ImageGenApiType.novelai ||
               settings.apiType == ImageGenApiType.naistera) &&
@@ -304,8 +310,9 @@ class ImageGenService {
       if (CancelToken.isCancel(e)) return _ImageOutcome.cancelled();
       return _ImageOutcome.failure(_formatError(e));
     } catch (e) {
-      if (cancelToken?.isCancelled == true || !ownsPublication())
+      if (cancelToken?.isCancelled == true || !ownsPublication()) {
         return _ImageOutcome.cancelled();
+      }
       return _ImageOutcome.failure(_formatErrorString(e.toString()));
     }
   }
@@ -339,8 +346,9 @@ class ImageGenService {
         ? _naistera?.capturePublicTextGuard()
         : null;
     if (isNaistera &&
-        settings.styles.length + settings.references.length > 8192)
+        settings.styles.length + settings.references.length > 8192) {
       throw StateError('Naistera image operation unavailable');
+    }
     final originalInput = isNaistera
         ? <String, Object?>{
             'model': settings.naisteraModel,
@@ -528,8 +536,8 @@ class ImageGenErrorSanitizer {
     ImageOpenRouterCredentialOwner? openrouterCredentials,
     ImageNovelAiCredentialOwner? novelaiCredentials,
     ImageNaisteraCredentialOwner? naisteraCredentials,
-    bool Function()? checkResults,
-    bool Function()? checkNaisteraResults,
+    this._checkResults,
+    this._checkNaisteraResults,
   }) : _originalSink = activeErrorRedactor ?? _defaultRedactor,
        _originalCoverage = routmyCredentials?.capturePublicTextGuard(),
        _originalOpenRouterCoverage = openrouterCredentials
@@ -541,9 +549,7 @@ class ImageGenErrorSanitizer {
          openrouterCredentials,
          novelaiCredentials,
          naisteraCredentials,
-       ),
-       _checkResults = checkResults,
-       _checkNaisteraResults = checkNaisteraResults;
+       );
 
   static final _defaultRedactor = SecretRedactor();
   static final _errorStarts = RegExp(r'\[IMG:ERROR:\{');
@@ -571,8 +577,9 @@ class ImageGenErrorSanitizer {
     final originalNaistera = naistera?.capturePublicTextGuard(url: true);
     if (originalOpenRouter == null &&
         originalNovelAi == null &&
-        originalNaistera == null)
+        originalNaistera == null) {
       return null;
+    }
     return (value) =>
         (originalOpenRouter?.call(value) ?? true) &&
         (originalNovelAi?.call(value) ?? true) &&
@@ -675,8 +682,9 @@ class ImageGenErrorSanitizer {
           // Keep the existing diagnostic-detail redaction exception, not an
           // exception for unknown carried fields, keys or nested metadata.
           'error': 'Image error details unavailable',
-        }, _publicResults!))
+        }, _publicResults!)) {
       return false;
+    }
     if (!wholeIsPublic) {
       final error = payload['error'];
       // Diagnostic details may be redacted, but that exception must not
@@ -746,8 +754,9 @@ class ImageGenErrorSanitizer {
     projected = projected.replaceAllMapped(_imageElements, (match) {
       final element = match.group(0)!;
       if (!element.toLowerCase().contains('data-iig') ||
-          _elementIsCurrent(element))
+          _elementIsCurrent(element)) {
         return element;
+      }
       final attributes = ImageTagMarkup.decodedImageElementAttributes(element);
       return _unavailableBlock(attributes[ImageTagMarkup.instructionAttribute]);
     });
@@ -761,8 +770,9 @@ class ImageGenErrorSanitizer {
     // Pending regenerations can also carry earlier result variants.
     for (final tag in ImageTagMarkup.scanPendingTags(projected).reversed) {
       if ((!tag.payload.startsWith('@') && _originalNaisteraCoverage == null) ||
-          _publicResults!(tag.payload))
+          _publicResults!(tag.payload)) {
         continue;
+      }
       final instruction = ImageBlockPayload.parsePending(
         tag.payload,
       ).instruction;
@@ -797,12 +807,15 @@ class ImageGenErrorSanitizer {
     // The owner's guard includes its captured and currently injected policies.
     // If their coverage differs from the global sink, discard the whole detail.
     if (_originalCoverage?.call(safe) == false) return SecretRedactor.removed;
-    if (_originalOpenRouterCoverage?.call(safe) == false)
+    if (_originalOpenRouterCoverage?.call(safe) == false) {
       return SecretRedactor.removed;
-    if (_originalNovelAiCoverage?.call(safe) == false)
+    }
+    if (_originalNovelAiCoverage?.call(safe) == false) {
       return SecretRedactor.removed;
-    if (_originalNaisteraCoverage?.call(safe) == false)
+    }
+    if (_originalNaisteraCoverage?.call(safe) == false) {
       return SecretRedactor.removed;
+    }
     return safe.length > 200 ? SecretRedactor.limited : safe;
   }
 
@@ -839,8 +852,9 @@ class ImageGenErrorSanitizer {
 
   bool messageErrorsAreCurrent(String content) {
     if (_checkNaisteraResults?.call() == true &&
-        _originalNaisteraCoverage?.call(content) == false)
+        _originalNaisteraCoverage?.call(content) == false) {
       return false;
+    }
     if (_checksResults) {
       // Whole original result payload/element before the display codec can split
       // a path, choose a variant, or decode the instruction. Denial only: never
@@ -851,8 +865,9 @@ class ImageGenErrorSanitizer {
       for (final match in _imageElements.allMatches(content)) {
         final element = match.group(0)!;
         if (element.toLowerCase().contains('data-iig') &&
-            !_elementIsCurrent(element))
+            !_elementIsCurrent(element)) {
           return false;
+        }
       }
       for (final tag in ImageTagMarkup.scanPendingTags(content)) {
         if (tag.payload.startsWith('@') && !_publicResults!(tag.payload)) {
@@ -874,8 +889,9 @@ class ImageGenErrorSanitizer {
                   original,
                   payload,
                   wholeIsPublic: wholeIsPublic,
-                )))
+                ))) {
           return false;
+        }
       } catch (_) {
         return false;
       }
@@ -918,10 +934,11 @@ class ImageGenErrorSanitizer {
     // custom object or oversized tree just to manufacture a display fallback.
     if (!NaisteraImageProvider.isNativeJsonTree(message)) return unavailable();
     Object? project(Object? value) {
-      if (value is String)
+      if (value is String) {
         return _originalNaisteraCoverage?.call(value) == false
             ? 'Image result unavailable'
             : value;
+      }
       if (value is List) {
         final projected = value.map(project).toList();
         return !NaisteraImageProvider.nativeJsonIsPublic(

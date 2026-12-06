@@ -95,8 +95,9 @@ final class ImageNaisteraLegacySource {
               ? prefs.get('gz_imggen_naistera_model')
               : null)
         : root['naisteraModel'];
-    if (raw != null && raw is! String)
+    if (raw != null && raw is! String) {
       throw const CredentialVaultAdmissionDenied();
+    }
     return raw as String? ?? 'grok';
   }
 

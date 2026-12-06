@@ -5,8 +5,9 @@ extension _MemorySetupGlobals on MemorySetupService {
     if (!current || _target == null || !await _fresh()) return const [];
     final revision = connections.revision;
     final rows = await loadConnectionMetadata(() => current);
-    if (!current || !connections.isStable || connections.revision != revision)
+    if (!current || !connections.isStable || connections.revision != revision) {
       return const [];
+    }
     _metadata = List.unmodifiable(rows);
     // Original native saved config + protected credential metadata, not a key
     // pasted into a wizard answer. Purpose admission remains the real generator's.
@@ -36,13 +37,15 @@ extension _MemorySetupGlobals on MemorySetupService {
           : Map<String, dynamic>.from(jsonDecode(raw) as Map);
       if (scope == MemorySetupScope.draftConnection &&
           raw != null &&
-          !root.containsKey('studioAgent'))
+          !root.containsKey('studioAgent')) {
         return null;
+      }
       // Legacy flat pipeline needs a real migration owner; never normalize it here.
       if (scope == MemorySetupScope.draftConnection &&
           root['memoryBookApi'] != null &&
-          root['memoryBookApi'] is! Map)
+          root['memoryBookApi'] is! Map) {
         return null;
+      }
       return root;
     } catch (_) {
       return null;
@@ -72,8 +75,9 @@ extension _MemorySetupGlobals on MemorySetupService {
     MemorySetupScope scope,
   ) async {
     final prefs = preferences, checkpoint = _checkpoint, intent = ++_intent;
-    if (prefs == null || !_sourceCurrent(checkpoint) || !prefs.store.current)
+    if (prefs == null || !_sourceCurrent(checkpoint) || !prefs.store.current) {
       return null;
+    }
     final key = scope == MemorySetupScope.automation
         ? 'memorySettings'
         : 'pipelineSettings';
@@ -84,8 +88,9 @@ extension _MemorySetupGlobals on MemorySetupService {
         !_sourceCurrent(checkpoint) ||
         !lease.current ||
         intent != _intent ||
-        prefs.getString(key) != raw)
+        prefs.getString(key) != raw) {
       return null;
+    }
     final root = _rawDocument(raw, scope);
     if (root == null) return null;
     final slot = _slot(root, scope);
@@ -102,8 +107,9 @@ extension _MemorySetupGlobals on MemorySetupService {
       if (choice._id.isNotEmpty &&
           !_metadata.any(
             (m) => m.connectionId == choice._id && m.mode != 'embedding',
-          ))
+          )) {
         return null;
+      }
       proposed = {
         'generationSource': 'current',
         'apiConfigId': choice._id,
@@ -112,8 +118,9 @@ extension _MemorySetupGlobals on MemorySetupService {
     }
     final changed = <String, Object?>{};
     for (final e in proposed.entries) {
-      if (!slot.containsKey(e.key) || slot[e.key] != e.value)
+      if (!slot.containsKey(e.key) || slot[e.key] != e.value) {
         changed[e.key] = e.value;
+      }
     }
     if (changed.isEmpty) return null;
     final before = _snapshot(slot, changed.keys);
@@ -130,8 +137,9 @@ extension _MemorySetupGlobals on MemorySetupService {
       'store': key,
       'fields': after,
     };
-    if (_evidence(beforePlan) == null || _evidence(afterPlan) == null)
+    if (_evidence(beforePlan) == null || _evidence(afterPlan) == null) {
       return null;
+    }
     final global = _MemorySetupGlobal(
       key,
       raw,
@@ -171,8 +179,9 @@ extension _MemorySetupGlobals on MemorySetupService {
       final root = _rawDocument(g.raw, r.scope);
       if (root == null) return MemorySetupResult.refused;
       final slot = _slot(root, r.scope);
-      if (jsonEncode(_snapshot(slot, g.after.keys)) != jsonEncode(g.after))
+      if (jsonEncode(_snapshot(slot, g.after.keys)) != jsonEncode(g.after)) {
         return MemorySetupResult.refused;
+      }
       for (final e in g.before.entries) {
         final old = e.value! as Map;
         if (old['present'] == true) {
@@ -181,8 +190,9 @@ extension _MemorySetupGlobals on MemorySetupService {
           slot.remove(e.key);
         }
       }
-      if (r.scope == MemorySetupScope.draftConnection)
+      if (r.scope == MemorySetupScope.draftConnection) {
         root['memoryBookApi'] = slot;
+      }
       next = jsonEncode(root);
     }
     SupportMutationReservation? reserved;

@@ -151,7 +151,7 @@ Map<String, String> datacatAccountHeaders(String? token, String? device) {
     'Accept': 'application/json',
     if (datacatClientId.isNotEmpty) 'X-Datacat-Client-Id': datacatClientId,
     if (token != null) 'Authorization': 'Bearer $token',
-    if (device != null) 'X-Datacat-Installation-Id': device,
+    'X-Datacat-Installation-Id': ?device,
   };
 }
 

@@ -46,8 +46,9 @@ final class CustomMemoryDraftPublicationSql extends QueryInterceptor {
     String statement,
     List<Object?> args,
   ) async {
-    if (_isBook(statement))
+    if (_isBook(statement)) {
       writes.add((statement: statement, args: List.of(args)));
+    }
     final count = await super.runInsert(executor, statement, args);
     if (_isBook(statement)) await afterWrite?.call();
     return count;
@@ -59,8 +60,9 @@ final class CustomMemoryDraftPublicationSql extends QueryInterceptor {
     String statement,
     List<Object?> args,
   ) async {
-    if (_isBook(statement))
+    if (_isBook(statement)) {
       writes.add((statement: statement, args: List.of(args)));
+    }
     final count = await super.runUpdate(executor, statement, args);
     if (_isBook(statement)) await afterWrite?.call();
     return count;

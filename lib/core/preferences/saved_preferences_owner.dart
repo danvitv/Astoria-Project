@@ -150,8 +150,9 @@ final class SavedPreferencesOwner {
         !identical(expected.store, store) ||
         !expected.current ||
         expected.revisions.length != 1 ||
-        !expected.revisions.containsKey(key))
+        !expected.revisions.containsKey(key)) {
       return null;
+    }
     final intent = begin([key]);
     return SavedPreferencesConditionalWrite._(
       this,
@@ -208,8 +209,9 @@ final class SavedPreferencesConditionalWrite {
         !store.current ||
         owner._revisions[key] != _revision + 1 ||
         owner._pending[key] != 0 ||
-        store._uncertain.contains(key))
+        store._uncertain.contains(key)) {
       return null;
+    }
     return SavedPreferencesLease._(
       owner,
       store,

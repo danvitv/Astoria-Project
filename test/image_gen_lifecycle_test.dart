@@ -256,7 +256,7 @@ class _SettledNativeErrorService extends ImageGenService {
 
 // Gate the return of an actual committed repository mutation, not a fake row.
 class _CommittedImageRepo extends ChatRepo {
-  _CommittedImageRepo(AppDatabase db) : super(db);
+  _CommittedImageRepo(super.db);
   final mutationEntered = Completer<void>();
   final committed = Completer<void>();
   final release = Completer<void>();
@@ -283,8 +283,7 @@ class _CommittedImageRepo extends ChatRepo {
 
 // Observe the existing native block completion, never replace its write/read.
 class _ObservedImageBlockRepo extends InfoBlocksRepository {
-  _ObservedImageBlockRepo(AppDatabase db, {this.holdReturn = false})
-    : super(db);
+  _ObservedImageBlockRepo(super.db, {this.holdReturn = false});
   final bool holdReturn;
   int completionCalls = 0;
   final completionEntered = Completer<void>();
@@ -817,7 +816,7 @@ void main() {
       );
     }
 
-    for (final originalPolicy in [true, false])
+    for (final originalPolicy in [true, false]) {
       test(
         'Naistera whole stored raw JSON metadata disabled denial is ephemeral, not a DB/cache replacement (original=$originalPolicy)',
         () async {
@@ -940,6 +939,7 @@ void main() {
           expect(updates.last.isGeneratingImage, isFalse);
         },
       );
+    }
 
     for (final privateMember in ['public control', 'lorebook', 'memory']) {
       test(
@@ -1156,10 +1156,12 @@ void main() {
           final transactionEntered = Completer<void>(),
               releaseTransaction = Completer<void>();
           addTearDown(() async {
-            if (!progressService.releaseFirst.isCompleted)
+            if (!progressService.releaseFirst.isCompleted) {
               progressService.releaseFirst.complete();
-            if (!completedService.release.isCompleted)
+            }
+            if (!completedService.release.isCompleted) {
               completedService.release.complete();
+            }
             if (!releaseTransaction.isCompleted) releaseTransaction.complete();
             if (!gatedRepo.release.isCompleted) gatedRepo.release.complete();
             container.dispose();
@@ -1597,8 +1599,9 @@ void main() {
                 ],
               );
               addTearDown(() async {
-                if (!service.releaseFirst.isCompleted)
+                if (!service.releaseFirst.isCompleted) {
                   service.releaseFirst.complete();
+                }
                 container.dispose();
                 await db.close();
               });
@@ -1656,7 +1659,7 @@ void main() {
         }
       }
     }
-    for (final imageType in [ImageGenApiType.novelai, ImageGenApiType.naistera])
+    for (final imageType in [ImageGenApiType.novelai, ImageGenApiType.naistera]) {
       test(
         '${imageType.name} actual block renderer returns typed denial for retained error instruction without completion',
         () async {
@@ -1781,6 +1784,7 @@ void main() {
           );
         },
       );
+    }
 
     for (final imageType in [
       ImageGenApiType.novelai,
@@ -1943,10 +1947,11 @@ void main() {
           ).encodePending();
           final text = 'Keep prose. [IMG:GEN:$instruction]';
           final originalGuard = openRouterOwner.captureGuard();
-          if (latePolicy)
+          if (latePolicy) {
             activateCurrent(alias);
-          else
+          } else {
             originalRedaction.registerSecret(alias);
+          }
           final service = _SettledNativeErrorService.openRouter(
             openRouterOwner,
           );
@@ -2055,10 +2060,11 @@ void main() {
             (await repo.getById(original.id))!.toJson(),
           );
           await container.read(imageGenSettingsProvider.future);
-          if (latePolicy)
+          if (latePolicy) {
             activateCurrent(alias);
-          else
+          } else {
             originalRedaction.registerSecret(alias);
+          }
           await container.read(process);
           expect(updates, isNotEmpty);
           for (final update in updates) {
@@ -2171,8 +2177,9 @@ void main() {
               ],
             );
             addTearDown(() async {
-              if (!service.releaseFirst.isCompleted)
+              if (!service.releaseFirst.isCompleted) {
                 service.releaseFirst.complete();
+              }
               container.dispose();
               await db.close();
             });
@@ -2300,8 +2307,9 @@ void main() {
           final updates = <String>[];
           var denials = 0;
           addTearDown(() {
-            if (!service.releaseFirst.isCompleted)
+            if (!service.releaseFirst.isCompleted) {
               service.releaseFirst.complete();
+            }
           });
           final result = service.processMessageImages(
             text: text,
@@ -2478,10 +2486,12 @@ void main() {
                 ],
               );
               addTearDown(() async {
-                if (!nativeService.releaseFirst.isCompleted)
+                if (!nativeService.releaseFirst.isCompleted) {
                   nativeService.releaseFirst.complete();
-                if (!successfulService.release.isCompleted)
+                }
+                if (!successfulService.release.isCompleted) {
                   successfulService.release.complete();
+                }
                 container.dispose();
                 await db.close();
               });
@@ -2559,8 +2569,9 @@ void main() {
                   expect(durable.content, contains(oldResult));
                 }
                 expect(updates.last.single.content, durable.content);
-                if (caller == 'generated handler')
+                if (caller == 'generated handler') {
                   expect(result!.content, durable.content);
+                }
               }
             },
           );
@@ -2721,9 +2732,9 @@ void main() {
               );
             }
             activateCurrent(alias);
-            if (afterCommit)
+            if (afterCommit) {
               repo.release.complete();
-            else {
+            } else {
               release.complete();
               await blocked;
             }
@@ -2795,8 +2806,9 @@ void main() {
           ],
         );
         addTearDown(() async {
-          if (!service.releaseFirst.isCompleted)
+          if (!service.releaseFirst.isCompleted) {
             service.releaseFirst.complete();
+          }
           container.dispose();
           await db.close();
         });
@@ -2840,8 +2852,9 @@ void main() {
           final updates = <String>[];
           final errors = <String>[];
           addTearDown(() {
-            if (!service.releaseFirst.isCompleted)
+            if (!service.releaseFirst.isCompleted) {
               service.releaseFirst.complete();
+            }
           });
           final pending = service.processMessageImages(
             text: '[IMG:GEN:{"prompt":"first"}] [IMG:GEN:{"prompt":"second"}]',
@@ -2991,10 +3004,12 @@ void main() {
               final releaseTransaction = Completer<void>();
               addTearDown(() async {
                 if (!service.release.isCompleted) service.release.complete();
-                if (!releaseTransaction.isCompleted)
+                if (!releaseTransaction.isCompleted) {
                   releaseTransaction.complete();
-                if (!gatedRepo.release.isCompleted)
+                }
+                if (!gatedRepo.release.isCompleted) {
                   gatedRepo.release.complete();
+                }
                 container.dispose();
                 await db.close();
               });
@@ -3237,10 +3252,12 @@ void main() {
                   releaseTransaction = Completer<void>();
               addTearDown(() async {
                 if (!service.release.isCompleted) service.release.complete();
-                if (!releaseTransaction.isCompleted)
+                if (!releaseTransaction.isCompleted) {
                   releaseTransaction.complete();
-                if (!gatedRepo.release.isCompleted)
+                }
+                if (!gatedRepo.release.isCompleted) {
                   gatedRepo.release.complete();
+                }
                 container.dispose();
                 await db.close();
               });

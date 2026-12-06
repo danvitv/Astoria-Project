@@ -208,8 +208,9 @@ class ImageGenProcessor {
           if (!ownsPublication() || publicationDenied) return;
           if (!errors.messageErrorsAreCurrent(
             errors.sanitizeMessageErrors(updatedText),
-          ))
+          )) {
             return;
+          }
           final updatedSession = _replaceMessage(
             latestSession,
             stableTargetMessageId,
@@ -256,8 +257,9 @@ class ImageGenProcessor {
 
       if (!errors.messageErrorsAreCurrent(
         errors.sanitizeMessageErrors(updatedContent),
-      ))
+      )) {
         return;
+      }
 
       if (_cancelToken?.isCancelled == true) {
         var cancelContent = updatedContent;

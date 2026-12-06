@@ -16,10 +16,9 @@ export 'datacat_account_record.dart' show DatacatCredentialAccount;
 final class DatacatAccountCredentialOwner {
   DatacatAccountCredentialOwner({
     required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
   }) : _vault = vault,
-       _redaction = redaction,
        _admission = _admissions[vault] ??= _DatacatAccountAdmission() {
     _installation = DatacatInstallationOwner(
       vault: vault,
@@ -188,8 +187,9 @@ final class DatacatAccountCredentialOwner {
     final account = await _run(() => _load(epoch));
     _check(epoch);
     if (!account.authenticated) {
-      if (requiredAccount)
+      if (requiredAccount) {
         throw const CredentialVaultException(CredentialVaultFailure.missing);
+      }
       final value = await consume(null, null, account, () => _current(epoch));
       _check(epoch);
       return value;
@@ -275,8 +275,9 @@ final class DatacatAccountCredentialOwner {
     bool current() => _current(epoch) && !(isCancelled?.call() ?? false);
     final account = await _run(() => _load(epoch));
     _check(epoch);
-    if (!current() || account.unavailable)
+    if (!current() || account.unavailable) {
       throw const CredentialVaultAdmissionDenied();
+    }
     final device = await _installation.initialize(current);
     _check(epoch);
     DatacatCredentialAccount? committed;
@@ -293,8 +294,9 @@ final class DatacatAccountCredentialOwner {
       );
       if (!current()) throw const CredentialVaultAdmissionDenied();
     });
-    if (!current() || committed == null)
+    if (!current() || committed == null) {
       throw const CredentialVaultAdmissionDenied();
+    }
     return committed!;
   }
 

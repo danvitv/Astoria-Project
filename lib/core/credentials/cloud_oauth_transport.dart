@@ -59,8 +59,9 @@ final class CloudOAuthRequestScope {
     if (admission == null ||
         !admission.operationSnapshot()() ||
         !issuedRefresh() ||
-        !credential())
+        !credential()) {
       throw const CredentialVaultAdmissionDenied();
+    }
     admission.credential = credential;
     check();
   }

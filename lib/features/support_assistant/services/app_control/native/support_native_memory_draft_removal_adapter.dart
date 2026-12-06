@@ -129,10 +129,12 @@ final class SupportNativeMemoryDraftRemovalAdapter
     Map<String, Object?> arguments,
     SupportAppActionContext context,
   ) {
-    if (action == 'astoria_memory_draft_delete')
+    if (action == 'astoria_memory_draft_delete') {
       return arguments['sessionId'] as String?;
-    if (action != 'astoria_memory_draft_delete_undo' || !context.current)
+    }
+    if (action != 'astoria_memory_draft_delete_undo' || !context.current) {
       return null;
+    }
     final saved = _receipts[arguments['receipt']];
     return saved != null && saved.parent == context.sessionId && saved.current()
         ? saved.receipt.sessionId
@@ -162,8 +164,9 @@ final class SupportNativeMemoryDraftRemovalAdapter
         !definition.accepts(arguments) ||
         !_current ||
         !context.current ||
-        context.domainRoot == null)
+        context.domainRoot == null) {
       return null;
+    }
     if (action == 'astoria_memory_draft_delete_receipts') {
       final offset = arguments['offset'] as int? ?? 0;
       return SupportAppPreparedAction(
@@ -171,8 +174,9 @@ final class SupportNativeMemoryDraftRemovalAdapter
         observation: Object(),
         observationIsCurrent: () => _current && context.current,
         execute: (current) async {
-          if (!current() || !_current)
+          if (!current() || !_current) {
             return SupportAppActionOutcome(SupportAppActionCode.stale);
+          }
           final ids = _receipts.entries
               .where(
                 (e) => e.value.parent == context.sessionId && e.value.current(),
@@ -204,8 +208,9 @@ final class SupportNativeMemoryDraftRemovalAdapter
         chat == null ||
         owner.characterId != chat.characterId ||
         !owner.queue.idle ||
-        (undo && (saved == null || !identical(saved.owner, owner))))
+        (undo && (saved == null || !identical(saved.owner, owner)))) {
       return null;
+    }
     final memoryRevision = owners.revision,
         chatRevision = sources.owners.revision;
     final nativeLifetime = owner.captureNativeGuard(),
@@ -286,11 +291,13 @@ final class SupportNativeMemoryDraftRemovalAdapter
             context.domainEffectForOperation(operation) &&
             context.domainEffectMatches(target, observed) &&
             identical(sources.mutations.sessionCheckpoint(session), event);
-        if (!current())
+        if (!current()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
+        }
         final reservedSlot = !undo && _reserveReceiptSlot();
-        if (!undo && !reservedSlot)
+        if (!undo && !reservedSlot) {
           return SupportAppActionOutcome(SupportAppActionCode.unavailable);
+        }
         try {
           if (undo) {
             final restored = await owner.undoDraftRemoval(
@@ -301,8 +308,9 @@ final class SupportNativeMemoryDraftRemovalAdapter
               parentSession: context.sessionId,
               sourceCurrent: current,
             );
-            if (restored == null)
+            if (restored == null) {
               return SupportAppActionOutcome(SupportAppActionCode.conflict);
+            }
             _receipts.remove(arguments['receipt']);
             return SupportAppActionOutcome(
               SupportAppActionCode.completed,
@@ -326,8 +334,9 @@ final class SupportNativeMemoryDraftRemovalAdapter
             operationId: supportRepairOpaqueId('memory-draft-delete-op'),
             sourceCurrent: current,
           );
-          if (receipt == null)
+          if (receipt == null) {
             return SupportAppActionOutcome(SupportAppActionCode.conflict);
+          }
           String? handle;
           if (!_disposed && current() && receipt.current) {
             final removedBook = owner.readBook();
@@ -360,7 +369,7 @@ final class SupportNativeMemoryDraftRemovalAdapter
             data: {
               'outcome': 'applied',
               'affectedRecords': 1,
-              if (handle != null) 'receipt': handle,
+              'receipt': ?handle,
               'refreshPending':
                   !current() ||
                   !receipt.current ||

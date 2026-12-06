@@ -45,13 +45,14 @@ final class MemorySetupNativeFixture {
       native.session,
       isCurrent: () => alive,
     );
-    if (grant)
+    if (grant) {
       await native.runtime.permissions.setGrantFromNative(
         native.session,
         SupportPermission.readApplicationData,
         true,
         isCurrent: () => alive,
       );
+    }
     await native.runtime.refresh(resolve: false);
     native.redaction.registerSecret(secret);
     // Synthetic plugin backend only. No actual user preferences are consulted.
@@ -117,7 +118,7 @@ final class MemorySetupNativeFixture {
     _hasService = true;
     if (grant) {
       expect(service.start(controller.view.displayedIntent), isTrue);
-      if (selectTarget)
+      if (selectTarget) {
         expect(
           service.selectTarget(
             service.targets.singleWhere(
@@ -126,14 +127,16 @@ final class MemorySetupNativeFixture {
           ),
           isTrue,
         );
+      }
     }
   }
 
   void close() {
     if (_hasService) service.retire();
     alive = false;
-    if (previousBackend case final previous?)
+    if (previousBackend case final previous?) {
       SharedPreferencesStorePlatform.instance = previous;
+    }
   }
 }
 

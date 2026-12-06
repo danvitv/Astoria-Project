@@ -196,8 +196,9 @@ final class MemoryCustomApiLegacySource {
           // new destination binding after restart. The user must first explicitly
           // set/clear the key on the old connection, creating a durable record.
           if (hasNativeRecord == null ||
-              !await hasNativeRecord(() => isCurrent() && admission.current))
+              !await hasNativeRecord(() => isCurrent() && admission.current)) {
             throw const CredentialVaultAdmissionDenied();
+          }
         }
         final updates = Map<String, dynamic>.of(patch);
         // A flat document must be partitioned from the original raw document,

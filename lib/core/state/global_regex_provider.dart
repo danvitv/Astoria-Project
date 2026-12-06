@@ -12,14 +12,17 @@ const _globalRegexKey = 'gz_global_regex_scripts';
 /// Handles field name mappings (scriptName→name, findRegex→regex, etc.) and all ST compatibility flags.
 Map<String, dynamic> normalizeJsGlobalRegex(Map<String, dynamic> raw) {
   final map = Map<String, dynamic>.from(raw);
-  if (!map.containsKey('id'))
+  if (!map.containsKey('id')) {
     map['id'] = '${DateTime.now().millisecondsSinceEpoch}';
+  }
   if (!map.containsKey('name')) map['name'] = map['scriptName'] ?? 'Imported';
   if (!map.containsKey('regex')) map['regex'] = map['findRegex'] ?? '';
-  if (!map.containsKey('replacement'))
+  if (!map.containsKey('replacement')) {
     map['replacement'] = map['replaceString'] ?? '';
-  if (!map.containsKey('trimOut'))
+  }
+  if (!map.containsKey('trimOut')) {
     map['trimOut'] = _joinTrimStrings(raw['trimStrings']);
+  }
   if (!map.containsKey('placement')) {
     final p = raw['placement'];
     if (p is List) {

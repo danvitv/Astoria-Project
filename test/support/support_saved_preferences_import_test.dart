@@ -104,13 +104,18 @@ void main() {
         final write = service.importBackupFromFile(
           file.path,
           onProgress: (_) {
-            for (final family in old.keys)
+            for (final family in old.keys) {
               expect(port.capture(family).current, false);
+            }
           },
         );
-        for (final lease in old.values) expect(port.isCurrent(lease), false);
+        for (final lease in old.values) {
+          expect(port.isCurrent(lease), false);
+        }
         await write;
-        for (final e in expected.entries) expect(prefs.get(e.key), e.value);
+        for (final e in expected.entries) {
+          expect(prefs.get(e.key), e.value);
+        }
         for (final family in old.keys) {
           expect(port.isCurrent(old[family]!), false);
           expect(port.capture(family).current, true);
@@ -160,8 +165,9 @@ void main() {
         expect(prefs.getString('memorySettings'), '{"enabled":false}');
         expect(prefs.getString('globalVars'), '{"authored":"imported"}');
         expect(prefs.getString('activePresetId'), 'synthetic-js-selection');
-        for (final family in old.keys)
+        for (final family in old.keys) {
           expect(port.capture(family).current, true);
+        }
       } finally {
         await f.close();
       }

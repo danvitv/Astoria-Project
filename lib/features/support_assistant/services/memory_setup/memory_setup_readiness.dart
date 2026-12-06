@@ -17,10 +17,11 @@ extension MemorySetupReadinessReader on MemorySetupService {
     final observed = await books.observeForControl(_targetId!);
     if (!source()) return null;
     final book = observed?.book;
-    if (book == null)
+    if (book == null) {
       return const MemorySetupReadiness([
         'Книга отсутствует или её данные недоступны. Сначала примени сессионный план.',
       ]);
+    }
     final rows = await catalog.getBySessionId(_targetId!);
     if (!source()) return null;
     final prefs = preferences;

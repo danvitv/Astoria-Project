@@ -1055,16 +1055,17 @@ Future<void> main() async {
 
             if (stage == 'approval') {
               h.approval.hook = stopWork;
-            } else if (stage == 'project')
+            } else if (stage == 'project') {
               h.projection.projectHook = stopWork;
-            else if (stage == 'stamp')
+            } else if (stage == 'stamp') {
               h.projection.stampHook = stopWork;
-            else if (stage == 'wire')
+            } else if (stage == 'wire') {
               h.projection.wireHook = stopWork;
-            else if (stage == 'provenance')
+            } else if (stage == 'provenance') {
               h.provenance.hook = (_) => stopWork();
-            else
+            } else {
               h.repository.hooks[stage] = stopWork;
+            }
             final result = stage == 'discover'
                 ? await h.list()
                 : stage == 'search'
@@ -1870,13 +1871,13 @@ Future<void> main() async {
     try {
       await entry.value();
       passed++;
-      print('PASS ${entry.key}');
+      Zone.current.print('PASS ${entry.key}');
     } catch (error, stack) {
       failures.add(entry.key);
-      print('FAIL ${entry.key}: $error\n$stack');
+      Zone.current.print('FAIL ${entry.key}: $error\n$stack');
     }
   }
-  print('$passed/${tests.length} synthetic groups passed');
+  Zone.current.print('$passed/${tests.length} synthetic groups passed');
   if (failures.isNotEmpty) {
     throw StateError('Failed groups: ${failures.join('; ')}');
   }

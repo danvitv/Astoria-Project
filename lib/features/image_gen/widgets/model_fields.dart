@@ -50,8 +50,9 @@ List<Widget> buildNaisteraModelFields(
       ? NaisteraConstants.models.map((e) => e.$1).toList()
       : catalog;
   String publicLabel(String value) {
-    if (!public(value) || !public(NaisteraConstants.normalizeModel(value)))
+    if (!public(value) || !public(NaisteraConstants.normalizeModel(value))) {
       return 'Model unavailable';
+    }
     final label = s.naisteraModelLabel(value);
     return public(label) ? label : 'Model unavailable';
   }
@@ -82,8 +83,9 @@ List<Widget> buildNaisteraModelFields(
               onSelected: (v) {
                 if (public(v) &&
                     public(NaisteraConstants.normalizeModel(v)) &&
-                    public(s.naisteraModelLabel(v)))
+                    public(s.naisteraModelLabel(v))) {
                   onUpdate(s.copyWith(naisteraModel: v));
+                }
               },
             ),
           ),

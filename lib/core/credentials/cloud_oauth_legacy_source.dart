@@ -50,8 +50,9 @@ final class CloudOAuthLegacySource {
     if (value is Map &&
         value['native_connected'] == true &&
         !value.containsKey('access_token') &&
-        !value.containsKey('refresh_token'))
+        !value.containsKey('refresh_token')) {
       return;
+    }
     final envelope = decodeCloudOAuthPair(
       value,
       provider,

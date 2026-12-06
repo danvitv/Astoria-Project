@@ -21,8 +21,8 @@ class DropboxAuth {
   DropboxAuth({
     CloudOAuthCredentialOwner? credentials,
     Dio? dio,
-    Future<({String code, String redirectUri})> Function(String url)? authorize,
-    String? appKey,
+    this._authorize,
+    this._appKey,
   }) : _credentials = credentials,
        _dio =
            dio ??
@@ -31,9 +31,7 @@ class DropboxAuth {
                connectTimeout: const Duration(seconds: 30),
                receiveTimeout: const Duration(seconds: 60),
              ),
-           ),
-       _authorize = authorize,
-       _appKey = appKey {
+           ) {
     requests = CloudOAuthRequestScope(
       () => _credentials?.captureGuard() ?? (() => false),
       credentials?.redaction ?? SecretRedactionCoordinator(),
@@ -155,8 +153,9 @@ class DropboxAuth {
           if (error is CloudOAuthRetiredCommit) throw error;
           _owner.check(current);
           if (error is CredentialVaultException ||
-              error is CredentialVaultAdmissionDenied)
+              error is CredentialVaultAdmissionDenied) {
             throw error;
+          }
           throw StateError('Dropbox authorization failed');
         });
   }
@@ -236,8 +235,9 @@ class DropboxAuth {
         final original = requests.captureGuard();
         final loaded = await _owner.load(isCurrent: original);
         requests.check();
-        if (loaded == null)
+        if (loaded == null) {
           throw const CredentialVaultException(CredentialVaultFailure.missing);
+        }
         CloudOAuthPair pair = loaded;
         if (pair.expired) {
           final refresh = _owner.beginRefresh(requests.captureOperationGuard());
@@ -266,8 +266,9 @@ class DropboxAuth {
         if (error is CloudOAuthRetiredCommit ||
             error is CredentialVaultException ||
             error is CredentialVaultAdmissionDenied ||
-            error is DioException)
+            error is DioException) {
           throw error;
+        }
         throw StateError('Dropbox token unavailable');
       });
 

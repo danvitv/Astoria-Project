@@ -25,12 +25,10 @@ final class ImageOpenRouterAuthSummary {
 /// Image-only native slot. Never adopts a shared LLM or DTO credential.
 final class ImageOpenRouterCredentialOwner {
   ImageOpenRouterCredentialOwner({
-    required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._vault,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
-  }) : _vault = vault,
-       _redaction = redaction,
-       source = ImageOpenRouterLegacySource(originalPreferences);
+  }) : source = ImageOpenRouterLegacySource(originalPreferences);
 
   static final _slot = CredentialSlot(domain: 'image.openrouter', id: 'native');
   static final _nativeAdmissions = Expando<int>();
@@ -61,8 +59,9 @@ final class ImageOpenRouterCredentialOwner {
       _seenAdmission == 0 ||
       _verifiedNativeAdmissions[_vault] == _seenAdmission;
   void _check(int epoch, SavedPreferencesLease lease) {
-    if (!_current(epoch) || !lease.current)
+    if (!_current(epoch) || !lease.current) {
       throw const CredentialVaultAdmissionDenied();
+    }
   }
 
   Future<T> _run<T>(Future<T> Function() work) {
@@ -235,11 +234,13 @@ final class ImageOpenRouterCredentialOwner {
   }
 
   Future<bool> hasNativeRecord(bool Function() isCurrent) async {
-    if (!isCurrent() || !source.current)
+    if (!isCurrent() || !source.current) {
       throw const CredentialVaultAdmissionDenied();
+    }
     final present = await _vault.hasStoredValue(_slot);
-    if (!isCurrent() || !source.current)
+    if (!isCurrent() || !source.current) {
       throw const CredentialVaultAdmissionDenied();
+    }
     return present;
   }
 
@@ -275,12 +276,13 @@ final class ImageOpenRouterCredentialOwner {
       }
     });
     _check(epoch, lease);
-    if (safeError != null)
+    if (safeError != null) {
       throw StateError(
         (activeErrorRedactor ?? _defaultRedactor).redactText(
           _redaction.redactor.redactText(safeError!),
         ),
       );
+    }
     return result;
   }
 

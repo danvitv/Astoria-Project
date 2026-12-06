@@ -173,8 +173,9 @@ final class AutomaticSourcesFixture {
     if (ready) service.dispose();
     await native.close();
     expect(io.attempts, isEmpty);
-    if (scriptError != null)
+    if (scriptError != null) {
       Error.throwWithStackTrace(scriptError!, scriptStack!);
+    }
   }
 
   static Map<String, Object?> calls(

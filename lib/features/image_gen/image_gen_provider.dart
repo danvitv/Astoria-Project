@@ -405,8 +405,9 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
           settings.novelai.model != previous.novelai.model) {
         ref.invalidate(imageNovelAiAuthProvider);
       }
-      if (changed.containsKey('naisteraModel'))
+      if (changed.containsKey('naisteraModel')) {
         ref.invalidate(imageNaisteraAuthProvider);
+      }
     }
   }
 

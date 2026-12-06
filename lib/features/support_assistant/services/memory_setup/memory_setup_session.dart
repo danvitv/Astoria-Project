@@ -27,8 +27,9 @@ extension _MemorySetupSession on MemorySetupService {
     if (!source() ||
         !const [1024, 2048, 4096].contains(a.tokens) ||
         !await _fresh() ||
-        !source())
+        !source()) {
       return null;
+    }
     final session = await chats.getById(_targetId!);
     if (!source() || session == null || intent != _intent) return null;
     final observed = await books.observeForControl(_targetId!);
@@ -42,8 +43,9 @@ extension _MemorySetupSession on MemorySetupService {
     final fields = <String, Object?>{};
     for (final e in proposed.entries) {
       final old = before[e.key]! as Map;
-      if (old['present'] != true || old['value'] != e.value)
+      if (old['present'] != true || old['value'] != e.value) {
         fields[e.key] = e.value;
+      }
     }
     if (fields.isEmpty) return null;
     final safeBefore = books.setupFieldSnapshot(observed, fields.keys);
@@ -71,8 +73,9 @@ extension _MemorySetupSession on MemorySetupService {
           ...fields,
         },
     };
-    if (_evidence(beforePlan) == null || _evidence(afterPlan) == null)
+    if (_evidence(beforePlan) == null || _evidence(afterPlan) == null) {
       return null;
+    }
     return MemorySetupReview._(
       this,
       intent,

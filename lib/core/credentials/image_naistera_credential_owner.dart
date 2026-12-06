@@ -26,13 +26,11 @@ final class ImageNaisteraAuthSummary {
 /// adoption, LLM/NovelAI fallback, route rebinding, cleanup or readable key state.
 final class ImageNaisteraCredentialOwner {
   ImageNaisteraCredentialOwner({
-    required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._vault,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
     String baseUrl = ImageNaisteraDestinations.defaultBase,
-  }) : _vault = vault,
-       _redaction = redaction,
-       destinations = ImageNaisteraDestinations(baseUrl),
+  }) : destinations = ImageNaisteraDestinations(baseUrl),
        source = ImageNaisteraLegacySource(originalPreferences);
   static final _slot = CredentialSlot(domain: 'image.naistera', id: 'native');
   static final _admissions = Expando<int>(), _verified = Expando<int>();

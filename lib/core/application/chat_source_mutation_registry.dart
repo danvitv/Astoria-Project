@@ -91,11 +91,13 @@ final class ChatSourceMutationRegistry {
     required String sessionId,
     Set<String>? messageIds,
   }) {
-    if (_disposed || sessionId.isEmpty)
+    if (_disposed || sessionId.isEmpty) {
       return ChatSourceMutationAdmission._(null, () {});
+    }
     final ids = messageIds?.where((id) => id.isNotEmpty).toSet();
-    if (ids != null && ids.isEmpty)
+    if (ids != null && ids.isEmpty) {
       return ChatSourceMutationAdmission._(null, () {});
+    }
     final key = Object();
     final change = ChatSourceMutationChange(
       sessionId: sessionId,

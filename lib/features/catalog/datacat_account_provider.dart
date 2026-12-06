@@ -126,8 +126,9 @@ class DatacatAccountNotifier extends Notifier<DatacatAccount> {
     final authCurrent = service.captureAuthGuard();
     try {
       final value = await service.load();
-      if (_current(service, generation, publication) && authCurrent())
+      if (_current(service, generation, publication) && authCurrent()) {
         state = _account(value);
+      }
     } catch (_) {
       if (_current(service, generation, publication)) {
         state = const DatacatAccount(credentialUnavailable: true);
@@ -156,8 +157,9 @@ class DatacatAccountNotifier extends Notifier<DatacatAccount> {
         state = state.copyWith(credentialUnavailable: true);
       }
     } finally {
-      if (_current(service, generation, publication))
+      if (_current(service, generation, publication)) {
         state = state.copyWith(busy: false);
+      }
     }
   }
 

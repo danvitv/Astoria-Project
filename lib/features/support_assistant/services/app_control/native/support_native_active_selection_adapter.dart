@@ -98,7 +98,9 @@ final class SupportNativeActiveSelectionAdapter
     final port = ports[kind];
     if (port == null || !port.current) return null;
     if (undo && (retained == null || retained.parent != context.sessionId ||
-        !identical(retained.receipt.owner, port) || !retained.current)) return null;
+        !identical(retained.receipt.owner, port) || !retained.current)) {
+      return null;
+    }
     if (!undo && ((arguments['operation'] == 'select' && arguments['id'] == null) ||
         (arguments['operation'] == 'clear' && arguments.containsKey('id')))) {
       throw const SupportAppActionRefused(SupportAppActionCode.invalidArguments);
@@ -138,7 +140,9 @@ final class SupportNativeActiveSelectionAdapter
           sessionId: context.sessionId, domain: 'activeSelection',
           targetId: kind.key, isCurrent: readCurrent);
       if (!readCurrent() || journal == null ||
-          !support.sameMutationHistoryObservation(retained.journal, journal)) return null;
+          !support.sameMutationHistoryObservation(retained.journal, journal)) {
+        return null;
+      }
     }
     final plan = _SelectionPlan(port, observed, next, desiredRow,
         inventory, collateral, targetsCurrent,
@@ -175,6 +179,6 @@ final class SupportNativeActiveSelectionAdapter
 
   static Map<String, Object?> _selection(String? value) => {
     'kind': value == null ? 'absent' : value.isEmpty ? 'empty' : 'selected',
-    if (value != null) 'id': value,
+    'id': ?value,
   };
 }

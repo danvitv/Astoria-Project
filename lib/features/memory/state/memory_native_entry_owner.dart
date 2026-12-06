@@ -52,8 +52,9 @@ final class MemoryNativeEntryOwner {
     if (book == null ||
         book.sessionId != sessionId ||
         book.entries.length > 128 ||
-        book.settings.vectorSearchEnabled)
+        book.settings.vectorSearchEnabled) {
       return null;
+    }
     final matches = book.entries.where((e) => e.id == id).toList();
     return matches.length == 1 ? matches.single : null;
   }

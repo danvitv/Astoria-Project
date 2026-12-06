@@ -107,12 +107,15 @@ final class SupportNativeGlobalRegexAdapter implements SupportAppActionAdapter {
     Map<String, Object?> arguments,
     SupportAppActionContext context,
   ) async {
-    if (!_current || !context.current || context.domainRoot == null)
+    if (!_current || !context.current || context.domainRoot == null) {
       return null;
-    if (action == 'astoria_global_regex_scripts_list')
+    }
+    if (action == 'astoria_global_regex_scripts_list') {
       return _scripts(context);
-    if (action == 'astoria_global_regex_receipts')
+    }
+    if (action == 'astoria_global_regex_receipts') {
       return _list(arguments, context);
+    }
     final undo = action == 'astoria_global_regex_undo';
     if (!undo && action != 'astoria_global_regex_disable') return null;
     final original = port;
@@ -122,13 +125,15 @@ final class SupportNativeGlobalRegexAdapter implements SupportAppActionAdapter {
         (retained == null ||
             retained.parent != context.sessionId ||
             !identical(retained.receipt.owner, original) ||
-            !retained.current))
+            !retained.current)) {
       return null;
+    }
     final id = undo ? retained!.receipt.id : arguments['id'] as String;
     final observed = original.observe(id);
     if (observed == null ||
-        (undo && observed.raw != retained!.receipt.afterRaw))
+        (undo && observed.raw != retained!.receipt.afterRaw)) {
       return null;
+    }
     final next = undo ? retained!.receipt.beforeRaw : observed.disabledRaw;
     String beforeEvidence, afterEvidence;
     try {
@@ -147,8 +152,9 @@ final class SupportNativeGlobalRegexAdapter implements SupportAppActionAdapter {
     final inventory = undo
         ? retained!.inventory
         : await chats.observeNativeSelectionInventory(originalCurrent);
-    if (inventory == null || !originalCurrent() || !inventory.current)
+    if (inventory == null || !originalCurrent() || !inventory.current) {
       return null;
+    }
     bool readCurrent() => originalCurrent() && inventory.current;
     if (undo) {
       final valid = await chats.revalidateNativeSelectionInventory(
@@ -173,8 +179,9 @@ final class SupportNativeGlobalRegexAdapter implements SupportAppActionAdapter {
       );
       if (!readCurrent() ||
           journal == null ||
-          !support.sameMutationHistoryObservation(retained.journal, journal))
+          !support.sameMutationHistoryObservation(retained.journal, journal)) {
         return null;
+      }
     }
     final plan = _GlobalRegexPlan(
       original,
@@ -227,8 +234,9 @@ final class SupportNativeGlobalRegexAdapter implements SupportAppActionAdapter {
       observation: Object(),
       observationIsCurrent: current,
       execute: (admitted) async {
-        if (!admitted() || !current())
+        if (!admitted() || !current()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
+        }
         return SupportAppActionOutcome(
           SupportAppActionCode.completed,
           data: {

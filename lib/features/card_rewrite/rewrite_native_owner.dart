@@ -166,8 +166,9 @@ final class RewriteNativeReviewOwner {
     if (snap == null ||
         view == null ||
         view.operation.id != operationId ||
-        !current())
+        !current()) {
       return null;
+    }
     final ticket = repo.bindNativeLoadedReview(snap);
     final observed = await repo.observeNativeReject(
       loaded: snap,

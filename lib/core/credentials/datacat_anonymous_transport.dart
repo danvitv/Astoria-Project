@@ -18,10 +18,9 @@ final class DatacatAnonymousHttpException implements Exception {
 /// transport refuses redirects on each request, including injected Dio clients.
 final class DatacatAnonymousTransport {
   DatacatAnonymousTransport({
-    required SecretRedactionCoordinator redaction,
+    required this._redaction,
     Dio? dio,
-  }) : _redaction = redaction,
-       _dio =
+  }) : _dio =
            dio ??
            Dio(
              BaseOptions(
@@ -91,8 +90,9 @@ final class DatacatAnonymousTransport {
         uri.host != 'datacat.run' ||
         uri.port != 443 ||
         uri.userInfo.isNotEmpty ||
-        uri.fragment.isNotEmpty)
+        uri.fragment.isNotEmpty) {
       return false;
+    }
     if (method == 'POST') {
       return !uri.hasQuery &&
           const {
@@ -135,7 +135,7 @@ final class DatacatAnonymousTransport {
             if (body != null) 'Content-Type': 'application/json',
             'Origin': _base,
             'Referer': '$_base/',
-            if (token != null) 'X-Session-Token': token,
+            'X-Session-Token': ?token,
           },
         ),
       );
@@ -143,8 +143,9 @@ final class DatacatAnonymousTransport {
       _register(data); // Synchronous, BEFORE stale/error/publication checks.
       _check(current);
       final status = response.statusCode ?? 0;
-      if (status < 200 || status >= 300)
+      if (status < 200 || status >= 300) {
         throw DatacatAnonymousHttpException(status);
+      }
       if (data.isEmpty) throw const DatacatAnonymousHttpException(0);
       final result = await consume(data, original);
       _check(current);
@@ -175,8 +176,9 @@ final class DatacatAnonymousTransport {
     current: current,
     consume: (data, _) async {
       final token = data['sessionToken'];
-      if (token is! String || token.isEmpty)
+      if (token is! String || token.isEmpty) {
         throw const DatacatAnonymousHttpException(0);
+      }
       _redaction.registerSecret(token);
       _check(current);
       await commit(token);
@@ -222,16 +224,18 @@ final class DatacatAnonymousTransport {
       if (value.length > 400000) throw const DatacatAnonymousHttpException(0);
       final encoded = Uri.encodeComponent(value);
       final safe = now.redactText(before.redactText(encoded));
-      if (safe.contains(SecretRedactor.limited))
+      if (safe.contains(SecretRedactor.limited)) {
         throw const DatacatAnonymousHttpException(0);
+      }
       // Encoding an existing %XX would hide the common encoded-secret form.
       // Inspect one escaping layer separately, but never return that projection:
       // otherwise an innocent signed query containing %XX would be rewritten.
       final escapedInspection = encoded.replaceAll('%25', '%');
       if (escapedInspection != encoded) {
         final checked = now.redactText(before.redactText(escapedInspection));
-        if (checked.contains(SecretRedactor.limited))
+        if (checked.contains(SecretRedactor.limited)) {
           throw const DatacatAnonymousHttpException(0);
+        }
         if (checked != escapedInspection) return SecretRedactor.removed;
       }
       return Uri.decodeComponent(safe);
@@ -239,10 +243,11 @@ final class DatacatAnonymousTransport {
 
     var nodes = 0;
     Object? visit(Object? value, int depth) {
-      if (++nodes > 8192 || depth > 32)
+      if (++nodes > 8192 || depth > 32) {
         throw const DatacatAnonymousHttpException(0);
+      }
       if (value is String) return safeText(value);
-      if (value is Map)
+      if (value is Map) {
         return <String, dynamic>{
           for (final entry in value.entries)
             safeText(entry.key as String):
@@ -251,14 +256,17 @@ final class DatacatAnonymousTransport {
                 ? SecretRedactor.removed
                 : visit(entry.value, depth + 1),
         };
-      if (value is List)
+      }
+      if (value is List) {
         return [for (final entry in value) visit(entry, depth + 1)];
+      }
       return value;
     }
 
     final safe = visit(data, 0) as Map<String, dynamic>;
-    if (jsonEncode(safe).length > 400000)
+    if (jsonEncode(safe).length > 400000) {
       throw const DatacatAnonymousHttpException(0);
+    }
     return safe;
   }
 }

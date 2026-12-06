@@ -166,8 +166,9 @@ final class SupportNativeRewriteRejectAdapter
     if (owner == null ||
         !owner.current ||
         (saved != null &&
-            (saved.parent != context.sessionId || !saved.current())))
+            (saved.parent != context.sessionId || !saved.current()))) {
       return null;
+    }
     return owner.readLoaded()?.job.chatSessionId;
   }
 
@@ -194,18 +195,21 @@ final class SupportNativeRewriteRejectAdapter
         !definition.accepts(args) ||
         !_current ||
         !context.current ||
-        context.domainRoot == null)
+        context.domainRoot == null) {
       return null;
-    if (action == 'astoria_rewrite_review_receipts')
+    }
+    if (action == 'astoria_rewrite_review_receipts') {
       return _metadata(args, context);
+    }
     final undo = action == 'astoria_rewrite_reject_undo';
     if (!undo && !_room()) return null;
     final saved = undo ? _receipts[args['receipt']] : null;
     if (undo &&
         (saved == null ||
             saved.parent != context.sessionId ||
-            !saved.current()))
+            !saved.current())) {
       return null;
+    }
     final job = undo ? saved!.commit.receipt.jobId : args['jobId'] as String;
     final operationId = undo
         ? saved!.commit.receipt.operationId
@@ -214,14 +218,16 @@ final class SupportNativeRewriteRejectAdapter
     if (owner == null ||
         !owner.queue.idle ||
         owner.selected()?.operation.id != operationId ||
-        (undo && !identical(saved!.owner, owner)))
+        (undo && !identical(saved!.owner, owner))) {
       return null;
+    }
     final loaded = owner.readLoaded(), selected = owner.selected();
     final session = loaded?.job.chatSessionId;
     if (session == null || session == context.sessionId) return null;
     final chat = sources.owners.existing(session);
-    if (chat == null || chat.characterId != owner.readLoaded()?.job.characterId)
+    if (chat == null || chat.characterId != owner.readLoaded()?.job.characterId) {
       return null;
+    }
     final ownerRevision = owners.revision,
         chatRevision = sources.owners.revision;
     final queueRevision = owner.queue.revision;
@@ -302,11 +308,13 @@ final class SupportNativeRewriteRejectAdapter
             context.domainEffectForOperation(operation) &&
             context.domainEffectMatches(target, observed) &&
             identical(sources.mutations.sessionCheckpoint(session), event);
-        if (!current())
+        if (!current()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
+        }
         final reserved = !undo && _reserve();
-        if (!undo && !reserved)
+        if (!undo && !reserved) {
           return SupportAppActionOutcome(SupportAppActionCode.unavailable);
+        }
         try {
           if (undo) {
             final result = await owner.undo(
@@ -317,8 +325,9 @@ final class SupportNativeRewriteRejectAdapter
               parentSession: context.sessionId,
               sourceCurrent: current,
             );
-            if (result == null)
+            if (result == null) {
               return SupportAppActionOutcome(SupportAppActionCode.conflict);
+            }
             _receipts.remove(args['receipt']);
             return SupportAppActionOutcome(
               SupportAppActionCode.completed,
@@ -344,8 +353,9 @@ final class SupportNativeRewriteRejectAdapter
             journalId: supportRepairOpaqueId('rewrite-reject-op'),
             sourceCurrent: current,
           );
-          if (result == null)
+          if (result == null) {
             return SupportAppActionOutcome(SupportAppActionCode.conflict);
+          }
           String? handle;
           final retained = _RetainedRewriteReject(
             context.sessionId,
@@ -369,7 +379,7 @@ final class SupportNativeRewriteRejectAdapter
               'outcome': 'applied',
               'affectedRecords': 1,
               'jobVersion': result.receipt.jobVersion,
-              if (handle != null) 'receipt': handle,
+              'receipt': ?handle,
               'refreshPending':
                   !current() ||
                   !result.current ||
@@ -396,8 +406,9 @@ final class SupportNativeRewriteRejectAdapter
     final receipts = args['operation'] == 'receipts';
     if (receipts &&
             (args.containsKey('jobId') || args.containsKey('operationId')) ||
-        !receipts && args.containsKey('offset'))
+        !receipts && args.containsKey('offset')) {
       return null;
+    }
     final policy = captureMetadataGuard(), ownerRevision = owners.revision;
     final guards = <bool Function()>[];
     bool current() =>
@@ -427,8 +438,9 @@ final class SupportNativeRewriteRejectAdapter
             selected.operation.appliedCharacterRevision != 0 ||
             (args['jobId'] != null && args['jobId'] != snap.job.id) ||
             (args['operationId'] != null &&
-                args['operationId'] != selected.operation.id))
+                args['operationId'] != selected.operation.id)) {
           continue;
+        }
         final preview = <String, Object?>{
           'job': snap.job.id,
           'operation': selected.operation.id,

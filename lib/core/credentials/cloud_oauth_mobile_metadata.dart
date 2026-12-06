@@ -56,11 +56,12 @@ Future<CloudOAuthMobileMetadataOutcome> saveCloudOAuthMobileMetadata({
       'folderId': folderId,
     };
     final next = jsonEncode({...decoded, 'gdrive': metadata});
-    if (next == raw)
+    if (next == raw) {
       return const CloudOAuthMobileMetadataOutcome._(
         acknowledged: false,
         retired: false,
       );
+    }
     check();
     final admitted = prefs.store.owner.beginConditional(
       lease,
@@ -88,8 +89,9 @@ Future<CloudOAuthMobileMetadataOutcome> saveCloudOAuthMobileMetadata({
       );
     } catch (_) {
       if (!invoked) {
-        if (!isCurrent() || !admitted.current)
+        if (!isCurrent() || !admitted.current) {
           throw const CredentialVaultAdmissionDenied();
+        }
         throw const CredentialVaultException(
           CredentialVaultFailure.storageUnavailable,
         );
@@ -101,11 +103,12 @@ Future<CloudOAuthMobileMetadataOutcome> saveCloudOAuthMobileMetadata({
     }
     // The exact original plugin's true ack survives later retirement. It is a
     // storage fact only, not permission to publish or bind the new JSON owner.
-    if (accepted)
+    if (accepted) {
       return CloudOAuthMobileMetadataOutcome._(
         acknowledged: true,
         retired: !isCurrent() || receipt?.current != true,
       );
+    }
     if (!isCurrent() || !retained) {
       throw CloudOAuthMobileMetadataCommitUnknown._(
         acknowledged: failed ? null : false,
@@ -119,8 +122,9 @@ Future<CloudOAuthMobileMetadataOutcome> saveCloudOAuthMobileMetadata({
   }).catchError((Object error) {
     if (error is CloudOAuthRetiredCommit ||
         error is CredentialVaultException ||
-        error is CredentialVaultAdmissionDenied)
+        error is CredentialVaultAdmissionDenied) {
       throw error;
+    }
     throw const CredentialVaultException(
       CredentialVaultFailure.storageUnavailable,
     );
@@ -185,7 +189,8 @@ bool _containsOAuthMaterial(Object? value, [int depth = 0]) {
           _containsOAuthMaterial(e.value, depth + 1);
     });
   }
-  if (value is List)
+  if (value is List) {
     return value.any((e) => _containsOAuthMaterial(e, depth + 1));
+  }
   return false;
 }

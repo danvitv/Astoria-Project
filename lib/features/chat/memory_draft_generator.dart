@@ -70,15 +70,12 @@ class MemoryDraftGenerator {
 
   /// Explicit dependency seam for non-widget settings/jobs and synthetic tests.
   MemoryDraftGenerator.settings({
-    required T Function<T>(ProviderListenable<T> provider) read,
-    AuxLlmClient llm = const AuxLlmClient(),
-    NativeSavedConnectionSourceResolver? sources,
+    required this._read,
+    this._llm = const AuxLlmClient(),
+    this._sources,
     MemoryCustomApiCredentialOwner? customApiOwner,
     bool Function()? isCurrent,
-  }) : _read = read,
-       _llm = llm,
-       _sources = sources,
-       _customApiOwner = (() => customApiOwner),
+  }) : _customApiOwner = (() => customApiOwner),
        _isCurrent = isCurrent ?? _alwaysCurrent;
 
   static bool _alwaysCurrent() => true;

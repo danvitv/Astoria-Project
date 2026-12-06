@@ -106,11 +106,12 @@ void main() {
         );
         late String newest, older, studio;
         f.script = (round) async {
-          if (round == 1)
+          if (round == 1) {
             return AutomaticSourcesFixture.calls([
               ('games', 'astoria_sources_list', {'domain': 'game'}),
               ('studio', 'astoria_sources_list', {'domain': 'studioPreset'}),
             ]);
+          }
           if (round == 2) {
             await _encrypted(f, 2);
             final games = (f.result('games')['data']['pieces'] as List)
@@ -251,10 +252,11 @@ void main() {
       await automaticSourcesTest((f) async {
         await _seed(f);
         f.script = (round) {
-          if (round == 1)
+          if (round == 1) {
             return AutomaticSourcesFixture.calls([
               ('deny', 'astoria_sources_list', {'domain': 'game'}),
             ]);
+          }
           expect(f.result('deny')['ok'], false);
           return AutomaticSourcesFixture.answer();
         };
@@ -283,11 +285,12 @@ void main() {
         );
         final entered = Completer<void>(), release = Completer<void>();
         f.script = (round) async {
-          if (round == 1)
+          if (round == 1) {
             return AutomaticSourcesFixture.calls([
               ('games', 'astoria_sources_list', {'domain': 'game'}),
             ]);
-          if (round == 2)
+          }
+          if (round == 2) {
             return AutomaticSourcesFixture.calls([
               (
                 'contents',
@@ -295,6 +298,7 @@ void main() {
                 {'source': f.result('games')['data']['pieces'][0]['source']},
               ),
             ]);
+          }
           expect(round, 3);
           entered.complete();
           await release.future;
@@ -359,10 +363,11 @@ void main() {
         expect(f.native.permissions.applicationDataReadDenied, true);
         final previousPosts = f.wire.length;
         f.script = (round) {
-          if (round == previousPosts + 1)
+          if (round == previousPosts + 1) {
             return AutomaticSourcesFixture.calls([
               ('denied-new-run', 'astoria_sources_list', {'domain': 'game'}),
             ]);
+          }
           expect(round, previousPosts + 2);
           expect(f.result('denied-new-run')['ok'], false);
           return AutomaticSourcesFixture.answer();
@@ -445,8 +450,9 @@ void main() {
             );
             final originalEpoch = f.native.runtime.epoch;
             f.native.primitive.afterEncrypt = (aad) async {
-              if (aad.contains('workspace-permissions-global-v1'))
+              if (aad.contains('workspace-permissions-global-v1')) {
                 throw StateError('synthetic denial write failure');
+              }
             };
             Future<bool>? denied;
             f.onActivity = (activity) {
@@ -459,11 +465,12 @@ void main() {
               }
             };
             f.script = (round) {
-              if (round == 1)
+              if (round == 1) {
                 return AutomaticSourcesFixture.calls([
                   ('games', 'astoria_sources_list', {'domain': 'game'}),
                 ]);
-              if (round == 2)
+              }
+              if (round == 2) {
                 return AutomaticSourcesFixture.calls([
                   (
                     'old-source',
@@ -475,6 +482,7 @@ void main() {
                     },
                   ),
                 ]);
+              }
               return AutomaticSourcesFixture.answer();
             };
             final started = await f.start();
@@ -551,10 +559,11 @@ void main() {
           );
           final entered = Completer<void>(), release = Completer<void>();
           f.script = (round) async {
-            if (round == 1)
+            if (round == 1) {
               return AutomaticSourcesFixture.calls([
                 ('games', 'astoria_sources_list', {'domain': 'game'}),
               ]);
+            }
             if (round == 2) {
               final source = f.result('games')['data']['pieces'][0]['source'];
               return AutomaticSourcesFixture.calls([
@@ -655,8 +664,9 @@ void main() {
           f.onActivity = (activity) {
             if (interrupted ||
                 activity.action != 'astoria_source_contents' ||
-                activity.stage.name != 'completed')
+                activity.stage.name != 'completed') {
               return;
+            }
             interrupted = true;
             if (mode == 'nativeRevoke') {
               revocation = controller.revokeApplicationDataFromDisplayedIntent(
@@ -671,10 +681,11 @@ void main() {
             }
           };
           f.script = (round) {
-            if (round == 1)
+            if (round == 1) {
               return AutomaticSourcesFixture.calls([
                 ('games', 'astoria_sources_list', {'domain': 'game'}),
               ]);
+            }
             expect(round, 2);
             return AutomaticSourcesFixture.calls([
               (

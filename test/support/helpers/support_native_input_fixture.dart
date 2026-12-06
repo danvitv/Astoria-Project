@@ -184,10 +184,9 @@ final class _NativeInputDatabase extends AppDatabase {
   // The caller retains ownership of this synthetic raw connection. Its previous
   // commit hook must be installed before construction, never over our fence.
   _NativeInputDatabase.opened(
-    sqlite.Database connection,
+    super.connection,
     QueryInterceptor observer,
   ) : super.openedNativeForTesting(
-        connection,
         interceptor: observer,
         closeUnderlyingOnClose: false,
       );

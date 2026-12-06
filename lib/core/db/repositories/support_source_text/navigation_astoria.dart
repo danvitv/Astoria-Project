@@ -15,8 +15,9 @@ extension _NavAstoria on SupportSourceNavigationRepo {
     if (parent != null) return nav.Page(const []);
     var after = 0;
     if (cursor != null) {
-      if (cursor is! _AstoriaListCursor || !identical(cursor.repo, this))
+      if (cursor is! _AstoriaListCursor || !identical(cursor.repo, this)) {
         _fail();
+      }
       after = cursor.row;
     }
     final rows = await _sql(
@@ -37,8 +38,9 @@ extension _NavAstoria on SupportSourceNavigationRepo {
       if (clock.elapsedMilliseconds >= 1000) break;
       consumed = row.read<int>('ordinal');
       final id = row.data['id'];
-      if (!SupportSourceJson.identity(id) || id == _ownSupportSessionId)
+      if (!SupportSourceJson.identity(id) || id == _ownSupportSessionId) {
         continue;
+      }
       final key = nav.SourceKey(
         nav.SourceDomain.astoriaConversation,
         id as String,
@@ -116,8 +118,9 @@ extension _NavAstoria on SupportSourceNavigationRepo {
           !identical(cursor.scope, scope) ||
           cursor.operation != operation ||
           cursor.literal != literal ||
-          cursor.section != null)
+          cursor.section != null) {
         _fail();
+      }
       after = cursor.row;
     }
     final maximum = source.header['lastMessageRow'] as int;
@@ -144,13 +147,14 @@ extension _NavAstoria on SupportSourceNavigationRepo {
         ],
       );
       _guard();
-      if (rows.isEmpty)
+      if (rows.isEmpty) {
         return nav.Page(
           result,
           complete: !omitted,
           exhaustedWork: omitted,
           candidatesExamined: examined,
         );
+      }
       final row = rows.single;
       after = row.read<int>('ordinal');
       examined++;
@@ -180,8 +184,9 @@ extension _NavAstoria on SupportSourceNavigationRepo {
       omitted = omitted || (bodies && record.payload is Map);
       if (literal != null &&
           (record.payload is! String ||
-              !(record.payload as String).contains(literal)))
+              !(record.payload as String).contains(literal))) {
         continue;
+      }
       _keep(source, record, Map<String, Object?>.of(row.data), [id]);
       result.add(record);
     }
@@ -277,8 +282,9 @@ extension _NavAstoria on SupportSourceNavigationRepo {
     _guard();
     if (rows.length != 1 ||
         rows.single.data['role'] != original['role'] ||
-        rows.single.data['status'] != original['status'])
+        rows.single.data['status'] != original['status']) {
       _fail(SupportSourceReadFailure.changed);
+    }
     final record = await _astoriaRecord(source, rows.single, bodies: true);
     _guard();
     _keep(source, record, Map<String, Object?>.of(rows.single.data), [

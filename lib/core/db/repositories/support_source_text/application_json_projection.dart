@@ -435,8 +435,9 @@ final class _ApplicationProjection {
     }
     if (value == null || value is bool || value is num) return value;
     if (value is List<Object?>) {
-      if (value.length > 512)
+      if (value.length > 512) {
         throw const FormatException('Unsupported saved unit');
+      }
       return [
         for (final v in value)
           sanitize(
@@ -447,8 +448,9 @@ final class _ApplicationProjection {
           ),
       ];
     }
-    if (value is! Map<String, Object?>)
+    if (value is! Map<String, Object?>) {
       throw const FormatException('Unsupported saved unit');
+    }
     // Key/value custom containers are one redaction unit. Never keep the value
     // after discarding a secret-looking discriminator, including disabled ones.
     final discriminators = <String, Object?>{};

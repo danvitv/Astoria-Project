@@ -95,10 +95,11 @@ void main() {
             controllerOverride: supportNativeConsentControllerProvider
                 .overrideWith((ref) {
                   controllerConstructions++;
-                  if (controllerConstructions != 1)
+                  if (controllerConstructions != 1) {
                     throw StateError(
                       'Replacement controller must not be constructed',
                     );
+                  }
                   ref.onDispose(fixture.controller.invalidateDisplayedIntents);
                   return fixture.controller;
                 }),
@@ -106,10 +107,11 @@ void main() {
               ref,
             ) {
               selectionConstructions++;
-              if (selectionConstructions != 1)
+              if (selectionConstructions != 1) {
                 throw StateError(
                   'Replacement selection graph must not be constructed or queried',
                 );
+              }
               ref.onDispose(() => selectionAlive = false);
               return SupportConsentSelectionRepo(
                 db: fixture.native.database,

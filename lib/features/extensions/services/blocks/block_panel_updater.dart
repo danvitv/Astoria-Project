@@ -115,11 +115,13 @@ class BlockPanelUpdater {
         !BlockImageRenderer.canPublishResult(
           imagePublication,
           content: content,
-        ))
+        )) {
       return;
+    }
     if (!_ref.mounted ||
-        _ref.read(chatProvider(charId)).value?.session?.id != sessionId)
+        _ref.read(chatProvider(charId)).value?.session?.id != sessionId) {
       return;
+    }
     if (patched) return;
     refreshForMessage(charId, sessionId, messageId, swipeId, agentSwipeId);
   }
@@ -157,11 +159,13 @@ class BlockPanelUpdater {
     _enqueuePanelJs(() async {
       if (!_ref.mounted ||
           _ref.read(chatProvider(charId)).value?.session?.id != sessionId ||
-          !BlockImageRenderer.canPublishResult(updated))
+          !BlockImageRenderer.canPublishResult(updated)) {
         return;
+      }
       final expanded = _expandContent(content, charId, sessionId);
-      if (!BlockImageRenderer.canPublishResult(updated, content: expanded))
+      if (!BlockImageRenderer.canPublishResult(updated, content: expanded)) {
         return;
+      }
       await patchOrRefresh(
         charId: charId,
         sessionId: sessionId,

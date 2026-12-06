@@ -38,8 +38,9 @@ final class _RetainedGlobalRegex {
   bool _retired = false;
   bool get current {
     if (_retired) return false;
-    if (!receipt.current || !sourceCurrent() || !inventory.current)
+    if (!receipt.current || !sourceCurrent() || !inventory.current) {
       _retired = true;
+    }
     return !_retired;
   }
 }

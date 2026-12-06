@@ -19,10 +19,9 @@ final class SupportConsentSelectionRepo {
     required AppDatabase db,
     required SupportRepo supportRepo,
     required SecretRedactor Function() currentRedactor,
-    bool Function()? originalOwnerCurrent,
+    this._originalOwnerCurrent,
   }) : _roleplay = _RoleplaySelectionProjection(db, currentRedactor),
-       _support = _SupportSelectionProjection(db, supportRepo, currentRedactor),
-       _originalOwnerCurrent = originalOwnerCurrent;
+       _support = _SupportSelectionProjection(db, supportRepo, currentRedactor);
 
   static const maxSessionPageSize = 50;
   static const maxMessagePageSize = 100;

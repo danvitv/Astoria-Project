@@ -70,8 +70,9 @@ List<Widget> buildNovelAiModelFields(
                 final label = NovelAIConstants.models
                     .firstWhere((model) => model.$1 == id)
                     .$2;
-                if (public(id) && public(label))
+                if (public(id) && public(label)) {
                   update(config.copyWith(model: id));
+                }
               },
             ),
           ),

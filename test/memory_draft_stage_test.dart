@@ -13,7 +13,6 @@ import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/state/memory_custom_api_credentials_provider.dart';
 import 'package:glaze_flutter/core/state/memory_settings_provider.dart';
-import 'package:glaze_flutter/core/state/pipeline_settings_provider.dart';
 import 'package:glaze_flutter/features/chat/abort_handler.dart';
 import 'package:glaze_flutter/features/chat/chat_state.dart';
 import 'package:glaze_flutter/features/chat/services/stages/memory_draft_stage.dart';

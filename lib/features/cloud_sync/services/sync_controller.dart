@@ -92,8 +92,9 @@ class SyncController {
         final pending = service.resolveGDriveFolderId();
         final issued = service.capturePublicationGuard();
         final folder = await pending;
-        if (_ownsService(service) && issued() && service.isConnected())
+        if (_ownsService(service) && issued() && service.isConnected()) {
           _gdriveFolderId = folder;
+        }
       }
     }
   }
@@ -118,8 +119,9 @@ class SyncController {
       final pending = service.connectDropbox();
       final issued = service.capturePublicationGuard();
       await pending;
-      if (!_ownsService(service) || !issued())
+      if (!_ownsService(service) || !issued()) {
         return 'Cloud sync owner retired';
+      }
       _ref.read(syncConnectedProvider.notifier).state = service.isConnected();
       _ref.read(syncProviderProvider.notifier).state = SyncProvider.dropbox;
       _ref.read(syncStatusProvider.notifier).state = service.status;
@@ -141,8 +143,9 @@ class SyncController {
       final pending = service.connectGDrive();
       final issued = service.capturePublicationGuard();
       await pending;
-      if (!_ownsService(service) || !issued())
+      if (!_ownsService(service) || !issued()) {
         return 'Cloud sync owner retired';
+      }
       _ref.read(syncConnectedProvider.notifier).state = service.isConnected();
       _ref.read(syncProviderProvider.notifier).state = SyncProvider.gdrive;
       _ref.read(syncStatusProvider.notifier).state = service.status;
@@ -280,8 +283,9 @@ class SyncController {
           .capturePublicationGuard(); // Exact synchronously started workflow.
       await pending;
       if (!current()) return 'Cloud sync owner retired';
-      if (mode != 'push' || owned.status == SyncStatus.conflict)
+      if (mode != 'push' || owned.status == SyncStatus.conflict) {
         await refreshDataProvidersAfterPull(isCurrent: current);
+      }
       if (!current()) return 'Cloud sync owner retired';
       _syncResult = owned.conflicts.isNotEmpty
           ? {
@@ -457,8 +461,9 @@ class SyncController {
     bool Function()? isCurrent,
   }) async {
     void check() {
-      if (!isMounted() || isCurrent?.call() == false)
+      if (!isMounted() || isCurrent?.call() == false) {
         throw StateError('Cloud sync owner retired');
+      }
     }
 
     check();

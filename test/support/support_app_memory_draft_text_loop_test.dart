@@ -1094,8 +1094,9 @@ void main() {
           }
 
           if (fault == 'commitSend') sql.beforeOuterSend = commitFault;
-          if (fault == 'commitDelivery' || fault == 'publicationLoss')
+          if (fault == 'commitDelivery' || fault == 'publicationLoss') {
             sql.afterOuterSend = commitFault;
+          }
           await f.apply(tester);
           final reply = await f.finish(tester);
           sql.afterWrite = null;

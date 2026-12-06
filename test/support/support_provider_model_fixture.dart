@@ -386,10 +386,9 @@ final class _ProviderModelDatabase extends AppDatabase {
   _ProviderModelDatabase(NativeInputSql interceptor)
     : super.nativeMemoryForTesting(interceptor: interceptor);
   _ProviderModelDatabase.opened(
-    sqlite.Database connection,
+    super.connection,
     NativeInputSql interceptor,
   ) : super.openedNativeForTesting(
-        connection,
         interceptor: interceptor,
         closeUnderlyingOnClose: false,
       );

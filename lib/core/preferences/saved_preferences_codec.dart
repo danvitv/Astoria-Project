@@ -244,8 +244,9 @@ final class SavedPreferencesCodec {
             {'variableName': text(e.key), 'value': content(e.value)},
         ];
       }
-      if (value is List<Object?>)
+      if (value is List<Object?>) {
         return value.map(content).toList(growable: false);
+      }
       return value;
     }
 

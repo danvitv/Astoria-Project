@@ -141,8 +141,9 @@ final class DatacatInstallationOwner {
         }
         void absent() {
           check();
-          if (epoch != _admission.epoch)
+          if (epoch != _admission.epoch) {
             throw const CredentialVaultAdmissionDenied();
+          }
           if (_admission.prevented ||
               _admission.established ||
               _credentials?.current != true ||
@@ -210,8 +211,9 @@ final class DatacatInstallationOwner {
           throw const CredentialVaultAdmissionDenied();
         }
         check();
-        if (epoch != _admission.epoch)
+        if (epoch != _admission.epoch) {
           throw const CredentialVaultAdmissionDenied();
+        }
         if (prefs.getString(_key) != device) {
           throw const CredentialVaultException(
             CredentialVaultFailure.verificationFailed,

@@ -173,8 +173,9 @@ extension MemoryNativeDraftRemovalStore on MemoryBookRepo {
   }) async {
     if (!identical(receipt._before._before._repo, this) ||
         !receipt.current ||
-        !isCurrent())
+        !isCurrent()) {
       return null;
+    }
     final ticket = captureSetupTicket();
     bool current() => isCurrent() && receipt.current && ticket.current;
     if (!current()) return null;
@@ -233,8 +234,9 @@ extension MemoryNativeDraftRemovalStore on MemoryBookRepo {
     if (!identical(before._repo, this) ||
         !observed.current ||
         !support.usesDatabase(attachedDatabase) ||
-        !isCurrent())
+        !isCurrent()) {
       return null;
+    }
     final admission = _beginSetupBookWrite(before._ticket);
     if (admission == null) return null;
     observed._used = true;
@@ -332,8 +334,9 @@ extension MemoryNativeDraftRemovalStore on MemoryBookRepo {
         !observed.current ||
         receipt._journal.record.sessionId != parentSession ||
         !support.usesDatabase(attachedDatabase) ||
-        !isCurrent())
+        !isCurrent()) {
       return null;
+    }
     final admission = _beginSetupBookWrite(receipt._ticket!);
     if (admission == null) return null;
     receipt._used = true;

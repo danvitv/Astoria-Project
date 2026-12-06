@@ -45,13 +45,11 @@ String _uuid() {
 /// this service. A polling job keeps ONE original owner across all its awaits.
 final class DatacatAnonymousExtractor {
   DatacatAnonymousExtractor({
-    required DatacatAnonymousCredentialOwner credentials,
-    required DatacatAnonymousTransport transport,
+    required this._credentials,
+    required this._transport,
     bool Function()? isCurrent,
     Future<void> Function(Duration)? delay,
-  }) : _credentials = credentials,
-       _transport = transport,
-       _externalCurrent = isCurrent ?? (() => true),
+  }) : _externalCurrent = isCurrent ?? (() => true),
        _delay = delay ?? ((duration) => Future<void>.delayed(duration));
 
   final DatacatAnonymousCredentialOwner _credentials;

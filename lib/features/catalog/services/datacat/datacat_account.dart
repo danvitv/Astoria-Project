@@ -9,10 +9,9 @@ import 'datacat_models.dart';
 /// tokens live in the owner's callback, never in provider/UI/service fields.
 final class DatacatAccountService {
   DatacatAccountService({
-    required DatacatAccountCredentialOwner credentials,
-    required DatacatAccountTransport transport,
-  }) : _credentials = credentials,
-       _transport = transport;
+    required this._credentials,
+    required this._transport,
+  });
   final DatacatAccountCredentialOwner _credentials;
   final DatacatAccountTransport _transport;
   bool _disposed = false;
@@ -72,11 +71,12 @@ final class DatacatAccountService {
       canNavigate: (uri) => current() && publicApproval(uri, userCode),
     );
     _transport.check(current);
-    if (!approval.canPublish)
+    if (!approval.canPublish) {
       throw const DatacatApiException(
         status: 0,
         message: 'DataCat did not return a safe approval page',
       );
+    }
     onFlow?.call(approval);
     _transport.check(current);
     final deadline = DateTime.now().add(flow.expiresIn);

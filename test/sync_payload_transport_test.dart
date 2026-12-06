@@ -22,7 +22,7 @@ const _maxDecodedBytes = 128 * 1024 * 1024;
 const _sessionId = 'transport-session';
 
 class _RecordingCloudAdapter extends FakeCloudAdapter {
-  final uploadCalls = <String>[];
+  final attemptedUploads = <String>[];
   int partUploadCount = 0;
   int? failPartUploadNumber;
   void Function()? afterEnsureFolder;
@@ -36,7 +36,7 @@ class _RecordingCloudAdapter extends FakeCloudAdapter {
 
   @override
   Future<void> upload(String path, String data) async {
-    uploadCalls.add(path);
+    attemptedUploads.add(path);
     if (path.contains('.parts/')) {
       partUploadCount++;
       if (partUploadCount == failPartUploadNumber) {
@@ -185,7 +185,7 @@ void main() {
     await SyncPayloadTransport.upload(cloud, entry, data);
 
     expect(cloud.files, {entry.path: jsonEncode(data)});
-    expect(cloud.uploadCalls, [entry.path]);
+    expect(cloud.attemptedUploads, [entry.path]);
     expect(await SyncPayloadTransport.download(cloud, entry), data);
     expect(cloud.downloadCalls, [entry.path]);
   });
@@ -200,7 +200,7 @@ void main() {
       await SyncPayloadTransport.upload(cloud, entry, data);
 
       expect(cloud.files, {entry.path: json});
-      expect(cloud.uploadCalls, [entry.path]);
+      expect(cloud.attemptedUploads, [entry.path]);
       expect(cloud.ensuredFolders, isEmpty);
       expect(cloud.downloadCalls, isEmpty);
       expect(cloud.listFolderCalls, isEmpty);
@@ -285,7 +285,7 @@ void main() {
         expect(root['jsonBytes'], jsonBytes.length);
         expect(root['payloadHash'], sha256.convert(jsonBytes).toString());
         expect(chunks.length, inInclusiveRange(2, 256));
-        expect(cloud.uploadCalls, [
+        expect(cloud.attemptedUploads, [
           for (final chunk in chunks) _partPath(entry, chunk),
           entry.path,
         ]);
@@ -323,7 +323,7 @@ void main() {
         throwsA(anything),
       );
 
-      expect(cloud.uploadCalls, isEmpty);
+      expect(cloud.attemptedUploads, isEmpty);
       expect(cloud.downloadCalls, isEmpty);
       expect(cloud.ensuredFolders, isEmpty);
     });
@@ -475,7 +475,7 @@ void main() {
         );
 
         expect(cloud.partUploadCount, 2);
-        expect(cloud.uploadCalls, isNot(contains(mediumChatEntry.path)));
+        expect(cloud.attemptedUploads, isNot(contains(mediumChatEntry.path)));
         expect(cloud.files[mediumChatEntry.path], oldRoot);
         for (final file in chatFiles.entries) {
           expect(cloud.files[file.key], file.value);
@@ -522,7 +522,7 @@ void main() {
           );
 
           expect(cloud.files[mediumChatEntry.path], oldRoot);
-          expect(cloud.uploadCalls, isNot(contains(mediumChatEntry.path)));
+          expect(cloud.attemptedUploads, isNot(contains(mediumChatEntry.path)));
           expect(cloud.partUploadCount, checkpoint == 'part' ? 1 : 0);
           if (checkpoint == 'compression') {
             expect(cloud.ensuredFolders, isEmpty);
@@ -540,7 +540,7 @@ void main() {
     await SyncPayloadTransport.upload(cloud, entry, data);
 
     expect(cloud.files, {entry.path: jsonEncode(data)});
-    expect(cloud.uploadCalls, [entry.path]);
+    expect(cloud.attemptedUploads, [entry.path]);
     expect(await SyncPayloadTransport.download(cloud, entry), data);
   });
 
@@ -666,7 +666,7 @@ void main() {
       expect(root['jsonBytes'], jsonBytes.length);
       expect(root['payloadHash'], sha256.convert(jsonBytes).toString());
       expect(cloud.ensuredFolders, contains('${entry.path}.parts'));
-      expect(cloud.uploadCalls, [
+      expect(cloud.attemptedUploads, [
         for (final chunk in chunks) _partPath(entry, chunk),
         entry.path,
       ]);
@@ -801,7 +801,7 @@ void main() {
         cloud.files.keys.toSet().difference(chunkedFiles.keys.toSet()),
         isNotEmpty,
       );
-      expect(cloud.uploadCalls, isNot(contains(mediumEntry.path)));
+      expect(cloud.attemptedUploads, isNot(contains(mediumEntry.path)));
       expect(cloud.files[mediumEntry.path], oldRoot);
       expect(
         await SyncPayloadTransport.download(cloud, mediumEntry),

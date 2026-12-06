@@ -9,13 +9,15 @@ extension MemoryNativeDraftOwner on MemoryNativeEntryOwner {
     if (book == null ||
         book.sessionId != sessionId ||
         book.pendingDrafts.length > 128 ||
-        book.settings.vectorSearchEnabled)
+        book.settings.vectorSearchEnabled) {
       return null;
+    }
     final matches = book.pendingDrafts.where((d) => d.id == id).toList();
     if (matches.length != 1 ||
         matches.single.status != 'pending_approval' ||
-        matches.single.vectorSearch)
+        matches.single.vectorSearch) {
       return null;
+    }
     return matches.single;
   }
 

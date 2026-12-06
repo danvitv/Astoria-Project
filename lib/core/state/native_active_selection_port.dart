@@ -36,7 +36,9 @@ final class NativeActiveSelectionPort {
     if (_retired) return false;
     try {
       if (!controller.mounted || !preferences.store.current ||
-          !isOriginalOwnerCurrent()) _retired = true;
+          !isOriginalOwnerCurrent()) {
+        _retired = true;
+      }
     } catch (_) {
       _retired = true;
     }
@@ -55,7 +57,9 @@ final class NativeActiveSelectionPort {
     final raw = preferences.get(kind.key);
     // A wrong typed cache or state/store divergence is not an empty selection.
     if ((raw != null && raw is! String) || !lease.current ||
-        controller.state != raw || !current) return null;
+        controller.state != raw || !current) {
+      return null;
+    }
     return NativeActiveSelectionObservation._(this, raw as String?,
         _revision, lease);
   }
@@ -126,7 +130,9 @@ final class NativeActiveSelectionObservation {
     if (_retired) return false;
     if (!owner.current || !_lease.current || owner._revision != _revision ||
         owner.controller.state != value ||
-        owner.preferences.get(owner.kind.key) != value) _retired = true;
+        owner.preferences.get(owner.kind.key) != value) {
+      _retired = true;
+    }
     return !_retired;
   }
 }
@@ -144,7 +150,9 @@ final class NativeActiveSelectionReceipt {
     if (_retired) return false;
     if (!owner.current || !_lease.current || owner._revision != _revision ||
         owner.controller.state != after ||
-        owner.preferences.get(owner.kind.key) != after) _retired = true;
+        owner.preferences.get(owner.kind.key) != after) {
+      _retired = true;
+    }
     return !_retired;
   }
 }

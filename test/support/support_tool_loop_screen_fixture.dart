@@ -189,7 +189,7 @@ void toolLoopWidgetTest(
         // The graph has closed first. Dispose only the connection and directory
         // created above, outside the tripwire zone; never an application path.
         await _real(tester, () async {
-          originalConnection?.dispose();
+          originalConnection?.close();
           final directory = ownedDirectory;
           if (directory != null) await directory.delete(recursive: true);
         });

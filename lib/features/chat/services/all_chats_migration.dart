@@ -397,6 +397,7 @@ Future<void> offerAllChatsMigration(WidgetRef ref, BuildContext context) async {
   final navigator =
       rootNavigatorKey.currentState ??
       Navigator.of(context, rootNavigator: true);
+  if (!navigator.mounted) return;
   final migrate =
       await showDialog<bool>(
         context: navigator.context,

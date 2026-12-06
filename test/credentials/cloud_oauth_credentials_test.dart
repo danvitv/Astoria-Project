@@ -298,8 +298,9 @@ void main() {
       'secure $failure failure is not absence or plaintext HTTP fallback',
       () async {
         if (failure == 'read') fixture.storage.readError = StateError(_access);
-        if (failure == 'write')
+        if (failure == 'write') {
           fixture.storage.writeError = StateError(_access);
+        }
         if (failure == 'readback') fixture.storage.dropWrites = true;
         final http = _Adapter((_) => (status: 200, body: _reply()));
         await expectLater(
@@ -1317,10 +1318,12 @@ void main() {
             ),
             hasLength(1),
           );
-          if (failure == 'write throws')
+          if (failure == 'write throws') {
             fixture.storage.writeError = StateError(_next);
-          if (failure == 'readback throws')
+          }
+          if (failure == 'readback throws') {
             fixture.storage.readError = StateError(_next);
+          }
           owner.dispose();
           release.complete();
           await observed;

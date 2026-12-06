@@ -25,12 +25,10 @@ final class ImageNovelAiAuthSummary {
 /// Image-only native custody. No readable key state or shared LLM fallback.
 final class ImageNovelAiCredentialOwner {
   ImageNovelAiCredentialOwner({
-    required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._vault,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
-  }) : _vault = vault,
-       _redaction = redaction,
-       source = ImageNovelAiLegacySource(originalPreferences);
+  }) : source = ImageNovelAiLegacySource(originalPreferences);
 
   static final _slot = CredentialSlot(domain: 'image.novelai', id: 'native');
   static final _nativeAdmissions = Expando<int>();
@@ -61,8 +59,9 @@ final class ImageNovelAiCredentialOwner {
       _seenAdmission == 0 ||
       _verifiedNativeAdmissions[_vault] == _seenAdmission;
   void _check(int epoch, SavedPreferencesLease lease) {
-    if (!_current(epoch) || !lease.current || !_nativeReady)
+    if (!_current(epoch) || !lease.current || !_nativeReady) {
       throw const CredentialVaultAdmissionDenied();
+    }
   }
 
   Future<T> _run<T>(Future<T> Function() work) {
@@ -212,8 +211,9 @@ final class ImageNovelAiCredentialOwner {
           value.isEmpty ? '' : destinations.encode(value),
           isCurrent: () => _current(epoch) && lease.current,
         );
-        if ((_nativeAdmissions[_vault] ?? 0) == admission)
+        if ((_nativeAdmissions[_vault] ?? 0) == admission) {
           _verifiedNativeAdmissions[_vault] = admission;
+        }
         return ImageNovelAiAuthSummary(
           configured: committed.configured,
           revision: epoch,
@@ -233,11 +233,13 @@ final class ImageNovelAiCredentialOwner {
   }
 
   Future<bool> hasNativeRecord(bool Function() isCurrent) async {
-    if (!isCurrent() || !source.current)
+    if (!isCurrent() || !source.current) {
       throw const CredentialVaultAdmissionDenied();
+    }
     final present = await _vault.hasStoredValue(_slot);
-    if (!isCurrent() || !source.current)
+    if (!isCurrent() || !source.current) {
       throw const CredentialVaultAdmissionDenied();
+    }
     return present;
   }
 
@@ -284,12 +286,13 @@ final class ImageNovelAiCredentialOwner {
       }
     });
     check();
-    if (safeError != null)
+    if (safeError != null) {
       throw StateError(
         (activeErrorRedactor ?? _defaultRedactor).redactText(
           _redaction.redactor.redactText(safeError!),
         ),
       );
+    }
     return result;
   }
 

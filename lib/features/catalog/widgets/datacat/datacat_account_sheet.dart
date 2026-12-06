@@ -111,8 +111,9 @@ class _DatacatLinkSheetState extends ConsumerState<DatacatLinkSheet> {
     try {
       await notifier.link(
         onFlow: (flow) {
-          if (mounted && !_closed && flow.canPublish)
+          if (mounted && !_closed && flow.canPublish) {
             setState(() => _flow = flow);
+          }
         },
         isCancelled: () => _closed,
       );

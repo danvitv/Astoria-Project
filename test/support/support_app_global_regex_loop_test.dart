@@ -59,7 +59,7 @@ void main() {
         core.call('astoria_global_regex_scripts_list', {}, id: 'discover_regex'),
         next: (_) {
           final messages = core.wire.last['messages'] as List;
-          final result = messages.cast<Map>().lastWhere(
+          final result = messages.cast<Map<Object?, Object?>>().lastWhere(
             (m) => m['role'] == 'tool',
           );
           expect(result['tool_call_id'], 'discover_regex');
@@ -237,7 +237,7 @@ void main() {
           final data = result['data'] as Map;
           if (round == 3) {
             final messages = core.wire.last['messages'] as List;
-            final tool = messages.cast<Map>().lastWhere(
+            final tool = messages.cast<Map<Object?, Object?>>().lastWhere(
               (m) => m['role'] == 'tool',
             );
             expect(tool['tool_call_id'], 'bounded_regex_again');
@@ -256,7 +256,7 @@ void main() {
           expect(data['unlistedCount'], 3);
           expect(data['truncated'], true);
           expect(data['visibility'], 'originalLoadedOwnerOnly');
-          final records = (data['records'] as List).cast<Map>();
+          final records = (data['records'] as List).cast<Map<Object?, Object?>>();
           expect(records.first, {'id': 'safe-global-3', 'disabled': true});
           expect(records.elementAt(1).containsKey('name'), false);
           expect(records.elementAt(2).containsKey('name'), false);

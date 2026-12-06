@@ -339,8 +339,9 @@ final class _ModelSourceToolRun
       if (utf8.encode(jsonEncode(wire)).length > nav.Limits.wireBytes) {
         throw const SupportAppActionRefused(SupportAppActionCode.unavailable);
       }
-      if (observations.isNotEmpty)
+      if (observations.isNotEmpty) {
         await _persistCatalog(observations, wire, context);
+      }
       check(context);
       return wire;
     }
@@ -539,15 +540,17 @@ final class _ModelSourceToolRun
         isCurrent: () => original(context),
       );
       check(context);
-      if (pending == null)
+      if (pending == null) {
         throw const SupportAppActionRefused(SupportAppActionCode.conflict);
+      }
       final actual = await run.service._writer.extendReplySourcesAttested(
         expected: pending,
         provenanceJson: encoded,
         isCurrent: () => original(context),
       );
-      if (actual == null)
+      if (actual == null) {
         throw const SupportAppActionRefused(SupportAppActionCode.conflict);
+      }
       run.expected = actual.reservation;
       return actual;
     });

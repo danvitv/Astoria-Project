@@ -154,21 +154,25 @@ class BlockImageRenderer {
       );
     }
 
-    if (settings == null || !hasWork(sourceContent))
+    if (settings == null || !hasWork(sourceContent)) {
       return result(sourceContent);
+    }
 
     try {
       final service = await ref
           .read(imageGenSettingsProvider.notifier)
           .getServiceAsync();
-      if (!ownsPublication())
+      if (!ownsPublication()) {
         return BlockImageRenderResult(null, isPublishable);
+      }
       final apiConfig = await _apiConfigFor(context);
-      if (!ownsPublication())
+      if (!ownsPublication()) {
         return BlockImageRenderResult(null, isPublishable);
+      }
       final recentContexts = await _recentImageContexts(context);
-      if (!ownsPublication())
+      if (!ownsPublication()) {
         return BlockImageRenderResult(null, isPublishable);
+      }
       final rendered = await service.processMessageImages(
         text: sourceContent,
         settings: settings,
@@ -200,8 +204,9 @@ class BlockImageRenderer {
       );
       return result(rendered);
     } on DioException catch (e) {
-      if (CancelToken.isCancel(e))
+      if (CancelToken.isCancel(e)) {
         return BlockImageRenderResult(null, isPublishable);
+      }
       return result(
         ImageTagMarkup.replaceTagWithError(sourceContent, 0, formatError(e)),
       );

@@ -80,8 +80,9 @@ class InfoBlocksRepository extends DatabaseAccessor<AppDatabase>
               t.blockId.equals(target.blockId),
         );
       final row = await query.getSingleOrNull();
-      if (row == null || !isPublishable(row.content) || !isPublishable(content))
+      if (row == null || !isPublishable(row.content) || !isPublishable(content)) {
         return null;
+      }
       await (update(infoBlocks)..where((t) => t.id.equals(row.id))).write(
         InfoBlocksCompanion(
           content: Value(content),

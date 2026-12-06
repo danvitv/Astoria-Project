@@ -144,8 +144,9 @@ class GeneratedBlockHandler implements BlockHandler {
     ).render(context: context, sourceContent: content);
 
     final imageContent = rendered.content;
-    if (imageContent == null || !rendered.isPublishable(imageContent))
+    if (imageContent == null || !rendered.isPublishable(imageContent)) {
       return null;
+    }
     content = imageContent;
 
     if (blockConfig.render == BlockRender.panel) {

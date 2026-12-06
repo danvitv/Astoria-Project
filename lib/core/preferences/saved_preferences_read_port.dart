@@ -7,12 +7,10 @@ import 'tracked_shared_preferences.dart';
 /// not a callback that looks up a fresh provider after an await.
 final class SavedPreferencesReadPort {
   SavedPreferencesReadPort({
-    required Future<SharedPreferences> original,
-    required bool Function() producerCurrent,
-    SharedPreferences? loaded,
-  }) : _original = original,
-       _producerCurrent = producerCurrent,
-       _loaded = loaded;
+    required this._original,
+    required this._producerCurrent,
+    this._loaded,
+  });
   final Future<SharedPreferences> _original;
   final bool Function() _producerCurrent;
   final SharedPreferences? _loaded;

@@ -454,7 +454,7 @@ Future<void> _commitCase({required bool undo, required String fault}) async {
     try {
       await f.close();
     } finally {
-      raw.dispose();
+      raw.close();
     }
   }
 }

@@ -428,7 +428,7 @@ void main() {
           final adapter = _NaisteraAdapter((request) {
             final authenticated = request.headers['Authorization'] != null;
             if (authenticated || failure == 'empty key') {
-              if (failure.startsWith('HTTP'))
+              if (failure.startsWith('HTTP')) {
                 return ResponseBody.fromString(
                   '{}',
                   int.parse(failure.split(' ').last),
@@ -436,6 +436,7 @@ void main() {
                     Headers.contentTypeHeader: ['application/json'],
                   },
                 );
+              }
               throw DioException(
                 requestOptions: request,
                 type: failure == 'cancelled'
@@ -532,8 +533,9 @@ void main() {
           });
           final dio = Dio()..httpClientAdapter = adapter;
           addTearDown(() => dio.close());
-          if (location == 'base')
+          if (location == 'base') {
             activeErrorRedactor = SecretRedactor(knownSecrets: const [alias]);
+          }
           await expectLater(
             NaisteraImageProvider(
               baseUrl: location == 'base'

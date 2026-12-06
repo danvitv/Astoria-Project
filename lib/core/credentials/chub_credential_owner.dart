@@ -30,14 +30,11 @@ final class ChubCredentialAccount {
 /// saved-application dataset is used for catalog authentication.
 final class ChubCredentialOwner {
   ChubCredentialOwner({
-    required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._vault,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
-    void Function()? onAuthAdmission,
-  }) : _vault = vault,
-       _redaction = redaction,
-       _originalPreferences = originalPreferences,
-       _onAuthAdmission = onAuthAdmission,
+    this._onAuthAdmission,
+  }) : _originalPreferences = originalPreferences,
        _legacy = ChubLegacyCredentialSource(originalPreferences);
 
   static final _slot = CredentialSlot(domain: 'catalog.chub', id: 'account');

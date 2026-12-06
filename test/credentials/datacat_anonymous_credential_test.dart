@@ -45,7 +45,7 @@ Map<String, dynamic> _card({
     'personality': definition,
     'description': 'SYNTHETIC_NOTES',
     'first_messages': ['FIRST', 'SECOND'],
-    if (avatar != null) 'avatar': avatar,
+    'avatar': ?avatar,
   },
 };
 
@@ -239,10 +239,12 @@ void main() {
     test(
       '$failure is not absence, plaintext fallback or identify permission',
       () async {
-        if (failure == 'secure read')
+        if (failure == 'secure read') {
           storage.readError = StateError('PRIVATE $_legacy');
-        if (failure == 'secure write')
+        }
+        if (failure == 'secure write') {
           storage.writeError = StateError('PRIVATE $_legacy');
+        }
         if (failure == 'unequal readback') storage.dropWrites = true;
         final adapter = _Adapter((_) => (status: 200, body: _card()));
         final result = await extractor(adapter).extractAndPoll(_url);
@@ -320,7 +322,7 @@ void main() {
       'missing/empty original identity is never generated or rebound: $device',
       () async {
         await preferences({
-          if (device != null) _deviceKey: device,
+          _deviceKey: ?device,
           'gz_dc_user_token': _linked,
         });
         final adapter = _Adapter(
@@ -848,8 +850,9 @@ void main() {
             });
             return (status: 200, body: {'sessionToken': _next});
           }
-          if (++calls == 1)
+          if (++calls == 1) {
             return (status: status, body: {'error': 'EXPIRED $_legacy'});
+          }
           expect(request.headers['X-Session-Token'], _next);
           return (status: 200, body: _card(definition: '$_legacy $_next'));
         });
@@ -1358,8 +1361,9 @@ void main() {
         if (request.uri.path == '/api/liberator/identify') {
           return (status: 200, body: {'sessionToken': _next});
         }
-        if (request.method == 'POST')
+        if (request.method == 'POST') {
           return (status: 200, body: {'requestId': 'MY_REQUEST'});
+        }
         return (
           status: 200,
           body: {

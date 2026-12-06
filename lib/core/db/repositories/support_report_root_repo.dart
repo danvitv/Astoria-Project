@@ -42,8 +42,8 @@ final class SupportReportRootRepo {
     required this.database,
     required this.nativeSource,
     required this.history,
-    required bool Function() isCurrent,
-  }) : _isCurrent = isCurrent;
+    required this._isCurrent,
+  });
 
   final AppDatabase database;
   final NativeDataSourceIdentity nativeSource;

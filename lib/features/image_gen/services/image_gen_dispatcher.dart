@@ -137,8 +137,9 @@ class ImageGenDispatcher {
       },
     );
     if (settings.apiType != ImageGenApiType.novelai &&
-        settings.apiType != ImageGenApiType.naistera)
+        settings.apiType != ImageGenApiType.naistera) {
       recordDiagnostic();
+    }
     switch (settings.apiType) {
       case ImageGenApiType.openai:
         return _openai(
@@ -189,8 +190,9 @@ class ImageGenDispatcher {
         );
       case ImageGenApiType.naistera:
         final owner = naisteraCredentials;
-        if (owner == null)
+        if (owner == null) {
           throw StateError('Native Naistera credential owner unavailable');
+        }
         return owner.withApiKey(
           destinations: owner.destinations,
           model: settings.naisteraModel,
@@ -245,8 +247,9 @@ class ImageGenDispatcher {
         );
       case ImageGenApiType.novelai:
         final owner = novelaiCredentials;
-        if (owner == null)
+        if (owner == null) {
           throw StateError('Native NovelAI credential owner unavailable');
+        }
         final destinations = ImageNovelAiDestinations(
           settings.novelai.endpoint,
           settings.novelai.model,
@@ -256,13 +259,15 @@ class ImageGenDispatcher {
           destinations: destinations,
           consume: (key, check) {
             check();
-            if (!publicModel(settings.novelai.model))
+            if (!publicModel(settings.novelai.model)) {
               throw StateError('Image model selection unavailable');
+            }
             // Secure preparation has now registered even retained legacy aliases.
             // A local coordinator need not own the diagnostic global sink; omit a
             // private diagnostic rather than trusting a different sink's coverage.
-            if (owner.capturePublicTextGuard(url: true)(prompt))
+            if (owner.capturePublicTextGuard(url: true)(prompt)) {
               recordDiagnostic();
+            }
             return (novelaiClientFactory?.call(check) ??
                     NovelAIImageProvider(checkCurrent: check))
                 .generate(
@@ -450,16 +455,18 @@ class ImageGenDispatcher {
     final config = settings.openrouter;
     final caps = openRouterCapabilities(config.model);
     final owner = openrouterCredentials;
-    if (owner == null)
+    if (owner == null) {
       throw StateError('Native OpenRouter credential owner unavailable');
+    }
     final destinations = ImageOpenRouterDestinations(config.endpoint);
     final publicUrl = owner.capturePublicTextGuard(url: true);
     final publicModel = owner.capturePublicTextGuard();
     return owner.withApiKey(
       destinations: destinations,
       consume: (key, checkCurrent) {
-        if (!publicModel(config.model))
+        if (!publicModel(config.model)) {
           throw StateError('Image model selection unavailable');
+        }
         return (openrouterClientFactory?.call(checkCurrent, publicUrl) ??
                 OpenRouterImageProvider(
                   checkCurrent: checkCurrent,
@@ -510,8 +517,9 @@ class ImageGenDispatcher {
         : null;
     final labeledPrompt = imagePromptWithReferenceLabels(prompt, references);
     final owner = routmyCredentials;
-    if (owner == null)
+    if (owner == null) {
       throw StateError('Native rout.my credential owner unavailable');
+    }
     try {
       return await owner.withApiKey(
         origin: settings.routmyMirror.baseUrl,

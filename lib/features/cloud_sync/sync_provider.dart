@@ -182,8 +182,9 @@ final syncServiceProvider = FutureProvider<SyncService>((ref) async {
       // for a later service's publication guard after that await.
       final original = owned!.capturePublicationGuard();
       return saveLorebookActivations(activations, null, () {
-        if (disposed || !original())
+        if (disposed || !original()) {
           throw const CredentialVaultAdmissionDenied();
+        }
       }, originalPreferences);
     },
     reconcilePulledSessions: SyncSessionConsistencyRepo(
@@ -211,8 +212,9 @@ final syncServiceProvider = FutureProvider<SyncService>((ref) async {
   final initializing = service.init();
   final originalWorkflow = service.capturePublicationGuard();
   await initializing;
-  if (disposed || !originalWorkflow())
+  if (disposed || !originalWorkflow()) {
     throw StateError('Cloud sync owner retired');
+  }
 
   ref.read(syncProviderProvider.notifier).state = service.provider;
   ref.read(syncConnectedProvider.notifier).state = service.isConnected();

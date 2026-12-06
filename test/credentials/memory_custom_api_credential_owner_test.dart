@@ -8,7 +8,6 @@ import 'package:glaze_flutter/core/credentials/credential_vault.dart';
 import 'package:glaze_flutter/core/credentials/memory_custom_api_credential_owner.dart';
 import 'package:glaze_flutter/core/credentials/memory_custom_api_legacy_source.dart';
 import 'package:glaze_flutter/core/credentials/secret_redaction_coordinator.dart';
-import 'package:glaze_flutter/core/preferences/tracked_shared_preferences.dart';
 import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/memory_custom_api_credentials_provider.dart';
 import 'package:glaze_flutter/core/state/pipeline_settings_provider.dart';

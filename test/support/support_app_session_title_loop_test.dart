@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/drift.dart' hide isNotNull, isNull;
@@ -396,7 +397,9 @@ void main() {
         if (!fenced &&
             statement.toLowerCase().startsWith('update chat_sessions')) {
           fenced = true;
-          c.read(chatNativeOwnerRegistryProvider).beforeSessionSelection();
+          unawaited(
+            c.read(chatNativeOwnerRegistryProvider).beforeSessionSelection(),
+          );
         }
       };
       await f.apply(tester);

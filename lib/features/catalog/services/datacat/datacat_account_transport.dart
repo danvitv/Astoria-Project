@@ -12,10 +12,9 @@ import 'datacat_errors.dart';
 /// Response-token aliases are registered before ANY error/state publication.
 final class DatacatAccountTransport {
   DatacatAccountTransport({
-    required SecretRedactionCoordinator redaction,
+    required this._redaction,
     Dio? dio,
-  }) : _redaction = redaction,
-       _dio =
+  }) : _dio =
            dio ??
            Dio(
              BaseOptions(
@@ -98,8 +97,9 @@ final class DatacatAccountTransport {
             uri.userInfo.isNotEmpty ||
             (uri.hasPort && uri.port != 443) ||
             RegExp(r'[\s\\]').hasMatch(value) ||
-            RegExp(r'%(?![a-fA-F0-9]{2})').hasMatch(value))
+            RegExp(r'%(?![a-fA-F0-9]{2})').hasMatch(value)) {
           return false;
+        }
         final fields = <String>[
           // Disarm URL recognition without losing whole-value or cross-component
           // known-secret matching. Diagnostic redaction would erase the query.
@@ -111,7 +111,7 @@ final class DatacatAccountTransport {
             entry.key,
             ...entry.value,
           ],
-          if (userCode != null) userCode,
+          ?userCode,
         ];
         return fields.every(publicText);
       } catch (_) {
@@ -129,11 +129,12 @@ final class DatacatAccountTransport {
           maxNodes: 8192,
         )
         .redactJson(data);
-    if (safe is! Map)
+    if (safe is! Map) {
       throw const DatacatApiException(
         status: 0,
         message: 'DataCat response could not be read safely',
       );
+    }
     return safe.cast<String, dynamic>();
   }
 
@@ -167,12 +168,13 @@ final class DatacatAccountTransport {
     required bool Function() isCurrent,
   }) async {
     check(isCurrent);
-    if (!datacatConfigured)
+    if (!datacatConfigured) {
       throw const DatacatApiException(
         status: 0,
         code: 'client_id_missing',
         message: 'DataCat client id is not configured',
       );
+    }
     if (token != null) _redaction.registerSecret(token);
     if (body != null) _register(body);
     final original = _redaction.redactor;
@@ -215,11 +217,12 @@ final class DatacatAccountTransport {
         );
       }
       if (status == 204 && method == 'DELETE') return const {};
-      if (data.isEmpty)
+      if (data.isEmpty) {
         throw const DatacatApiException(
           status: 0,
           message: 'DataCat returned an invalid response',
         );
+      }
       return data; // Raw aliases are ephemeral inside trusted linking only.
     } on CredentialVaultAdmissionDenied {
       rethrow;

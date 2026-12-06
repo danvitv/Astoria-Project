@@ -72,8 +72,9 @@ class ImageGenConnectionService {
         );
       case ImageGenApiType.naistera:
         final owner = _naistera;
-        if (owner == null)
+        if (owner == null) {
           throw StateError('Native Naistera credential owner unavailable');
+        }
         await owner.withApiKey<void>(
           destinations: owner.destinations,
           model: settings.naisteraModel,
@@ -96,8 +97,9 @@ class ImageGenConnectionService {
           settings.openrouter.endpoint,
         );
         final owner = _openrouter;
-        if (owner == null)
+        if (owner == null) {
           throw StateError('Native OpenRouter credential owner unavailable');
+        }
         await owner.withApiKey<void>(
           destinations: destinations,
           consume: (key, check) async {
@@ -127,8 +129,9 @@ class ImageGenConnectionService {
           settings.novelai.model,
         );
         final owner = _novelai;
-        if (owner == null)
+        if (owner == null) {
           throw StateError('Native NovelAI credential owner unavailable');
+        }
         await owner.withApiKey<void>(
           destinations: destinations,
           consume: (key, check) async {
@@ -172,8 +175,9 @@ class ImageGenConnectionService {
     ImageGenSettings settings,
   ) async {
     final owner = _naistera;
-    if (owner == null)
+    if (owner == null) {
       throw StateError('Native Naistera credential owner unavailable');
+    }
     final public = owner.capturePublicTextGuard();
     final catalog = await owner.withApiKey<List<NaisteraModelInfo>>(
       destinations: owner.destinations,
@@ -224,8 +228,9 @@ class ImageGenConnectionService {
             name is! String ||
             id.isEmpty ||
             !publicText(id) ||
-            !publicText(name))
+            !publicText(name)) {
           continue;
+        }
         final endpoints = raw['endpoints'];
         final endpointList = endpoints is List
             ? endpoints.map((endpoint) => endpoint.toString()).toList()
@@ -258,8 +263,9 @@ class ImageGenConnectionService {
     Future<T> Function(String, void Function()) consume,
   ) {
     final owner = _routmy;
-    if (owner == null)
+    if (owner == null) {
       throw StateError('Native rout.my credential owner unavailable');
+    }
     return owner.withApiKey(
       origin: settings.routmyMirror.baseUrl,
       consume: consume,
@@ -272,8 +278,9 @@ class ImageGenConnectionService {
       settings.openrouter.endpoint,
     );
     final owner = _openrouter;
-    if (owner == null)
+    if (owner == null) {
       throw StateError('Native OpenRouter credential owner unavailable');
+    }
     final publicText = owner.capturePublicTextGuard();
     final result = await owner.withApiKey<List<String>>(
       destinations: destinations,

@@ -11,7 +11,6 @@ import 'package:glaze_flutter/core/credentials/image_routmy_credential_owner.dar
 import 'package:glaze_flutter/core/credentials/image_openrouter_credential_owner.dart';
 import 'package:glaze_flutter/core/credentials/image_novelai_credential_owner.dart';
 import 'package:glaze_flutter/core/credentials/image_naistera_credential_owner.dart';
-import 'package:glaze_flutter/core/preferences/saved_preferences_owner.dart';
 import 'package:glaze_flutter/core/credentials/secret_redaction_coordinator.dart';
 import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/utils/error_format.dart';
@@ -561,7 +560,7 @@ void main() {
     },
   );
 
-  for (final replaceSink in [false, true])
+  for (final replaceSink in [false, true]) {
     testWidgets(
       'Naistera actual sheet scalar gesture keeps denied model/catalog raw (CURRENT=$replaceSink)',
       (tester) async {
@@ -612,10 +611,11 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        if (replaceSink)
+        if (replaceSink) {
           activeErrorRedactor = SecretRedactor(knownSecrets: const [alias]);
-        else
+        } else {
           redaction.registerSecret(alias);
+        }
         await tester.pumpAndSettle();
         expect(
           container.read(imageGenSettingsProvider).value!.naisteraModel,
@@ -652,6 +652,7 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+  }
 
   test(
     'Naistera public HTTP catalog survives original queued settings CAS',
@@ -748,7 +749,7 @@ void main() {
     },
   );
 
-  for (final latePolicy in [false, true])
+  for (final latePolicy in [false, true]) {
     testWidgets(
       'Naistera real HTTP catalog -> queued native settings -> original picker (late policy=$latePolicy)',
       (tester) async {
@@ -889,6 +890,7 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+  }
 
   testWidgets(
     'native NovelAI blank key Set/Clear never hydrates/reveals or saves a DTO',
@@ -1043,8 +1045,9 @@ void main() {
         );
         await tester.pumpAndSettle();
         final policy = replaceSink ? current : redaction;
-        for (final alias in [model, negative, sampler])
+        for (final alias in [model, negative, sampler]) {
           policy.registerSecret(alias);
+        }
         if (replaceSink) activeErrorRedactor = current.redactor;
         await tester.pumpAndSettle();
         final steps = find.descendant(

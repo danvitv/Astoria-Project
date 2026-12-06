@@ -257,13 +257,15 @@ void main() {
             ? f.screen.core.boundSyntheticSecret
             : draftTextBefore,
         draftRaw: (raw) {
-          if (mode == 'duplicateId')
+          if (mode == 'duplicateId') {
             return raw.replaceFirst('sibling-draft', draftTextId);
-          if (mode == 'escapedDuplicateKey')
+          }
+          if (mode == 'escapedDuplicateKey') {
             return raw.replaceFirst(
               '"id": "$draftTextId"',
               '"id": "$draftTextId", "\\u0069d": "$draftTextId"',
             );
+          }
           final drafts = jsonDecode(raw) as List;
           if (mode == 'count129') {
             for (var n = drafts.length; n < 129; n++) {
@@ -323,8 +325,9 @@ void main() {
         await startDraftRemoval(tester, f, confirmation: false);
         final reply = await f.finish(tester);
         expect(await draftTextRow(tester, f), before);
-        if (mode != 'settingsVector')
+        if (mode != 'settingsVector') {
           expect(draftMemoryOwner(f).readBook(), same(cache));
+        }
         await noDraftJournal(tester, f);
         f.noEgress(reply.body);
       } finally {
@@ -527,8 +530,9 @@ void main() {
           sql.afterWrite = (s) async {
             if (s.trimLeft().toLowerCase().startsWith(
               'update memory_book_rows',
-            ))
+            )) {
               written = true;
+            }
           };
           await configurationAction(tester, () async {
             final originalZone = Zone.current;
@@ -590,8 +594,9 @@ void main() {
         } finally {
           sql.afterWrite = null;
           sql.afterOuterSend = null;
-          if (ordinaryWriter != null)
+          if (ordinaryWriter != null) {
             await configurationAction(tester, () => ordinaryWriter!);
+          }
           await unmountDraftMemory(tester, tab);
         }
       },
@@ -865,8 +870,9 @@ void main() {
           }
 
           if (fault == 'commitSend') sql.beforeOuterSend = commitFault;
-          if (fault == 'commitDelivery' || fault == 'publicationLoss')
+          if (fault == 'commitDelivery' || fault == 'publicationLoss') {
             sql.afterOuterSend = commitFault;
+          }
           await f.apply(tester);
           final reply = await f.finish(tester);
           sql.afterWrite = null;

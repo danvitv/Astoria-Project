@@ -18,8 +18,9 @@ Future<bool?> requestSupportApplicationDataConsent({
 }) async {
   if (!context.mounted ||
       !isCurrent() ||
-      !controller.isDisplayedIntentCurrent(displayedIntent))
+      !controller.isDisplayedIntentCurrent(displayedIntent)) {
     return false;
+  }
   final runtime = controller.runtime;
   final session = runtime.sessionId, lifetime = runtime.lifetime;
   final review = await controller.prepareReview(
@@ -30,8 +31,9 @@ Future<bool?> requestSupportApplicationDataConsent({
       !isCurrent() ||
       review == null ||
       runtime.sessionId != session ||
-      runtime.lifetime != lifetime)
+      runtime.lifetime != lifetime) {
     return false;
+  }
   final owner = runtime.writeOwner;
   final configuration = runtime.configurationRevision();
   bool current() =>
@@ -107,8 +109,9 @@ class _ConsentSheetState extends State<SupportApplicationDataConsentSheet> {
     if (_closed ||
         !mounted ||
         ModalRoute.of(context)?.isCurrent != true ||
-        (accepted && !widget.isCurrent()))
+        (accepted && !widget.isCurrent())) {
       return;
+    }
     _closed = true;
     Navigator.of(context).pop(accepted);
   }

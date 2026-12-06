@@ -194,12 +194,14 @@ final class _ModelRun {
           source != null) {
         // Derived native maintenance settles BEFORE any conversation/source
         // snapshots. Never write inside ROOT or rebase an issued source fence.
-        if (!source.usesDatabase(service._db))
+        if (!source.usesDatabase(service._db)) {
           _refuse(SupportModelRefusal.stale);
+        }
         final latest = await operation.policy(sessionId);
         operation.check();
-        if (!_samePolicy(binding.policy, latest))
+        if (!_samePolicy(binding.policy, latest)) {
           _refuse(SupportModelRefusal.stale);
+        }
         await source.prepareAutomaticHistory(isCurrent: current);
         operation.check();
       }

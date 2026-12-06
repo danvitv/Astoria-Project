@@ -62,11 +62,11 @@ final class DatacatAccountLegacySource {
     // FIFO holds the original source through absence/write/readback. An invoked
     // write settles verification even if later backup intent retires admission.
     DatacatInstallationOwner.admitCredentialMutation(vault,
-      isCurrent: () => current() && _lease!.current);
+      isCurrent: () => current() && _lease.current);
     await vault.importIfAbsentGuarded(
       slot,
       envelope,
-      isCurrent: () => current() && _lease!.current,
+      isCurrent: () => current() && _lease.current,
     );
     check();
   });

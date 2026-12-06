@@ -74,11 +74,12 @@ class _NativeMemoryCustomApiSettingsState
             : 'Key not configured for this connection.',
       );
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _status =
               'Connection save was not confirmed. Reopen settings before retrying.',
         );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -87,8 +88,9 @@ class _NativeMemoryCustomApiSettingsState
   Future<void> _writeKey({required bool clear}) async {
     final saved = ref.read(pipelineSettingsProvider).memoryBookApi;
     final settings = clear ? saved : widget.api;
-    if ((!clear && (settings != saved || _key.text.trim().isEmpty)) || _busy)
+    if ((!clear && (settings != saved || _key.text.trim().isEmpty)) || _busy) {
       return;
+    }
     final owner = ref.read(memoryCustomApiCredentialOwnerProvider);
     // Capture the native input/producer/settings lease BEFORE the first await.
     final pending = owner.setApiKey(
@@ -110,8 +112,9 @@ class _NativeMemoryCustomApiSettingsState
     if (summary.verifiedCommit && summary.retired) {
       return 'Key write verified; settings changed before completion. Reopen settings.';
     }
-    if (summary.unknownCommit)
+    if (summary.unknownCommit) {
       return 'Key write outcome is unknown. Nothing was rolled back.';
+    }
     if (summary.unavailable) return 'Key action was refused before writing.';
     return clear
         ? 'Key cleared in secure storage.'

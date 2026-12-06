@@ -1109,8 +1109,9 @@ void main() {
           final result = await (await f.start()).finished.timeout(
             const Duration(seconds: 30),
           );
-          if (f.scriptError != null)
+          if (f.scriptError != null) {
             Error.throwWithStackTrace(f.scriptError!, f.scriptStack!);
+          }
           expect(
             result.message?.status,
             'complete',

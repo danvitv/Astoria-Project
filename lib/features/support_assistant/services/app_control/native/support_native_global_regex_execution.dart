@@ -17,13 +17,16 @@ extension _GlobalRegexExecution on SupportNativeGlobalRegexAdapter {
         context.domainEffectMatches(plan.target, plan);
     bool beforeCurrent() =>
         nativeCurrent() && plan.observed.current && plan.inventory.current;
-    if (!beforeCurrent())
+    if (!beforeCurrent()) {
       return SupportAppActionOutcome(SupportAppActionCode.stale);
+    }
     final sourcesCurrent = _retainedSources(plan, context);
-    if (sourcesCurrent == null)
+    if (sourcesCurrent == null) {
       return SupportAppActionOutcome(SupportAppActionCode.stale);
-    if (!plan.undo && plan.observed.disabled)
+    }
+    if (!plan.undo && plan.observed.disabled) {
       return SupportAppActionOutcome(SupportAppActionCode.noChange);
+    }
     SupportMutationReservation? pending;
     var effect = SupportAppActionEffect.none;
     try {
@@ -45,9 +48,10 @@ extension _GlobalRegexExecution on SupportNativeGlobalRegexAdapter {
               ),
               isCurrent: beforeCurrent,
             );
-      if (pending == null)
+      if (pending == null) {
         return SupportAppActionOutcome(SupportAppActionCode.stale);
-      if (!beforeCurrent())
+      }
+      if (!beforeCurrent()) {
         return await _settleRegex(
           pending,
           false,
@@ -58,6 +62,7 @@ extension _GlobalRegexExecution on SupportNativeGlobalRegexAdapter {
           context,
           sourcesCurrent,
         );
+      }
       final valid = await chats.revalidateNativeSelectionInventory(
         plan.inventory,
         beforeCurrent,
@@ -138,7 +143,7 @@ extension _GlobalRegexExecution on SupportNativeGlobalRegexAdapter {
       fact: fact,
       hasOriginalDbCustody: nativeCurrent,
     );
-    if (settled == null)
+    if (settled == null) {
       return SupportAppActionOutcome(
         SupportAppActionCode.storageUncertain,
         effect: effect,
@@ -148,8 +153,10 @@ extension _GlobalRegexExecution on SupportNativeGlobalRegexAdapter {
           'refreshPending': true,
         },
       );
-    if (effect == SupportAppActionEffect.none)
+    }
+    if (effect == SupportAppActionEffect.none) {
       return SupportAppActionOutcome(SupportAppActionCode.conflict);
+    }
     if (effect == SupportAppActionEffect.uncertain) {
       return SupportAppActionOutcome(
         SupportAppActionCode.storageUncertain,
@@ -198,7 +205,7 @@ extension _GlobalRegexExecution on SupportNativeGlobalRegexAdapter {
         'affectedScripts': 1,
         'affectedPreferenceKeys': 1,
         'receiptRetained': handle != null,
-        if (handle != null) 'receipt': handle,
+        'receipt': ?handle,
         'refreshPending': receipt == null,
       },
     );

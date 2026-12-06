@@ -366,10 +366,10 @@ final class DatacatAccountApproval {
 
   DatacatAccountApproval({
     required this.uri,
-    required bool Function(String uri) canNavigate,
+    required this._canNavigate,
     this.userCode,
     this.expiresIn = const Duration(minutes: 10),
-  }) : _canNavigate = canNavigate;
+  });
 
   bool get canPublish => _canNavigate(uri);
   bool canNavigate(String uri) => canPublish && _canNavigate(uri);

@@ -60,22 +60,24 @@ class SupportMemorySetupEntryState
           displayedIntent: anchor,
           isCurrent: uiCurrent,
         );
-        if (mounted && uiCurrent() && granted == true)
+        if (mounted && uiCurrent() && granted == true) {
           GlazeToast.show(
             context,
             'Чтение разрешено. Нажми «Память» ещё раз: изменения потребуют отдельного точного подтверждения.',
           );
+        }
         return;
       }
       final factory = ref.read(supportMemorySetupFactoryProvider);
       final service = factory(uiCurrent: uiCurrent);
       if (!service.start(anchor)) {
         service.retire();
-        if (mounted)
+        if (mounted) {
           GlazeToast.show(
             context,
             'Мастер недоступен: исходный владелец или доступ изменились.',
           );
+        }
         return;
       }
       try {

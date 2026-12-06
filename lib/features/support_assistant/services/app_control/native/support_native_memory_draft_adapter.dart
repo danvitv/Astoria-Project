@@ -129,8 +129,9 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
     if (action == 'astoria_memory_draft_text_edit') {
       return arguments['sessionId'] as String?;
     }
-    if (action != 'astoria_memory_draft_text_undo' || !context.current)
+    if (action != 'astoria_memory_draft_text_undo' || !context.current) {
       return null;
+    }
     final saved = _receipts[arguments['receipt']];
     return saved != null && saved.parent == context.sessionId && saved.current()
         ? saved.receipt.sessionId
@@ -167,8 +168,9 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
         !definition.accepts(arguments) ||
         !_current ||
         !context.current ||
-        context.domainRoot == null)
+        context.domainRoot == null) {
       return null;
+    }
     if (action == 'astoria_memory_draft_text_receipts') {
       final offset = arguments['offset'] as int? ?? 0;
       return SupportAppPreparedAction(
@@ -210,8 +212,9 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
         chat == null ||
         owner.characterId != chat.characterId ||
         !owner.queue.idle ||
-        (undo && (saved == null || !identical(saved.owner, owner))))
+        (undo && (saved == null || !identical(saved.owner, owner)))) {
       return null;
+    }
     final memoryRevision = owners.revision,
         chatRevision = sources.owners.revision;
     final nativeLifetime = owner.captureNativeGuard();
@@ -242,8 +245,9 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
     final observed = await owner.observeDraft(id, readCurrent);
     if (!readCurrent() ||
         observed == null ||
-        (undo && observed.draft != saved!.receipt.after))
+        (undo && observed.draft != saved!.receipt.after)) {
       return null;
+    }
     final content = undo
         ? saved!.receipt.beforeContent
         : arguments['content']! as String;
@@ -290,8 +294,9 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
             context.domainEffectForOperation(operation) &&
             context.domainEffectMatches(target, observed) &&
             identical(sources.mutations.sessionCheckpoint(session), event);
-        if (!current())
+        if (!current()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
+        }
         if (observed.draft.content == content) {
           return SupportAppActionOutcome(SupportAppActionCode.noChange);
         }
@@ -309,8 +314,9 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
               parentSession: context.sessionId,
               sourceCurrent: current,
             );
-            if (restored == null)
+            if (restored == null) {
               return SupportAppActionOutcome(SupportAppActionCode.conflict);
+            }
             _receipts.remove(arguments['receipt']);
             return SupportAppActionOutcome(
               SupportAppActionCode.completed,
@@ -335,8 +341,9 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
             operationId: supportRepairOpaqueId('memory-draft-text-op'),
             sourceCurrent: current,
           );
-          if (receipt == null)
+          if (receipt == null) {
             return SupportAppActionOutcome(SupportAppActionCode.conflict);
+          }
           String? handle;
           if (!_disposed && current() && receipt.current) {
             final retained = _RetainedMemoryDraftText(
@@ -366,7 +373,7 @@ final class SupportNativeMemoryDraftAdapter implements SupportAppActionAdapter {
             data: {
               'outcome': 'applied',
               'affectedRecords': 1,
-              if (handle != null) 'receipt': handle,
+              'receipt': ?handle,
               'refreshPending':
                   !current() ||
                   !owner.current ||

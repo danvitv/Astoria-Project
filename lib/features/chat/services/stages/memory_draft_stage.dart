@@ -184,8 +184,9 @@ class MemoryDraftStage {
         }
       }
     } catch (e) {
-      if (current())
+      if (current()) {
         debugPrint('[MemoryDraftStage] auto-create failed: ${safeError(e)}');
+      }
     } finally {
       generationLease?.release();
     }

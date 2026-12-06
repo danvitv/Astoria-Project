@@ -162,8 +162,9 @@ Future<OverlayEntry> mountDraftMemory(
               DomainLoopFixture.session,
               originContainer: f.screen.core.container,
             ) !=
-        null)
+        null) {
       break;
+    }
   }
   expect(find.byType(MemoryBooksTab, skipOffstage: false), findsOneWidget);
   expect(

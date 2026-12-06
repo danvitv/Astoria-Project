@@ -100,10 +100,12 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
     Map<String, Object?> arguments,
     SupportAppActionContext context,
   ) {
-    if (action == 'astoria_memory_entry_text_revise')
+    if (action == 'astoria_memory_entry_text_revise') {
       return arguments['sessionId'] as String?;
-    if (action != 'astoria_memory_entry_text_undo' || !context.current)
+    }
+    if (action != 'astoria_memory_entry_text_undo' || !context.current) {
       return null;
+    }
     final saved = _receipts[arguments['receipt']];
     return saved != null && saved.parent == context.sessionId && saved.current()
         ? saved.receipt.sessionId
@@ -116,8 +118,9 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
     Map<String, Object?> arguments,
     SupportAppActionContext context,
   ) async {
-    if (!_current || !context.current || context.domainRoot == null)
+    if (!_current || !context.current || context.domainRoot == null) {
       return null;
+    }
     if (action == 'astoria_memory_entry_text_receipts') {
       final ids = _receipts.entries
           .where(
@@ -158,8 +161,9 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
         chat == null ||
         owner.characterId != chat.characterId ||
         !owner.queue.idle ||
-        (undo && (saved == null || !identical(saved.owner, owner))))
+        (undo && (saved == null || !identical(saved.owner, owner)))) {
       return null;
+    }
     final memoryRevision = owners.revision,
         chatRevision = sources.owners.revision;
     final nativeLifetime = owner.captureNativeGuard();
@@ -192,8 +196,9 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
     final observed = await owner.observe(entryId, readCurrent);
     if (!readCurrent() ||
         observed == null ||
-        (undo && observed.entry != saved!.receipt.after))
+        (undo && observed.entry != saved!.receipt.after)) {
       return null;
+    }
     // Leave one bounded append for genuine Undo; never offer a receipt whose
     // history budget is already exhausted by the apply itself.
     if (observed.entry.revisions.length >= (undo ? 32 : 31)) return null;
@@ -239,10 +244,12 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
             context.domainEffectForOperation(operation) &&
             context.domainEffectMatches(target, observed) &&
             identical(sources.mutations.sessionCheckpoint(session), event);
-        if (!current())
+        if (!current()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
-        if (observed.entry.content == content)
+        }
+        if (observed.entry.content == content) {
           return SupportAppActionOutcome(SupportAppActionCode.noChange);
+        }
         try {
           if (undo) {
             final restored = await owner.undo(
@@ -253,8 +260,9 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
               parentSession: context.sessionId,
               sourceCurrent: current,
             );
-            if (restored == null)
+            if (restored == null) {
               return SupportAppActionOutcome(SupportAppActionCode.conflict);
+            }
             _receipts.remove(arguments['receipt']);
             return SupportAppActionOutcome(
               SupportAppActionCode.completed,
@@ -277,8 +285,9 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
             operationId: supportRepairOpaqueId('memory-text-op'),
             sourceCurrent: current,
           );
-          if (receipt == null)
+          if (receipt == null) {
             return SupportAppActionOutcome(SupportAppActionCode.conflict);
+          }
           String? handle;
           if (!_disposed) {
             handle = supportRepairOpaqueId('repair');
@@ -308,7 +317,7 @@ final class SupportNativeMemoryEntryAdapter implements SupportAppActionAdapter {
               'outcome': 'applied',
               'affectedRecords': 1,
               'activeRevision': receipt.after.activeRevisionId,
-              if (handle != null) 'receipt': handle,
+              'receipt': ?handle,
               'refreshPending':
                   !owner.current || owner.cached(entryId) != receipt.after,
             },

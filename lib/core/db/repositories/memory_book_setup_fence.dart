@@ -12,7 +12,9 @@ final class MemoryBookSetupTicket {
   bool _retired;
   bool get current {
     if (!_retired && (_owner.exhausted || _owner.pending != 0 ||
-        _owner.revision != _revision)) _retired = true;
+        _owner.revision != _revision)) {
+      _retired = true;
+    }
     return !_retired;
   }
 }

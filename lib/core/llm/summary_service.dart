@@ -54,9 +54,8 @@ class SummaryService {
   SummaryService(
     this._repo, {
     AuxLlmClient? llm,
-    NativeSavedConnectionSourceResolver? sources,
-  }) : _llm = llm ?? const AuxLlmClient(),
-       _sources = sources;
+    this._sources,
+  }) : _llm = llm ?? const AuxLlmClient();
 
   Future<String?> getSummary(String sessionId) async {
     final row = await _repo.get(sessionId);

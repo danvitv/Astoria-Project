@@ -62,8 +62,9 @@ final class ImageNovelAiLegacySource {
   static Map<String, dynamic> config(Map<String, dynamic> root) {
     if (!root.containsKey('novelai')) return <String, dynamic>{};
     final value = root['novelai'];
-    if (value is! Map<String, dynamic>)
+    if (value is! Map<String, dynamic>) {
       throw const CredentialVaultAdmissionDenied();
+    }
     return value;
   }
 
@@ -79,8 +80,9 @@ final class ImageNovelAiLegacySource {
     final json = config(root);
     final endpoint = json.containsKey('endpoint') ? json['endpoint'] : '';
     final model = json.containsKey('model') ? json['model'] : '';
-    if (endpoint is! String || model is! String)
+    if (endpoint is! String || model is! String) {
       throw const CredentialVaultAdmissionDenied();
+    }
     return ImageNovelAiDestinations(endpoint, model);
   }
 
@@ -95,8 +97,9 @@ final class ImageNovelAiLegacySource {
     SecretRedactionCoordinator redaction,
   ) {
     final json = root['novelai'];
-    if (json is Map && json['apiKey'] is String)
+    if (json is Map && json['apiKey'] is String) {
       redaction.registerSecret(json['apiKey'] as String);
+    }
   }
 
   Future<void> importIfAbsent({
@@ -115,8 +118,9 @@ final class ImageNovelAiLegacySource {
       raw.trim().isEmpty ? '' : destinations(root).encode(raw),
       isCurrent: () => isCurrent() && _legacy.current && current,
     );
-    if (!isCurrent() || !_legacy.current || !current)
+    if (!isCurrent() || !_legacy.current || !current) {
       throw const CredentialVaultAdmissionDenied();
+    }
     // No legacy removal or rewriting, even after verified import.
   });
 
@@ -147,8 +151,9 @@ final class ImageNovelAiLegacySource {
     }
     final expected = captureSettings(); // Before FIFO/await, including ABA.
     final store = expected.store;
-    if (!isCurrent() || !current || store == null)
+    if (!isCurrent() || !current || store == null) {
       throw const CredentialVaultAdmissionDenied();
+    }
     final admission = store.owner.beginConditional(
       expected,
       store,
@@ -187,8 +192,9 @@ final class ImageNovelAiLegacySource {
           throw const CredentialVaultAdmissionDenied();
         }
         final value = jsonEncode(updated);
-        if (!isCurrent() || !admission.current)
+        if (!isCurrent() || !admission.current) {
           throw const CredentialVaultAdmissionDenied();
+        }
         started = true;
         acknowledged = await prefs.delegate.setString(settingsKey, value);
         accepted = acknowledged && prefs.get(settingsKey) == value;
@@ -200,12 +206,14 @@ final class ImageNovelAiLegacySource {
             : admission.finishUnstarted();
       }
       if (!started) throw const CredentialVaultAdmissionDenied();
-      if (!accepted)
+      if (!accepted) {
         throw ImageOpenRouterSettingsWriteUnverified(
           acknowledged: acknowledged,
         );
-      if (!isCurrent() || receipt?.current != true)
+      }
+      if (!isCurrent() || receipt?.current != true) {
         throw const ImageOpenRouterSettingsRetiredCommit();
+      }
     });
   }
 

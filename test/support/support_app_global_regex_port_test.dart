@@ -28,8 +28,9 @@ final class _RegexAckProducer implements SharedPreferences {
     writes++;
     final accepted = await raw.setString(key, value);
     await afterEffect?.call();
-    if (throwAfterEffect)
+    if (throwAfterEffect) {
       throw StateError('Synthetic original regex ack lost.');
+    }
     return falseAfterEffect ? false : accepted;
   }
 

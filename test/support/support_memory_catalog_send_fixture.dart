@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/application/chat_source_mutation_registry.dart';
-import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/character_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_book_repo.dart';
@@ -238,7 +237,7 @@ final class MemoryCatalogSendFixture {
 }
 
 final class MemoryCatalogPreparationBook extends MemoryBookRepo {
-  MemoryCatalogPreparationBook(AppDatabase db, Ref ref) : super(db, ref);
+  MemoryCatalogPreparationBook(super.db, super.ref);
   int observations = 0;
   @override
   Future<MemoryBookControlObservation?> observeForControl(String sessionId) {

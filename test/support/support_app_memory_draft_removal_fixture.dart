@@ -73,8 +73,9 @@ void scriptRemovalUndo(DomainLoopFixture f, {void Function(String)? handle}) =>
     f.script(
       f.screen.core.call('astoria_memory_draft_delete_receipts', {}),
       next: (round) {
-        if (round != 2)
+        if (round != 2) {
           return f.screen.core.answer('Exact native removal Undo settled.');
+        }
         final records = f.lastData()['records'] as List;
         expect(records, hasLength(1));
         final id = (records.single as Map)['receipt'] as String;

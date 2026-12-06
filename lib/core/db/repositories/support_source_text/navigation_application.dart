@@ -50,8 +50,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
     final key = '$table:$row';
     final existing = _applicationPositions[key];
     if (existing != null) return existing;
-    if (_applicationPositions.length >= nav.Limits.candidates)
+    if (_applicationPositions.length >= nav.Limits.candidates) {
       _fail(SupportSourceReadFailure.tooLarge);
+    }
     return _applicationPositions[key] = _applicationPositions.length + 1;
   }
 
@@ -63,8 +64,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
     if (parent != null) return nav.Page(const []);
     var offset = 0;
     if (cursor != null) {
-      if (cursor is! _ApplicationListCursor || !identical(cursor.repo, this))
+      if (cursor is! _ApplicationListCursor || !identical(cursor.repo, this)) {
         _fail();
+      }
       offset = cursor.offset;
     }
     final result = <nav.SourceObservation>[];
@@ -128,8 +130,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
     Iterable<String> sections, {
     nav.Binding binding = const nav.Binding(),
   }) {
-    if (_sources.length >= nav.Limits.references)
+    if (_sources.length >= nav.Limits.references) {
       _fail(SupportSourceReadFailure.tooLarge);
+    }
     final stamp = _fence!;
     final digest = sha256
         .convert(
@@ -297,8 +300,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
     if (section != null &&
         (section.kind != nav.SelectionKind.section ||
             !_allowed(source, scope, section) ||
-            !source.captures.containsKey(_selectionKey(section))))
+            !source.captures.containsKey(_selectionKey(section)))) {
       _fail();
+    }
     var tableIndex = 0, after = 0, unit = 0;
     if (cursor != null) {
       if (cursor is! _ApplicationCursor ||
@@ -308,8 +312,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
           cursor.literal != literal ||
           (section == null
               ? cursor.section != null
-              : cursor.section == null || !section.same(cursor.section!)))
+              : cursor.section == null || !section.same(cursor.section!))) {
         _fail();
+      }
       tableIndex = cursor.table;
       after = cursor.row;
       unit = cursor.unit;
@@ -348,8 +353,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
       if (examined >= bound.candidateLimit ||
           clock.elapsedMilliseconds >= 1000 ||
           rawBytes + 65536 > bound.rawByteLimit ||
-          result.length >= bound.pageSize)
+          result.length >= bound.pageSize) {
         return partial();
+      }
       final row = await _applicationRow(
         table,
         after,
@@ -384,8 +390,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
         unit = i + 1;
         if (examined >= bound.candidateLimit ||
             clock.elapsedMilliseconds >= 1000 ||
-            result.length >= bound.pageSize)
+            result.length >= bound.pageSize) {
           return partial();
+        }
         final record = records[i];
         examined++;
         // These units were already projected as COMPLETE authored values by
@@ -398,8 +405,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
             ? record.payload as String
             : jsonEncode(record.payload);
         if (!_allowed(source, scope, record.selection) ||
-            (literal != null && !searchable.contains(literal)))
+            (literal != null && !searchable.contains(literal))) {
           continue;
+        }
         final bytes = _payloadBytes(record.payload);
         if (payloadBytes + bytes > bound.rawByteLimit) return partial();
         _keep(source, record, row, ['${table.table}:$rowid']);
@@ -426,12 +434,13 @@ extension _NavApplication on SupportSourceNavigationRepo {
   }) async {
     final projection = table.projection;
     // Exact-AAD identity/envelope are private input ONLY for this fixed reader.
-    if (table.encryptedSummary)
+    if (table.encryptedSummary) {
       projection.addAll({
         '_id': 't.id',
         '_session': 't.session_id',
         '_summary': 't.summary_ciphertext',
       });
+    }
     if (table.session != null) projection['_session'] = 't."${table.session}"';
     var eligible = table.visible;
     if (table.session != null && !table.supportSession) {
@@ -460,8 +469,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
     _guard();
     if (rows.isEmpty) return null;
     final row = Map<String, Object?>.of(rows.single.data);
-    if (row['_eligible'] != 1)
+    if (row['_eligible'] != 1) {
       return {'native_rowid': row['native_rowid'], '_bytes': 0, '_skip': true};
+    }
     if ((row['_bytes'] as int) > byteLimit) {
       return {
         'native_rowid': row['native_rowid'],
@@ -487,8 +497,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
         : null;
     if (unavailable == null) {
       try {
-        if (table.table == 'history_message_units' && row['_unitValid'] != 1)
+        if (table.table == 'history_message_units' && row['_unitValid'] != 1) {
           _fail(SupportSourceReadFailure.changed);
+        }
         for (final field in table.projection.keys) {
           if (field.startsWith('_')) continue;
           // Native runtime payload is one versioned attested unit, never a set
@@ -496,8 +507,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
           // cannot erase a known outcome or leak after whole-unit redaction.
           if (field == 'payload_json' &&
               table.table == 'llm_call_event_rows' &&
-              row['parser_name'] == 'studio_runtime_v1')
+              row['parser_name'] == 'studio_runtime_v1') {
             continue;
+          }
           final raw = row[field];
           if (field.endsWith('_json') && raw is String && raw.isNotEmpty) {
             values[field] = projection.jsonColumn(raw, field);
@@ -636,8 +648,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
           : 'not_applicable';
       _guard();
       _rootValidation?._check();
-      if (coverage == 'unknown_changed')
+      if (coverage == 'unknown_changed') {
         _fail(SupportSourceReadFailure.changed);
+      }
       final summary = {
         'jobStatus': row['status'],
         'attemptCount': row['attempt_count'],
@@ -787,10 +800,11 @@ extension _NavApplication on SupportSourceNavigationRepo {
 
     for (final e in values.entries) {
       if (e.key == 'projectionStatus' ||
-          e.key == 'extra_request_parameters_json')
+          e.key == 'extra_request_parameters_json') {
         emit(e.value, e.key);
-      else
+      } else {
         flatten(e.value, e.key);
+      }
     }
     if (result.length > 4096) _fail(SupportSourceReadFailure.tooLarge);
     return result;

@@ -128,17 +128,17 @@ class _ChubLoginSheetState extends ConsumerState<ChubLoginSheet> {
     try {
       await account.setApiKey(session.token, userName: session.userName);
     } on ChubAccountMetadataException catch (error) {
-      if (modeCurrent() && context.mounted) {
+      if (mounted && modeCurrent()) {
         GlazeToast.show(context, formatError(error), isError: true);
       }
     } catch (error) {
-      if (modeCurrent() && context.mounted) {
+      if (mounted && modeCurrent()) {
         _closing = false;
         GlazeToast.show(context, formatError(error), isError: true);
       }
       return;
     }
-    if (!modeCurrent() || !context.mounted) return;
+    if (!mounted || !modeCurrent()) return;
     Navigator.of(context).pop();
   }
 

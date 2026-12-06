@@ -112,14 +112,16 @@ extension MemoryNativeDraftStore on MemoryBookRepo {
       final map = jsonDecode(targetRaw) as Map<String, dynamic>;
       if (map['content'] is! String ||
           map['status'] != 'pending_approval' ||
-          (map['vectorSearch'] != null && map['vectorSearch'] != false))
+          (map['vectorSearch'] != null && map['vectorSearch'] != false)) {
         return null;
+      }
       final draft = MemoryDraft.fromJson(map);
       if (draft.id != id ||
           draft.vectorSearch ||
           draft.content.length > 8192 ||
-          const {'agentic', 'studio_ledger'}.contains(draft.source))
+          const {'agentic', 'studio_ledger'}.contains(draft.source)) {
         return null;
+      }
       final raw = row.read<String>('drafts_raw');
       // Validate before scanning; do not re-encode this array or its objects.
       if (jsonDecode(raw) is! List) return null;
@@ -128,8 +130,9 @@ extension MemoryNativeDraftStore on MemoryBookRepo {
       if (span == null ||
           jsonDecode(raw.substring(span.start, span.end)) != draft.content ||
           utf8.encode(raw.substring(span.objectStart, span.objectEnd)).length >
-              131072)
+              131072) {
         return null;
+      }
       return MemoryNativeDraftObservation._(
         this,
         session,
@@ -169,8 +172,9 @@ extension MemoryNativeDraftStore on MemoryBookRepo {
       'content': content,
     });
     if (native.length > SupportMutationEvidence.maxNativeBytes ||
-        utf8.encode(native).length > SupportMutationEvidence.maxNativeBytes)
+        utf8.encode(native).length > SupportMutationEvidence.maxNativeBytes) {
       return null;
+    }
     return SupportMutationEvidence.encode(native);
   }
 
@@ -233,8 +237,9 @@ extension MemoryNativeDraftStore on MemoryBookRepo {
     if (!identical(observed._repo, this) ||
         !observed.current ||
         !support.usesDatabase(attachedDatabase) ||
-        !isCurrent())
+        !isCurrent()) {
       return null;
+    }
     final admission = _beginSetupBookWrite(observed._ticket);
     if (admission == null) return null;
     observed._used = true;
@@ -335,8 +340,9 @@ extension MemoryNativeDraftStore on MemoryBookRepo {
         observed.sessionId != receipt.sessionId ||
         receipt._journal.record.sessionId != parentSession ||
         !support.usesDatabase(attachedDatabase) ||
-        !isCurrent())
+        !isCurrent()) {
       return null;
+    }
     final admission = _beginSetupBookWrite(receipt._ticket!);
     if (admission == null) return null;
     receipt._used = true;

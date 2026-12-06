@@ -87,9 +87,8 @@ final class SupportSourceTextRepo {
     required AppDatabase db,
     required SupportPayloadCipher cipher,
     required SecretRedactor Function() currentRedactor,
-    CloudSyncObservation? Function()? observeCloudSync,
+    this._observeCloudSync,
   }) : _db = db,
-       _observeCloudSync = observeCloudSync,
        _cipher = cipher,
        _currentRedactor = currentRedactor,
        _text = SupportTextContextRepo(

@@ -1381,7 +1381,7 @@ void main() {
               body: _json({
                 'success': true,
                 'account': {'displayName': 'Example'},
-                if (state != null) 'accountState': state,
+                'accountState': ?state,
               }),
             );
           });
@@ -1435,7 +1435,7 @@ void main() {
               status: 200,
               body: _json({
                 'accountState': 'unlinked',
-                if (success != null) 'success': success,
+                'success': ?success,
               }),
             ),
           );
@@ -1501,7 +1501,7 @@ void main() {
           expect(body['installationId'], device);
           expect(body['clientName'], datacatClientName);
           expect(_header(options, 'Authorization'), isNull);
-          if (index == 0)
+          if (index == 0) {
             return (
               status: 201,
               body: _json({
@@ -1512,6 +1512,7 @@ void main() {
                 'interval': 1,
               }),
             );
+          }
           expect(body['deviceCode'], 'SYNTHETIC_DEVICE_CODE');
           expect(
             options.uri.path,
@@ -1681,7 +1682,7 @@ void main() {
         final entered = Completer<void>(), release = Completer<void>();
         DatacatAccountApproval? published;
         final adapter = _ScriptedAdapter((_, index) async {
-          if (index == 0)
+          if (index == 0) {
             return (
               status: 201,
               body: _json({
@@ -1694,6 +1695,7 @@ void main() {
                 'interval': 1,
               }),
             );
+          }
           entered.complete();
           await release.future;
           return (status: 200, body: _json({'accessToken': returned}));

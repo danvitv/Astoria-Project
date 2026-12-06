@@ -63,8 +63,9 @@ void showImageGenOptions<T>(
                     // unrelated route that happens to be above this picker.
                     if (route?.isCurrent != true ||
                         (item is String && !isPublicText(item)) ||
-                        !isPublicText(labelBuilder(item)))
+                        !isPublicText(labelBuilder(item))) {
                       return;
+                    }
                     navigator.pop();
                     onSelected(item);
                   },

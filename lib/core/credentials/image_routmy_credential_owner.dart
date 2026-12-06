@@ -26,12 +26,10 @@ final class ImageRoutmyAuthSummary {
 /// Trusted image-only owner: deliberately no LLM purpose or broker auth reuse.
 final class ImageRoutmyCredentialOwner {
   ImageRoutmyCredentialOwner({
-    required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._vault,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
-  }) : _vault = vault,
-       _redaction = redaction,
-       source = ImageRoutmyLegacySource(originalPreferences);
+  }) : source = ImageRoutmyLegacySource(originalPreferences);
 
   static final _slot = CredentialSlot(domain: 'image.routmy', id: 'native');
   // Same injected vault/slot, including overlapping native provider containers.

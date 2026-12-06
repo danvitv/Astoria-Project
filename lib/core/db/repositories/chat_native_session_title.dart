@@ -207,8 +207,9 @@ extension ChatNativeSessionTitleStore on ChatRepo {
         !isCurrent() ||
         !support.usesDatabase(_db) ||
         title.isEmpty ||
-        title.length > 256)
+        title.length > 256) {
       return null;
+    }
     before._used = true;
     final after = ChatNativeTitleObservation._(
       this,
@@ -277,8 +278,9 @@ extension ChatNativeSessionTitleStore on ChatRepo {
         !_sameNativeTitle(receipt._after, observed) ||
         !isCurrent() ||
         !support.usesDatabase(_db) ||
-        receipt._journal.record.sessionId != parentSession)
+        receipt._journal.record.sessionId != parentSession) {
       return null;
+    }
     observed._used = true;
     return _nativeTitleTransaction(isCurrent, () async {
       _titleRequire(

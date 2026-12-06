@@ -1428,8 +1428,9 @@ void main() {
             if (page.complete) break;
             expect(page.next, isNotNull);
             cursor = page.next;
-            if (i == 11)
+            if (i == 11) {
               throw TestFailure('Invalid payload search exceeded budget');
+            }
           }
           expect(f.wire, isEmpty);
           expect(f.requests, isEmpty);

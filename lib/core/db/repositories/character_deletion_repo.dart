@@ -9,8 +9,7 @@ class CharacterDeletionRepo implements CharacterDeletionStore {
   final AppDatabase _db;
   final SessionMutationStarted? _onMutationStarted;
 
-  CharacterDeletionRepo(this._db, {SessionMutationStarted? onMutationStarted})
-    : _onMutationStarted = onMutationStarted;
+  CharacterDeletionRepo(this._db, {this._onMutationStarted});
 
   @override
   Future<CharacterDeletionResult> deleteCharacters(

@@ -18,7 +18,6 @@ import 'package:glaze_flutter/core/credentials/image_novelai_legacy_source.dart'
 import 'package:glaze_flutter/core/credentials/image_naistera_credential_owner.dart';
 import 'package:glaze_flutter/core/credentials/image_naistera_destinations.dart';
 import 'package:glaze_flutter/core/credentials/image_naistera_legacy_source.dart';
-import 'package:glaze_flutter/core/preferences/saved_preferences_owner.dart';
 import 'package:glaze_flutter/core/credentials/secret_redaction_coordinator.dart';
 import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/utils/error_format.dart';
@@ -254,18 +253,20 @@ void main() {
         () async {
           await prefs.remove(key);
           await prefs.setString(standalone, legacy);
-          if (selector)
+          if (selector) {
             await prefs.setString(
               ImageNaisteraLegacySource.apiTypeKey,
               'naistera',
             );
+          }
           final credentials = owner();
           expect((await credentials.load()).configured, selector);
           expect(prefs.getString(standalone), legacy);
-          if (selector)
+          if (selector) {
             await check(credentials);
-          else
+          } else {
             expect(storage.values, isEmpty);
+          }
         },
       );
     }
@@ -326,10 +327,11 @@ void main() {
           );
           final old = prefs.get(changedKey);
           await prefs.setString(changedKey, 'SYNTHETIC_ABA');
-          if (old == null)
+          if (old == null) {
             await prefs.remove(changedKey);
-          else
+          } else {
             await prefs.setString(changedKey, old as String);
+          }
           gate.complete(prefs);
           await denied;
           expect(adapter.requests, isEmpty);
@@ -1223,10 +1225,11 @@ void main() {
             await credentials.load();
             final previous = activeErrorRedactor;
             addTearDown(() => activeErrorRedactor = previous);
-            if (latePolicy)
+            if (latePolicy) {
               activeErrorRedactor = SecretRedactor(knownSecrets: const [alias]);
-            else
+            } else {
               redaction.registerSecret(alias);
+            }
             final destinations = ImageNovelAiDestinations(proxy, encoded);
             final guard = credentials.capturePublicTextGuard(url: true);
             expect(
@@ -1904,10 +1907,11 @@ void main() {
       test(
         'invoked secure ${throwing ? 'throw' : 'dropped write'} reports unknown, never fallback',
         () async {
-          if (throwing)
+          if (throwing) {
             storage.writeError = StateError('SYNTHETIC_WRITE_FAILURE');
-          else
+          } else {
             storage.dropWrites = true;
+          }
           final summary = await owner().setApiKey(native, endpoint: proxy);
           expect(summary.verifiedCommit, isFalse);
           expect(summary.unknownCommit, isTrue);
@@ -2325,10 +2329,11 @@ void main() {
             llmEndpoint: '',
             llmApiKey: 'SYNTHETIC_LLM_KEY',
           );
-          if (echo)
+          if (echo) {
             await expectLater(pending, throwsStateError);
-          else
+          } else {
             expect(await pending, utf8.encode('png'));
+          }
           final requests = (dio.httpClientAdapter as _RoutmyAdapter).requests;
           expect(requests, hasLength(echo ? 1 : 2));
           if (!echo) {
@@ -2499,8 +2504,9 @@ void main() {
         addTearDown(() {
           activeErrorRedactor = previous;
           policy.dispose();
-          if (!release.isCompleted)
+          if (!release.isCompleted) {
             release.complete((status: 200, body: 'png'));
+          }
         });
         dio.httpClientAdapter = _RoutmyAdapter((request) {
           if (request.method == 'GET') {

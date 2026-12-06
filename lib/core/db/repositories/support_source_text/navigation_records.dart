@@ -256,8 +256,9 @@ extension _NavRecords on SupportSourceNavigationRepo {
     if (source.observation.key.domain == nav.SourceDomain.astoriaConversation) {
       if (query.before != 0 ||
           query.after != 0 ||
-          query.selection.kind != nav.SelectionKind.record)
+          query.selection.kind != nav.SelectionKind.record) {
         _fail();
+      }
       return _astoriaRead(source, query.selection, bound);
     }
     if (query.selection.range != null) {

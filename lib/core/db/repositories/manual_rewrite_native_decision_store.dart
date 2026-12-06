@@ -142,13 +142,15 @@ extension ManualRewriteNativeDecisionStore on ManualRewriteJobRepo {
     final job = await (_db.select(
       _db.rewriteJobs,
     )..where((t) => t.id.equals(expectedJob.id))).getSingleOrNull();
-    if (!current() || job != expectedJob || job == null || !_pendingJob(job))
+    if (!current() || job != expectedJob || job == null || !_pendingJob(job)) {
       return null;
+    }
     final op = await (_db.select(
       _db.rewriteOperations,
     )..where((t) => t.id.equals(expectedOp.id))).getSingleOrNull();
-    if (!current() || op != expectedOp || op == null || !_reviewable(op, job))
+    if (!current() || op != expectedOp || op == null || !_reviewable(op, job)) {
       return null;
+    }
     return ManualRewriteNativeObservation._(this, job, op, ticket);
   }
 
@@ -163,8 +165,9 @@ extension ManualRewriteNativeDecisionStore on ManualRewriteJobRepo {
         !isCurrent() ||
         loaded.job.version > _maximum - 2 ||
         selected.operation.decision != 'pending' ||
-        !loaded.operations.any((view) => identical(view, selected)))
+        !loaded.operations.any((view) => identical(view, selected))) {
       return null;
+    }
     bool current() => isCurrent() && ticket.current;
     try {
       return await _db.transaction(
@@ -188,8 +191,9 @@ extension ManualRewriteNativeDecisionStore on ManualRewriteJobRepo {
         receipt.jobVersion >= _maximum ||
         loaded.job != receipt._job ||
         selected.operation != receipt._op ||
-        !loaded.operations.any((view) => identical(view, selected)))
+        !loaded.operations.any((view) => identical(view, selected))) {
       return null;
+    }
     bool current() => isCurrent() && receipt.current;
     try {
       final observed = await _db.transaction(
@@ -310,8 +314,9 @@ extension ManualRewriteNativeDecisionStore on ManualRewriteJobRepo {
         !isCurrent() ||
         !support.usesDatabase(_db) ||
         observed._op.decision != 'pending' ||
-        !observed.current)
+        !observed.current) {
       return null;
+    }
     final beforeEvidence = _reviewEvidence(observed._job, observed._op);
     final afterEvidence = _reviewEvidence(
       observed._job.copyWith(version: observed.jobVersion + 1),
@@ -421,8 +426,9 @@ extension ManualRewriteNativeDecisionStore on ManualRewriteJobRepo {
         receipt._journal.record.sessionId != parentSession ||
         !support.usesDatabase(_db) ||
         !receipt.current ||
-        !observed.current)
+        !observed.current) {
       return null;
+    }
     final admission = receipt._ticket!._owner.begin();
     receipt._used = true;
     observed._used = true;

@@ -26,8 +26,9 @@ final class NativeGlobalRegexJson {
         if (id is! String ||
             id.isEmpty ||
             !ids.add(id) ||
-            row['disabled'] is! bool)
+            row['disabled'] is! bool) {
           return null;
+        }
       }
       return NativeGlobalRegexJson._(raw, rows, document.elements!);
     } catch (_) {

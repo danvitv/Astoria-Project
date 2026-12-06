@@ -109,8 +109,9 @@ final class MemorySetupService {
           !owners.isCurrent ||
           (_target != null &&
               (!owners.retains(_target!, _targetId!) ||
-                  owners.revision != _ownerRevision)))
+                  owners.revision != _ownerRevision))) {
         _retired = true;
+      }
     } catch (_) {
       _retired = true;
     }
@@ -119,8 +120,9 @@ final class MemorySetupService {
 
   /// Called once from the exact painted setup entry, after separate read consent.
   bool start(SupportNativeDisplayedIntent? displayed) {
-    if (_started || !controller.isDisplayedIntentCurrent(displayed) || !current)
+    if (_started || !controller.isDisplayedIntentCurrent(displayed) || !current) {
       return false;
+    }
     _started = true;
     return true;
   }
@@ -146,8 +148,9 @@ final class MemorySetupService {
         !identical(choice._checkpoint, sources.sessionCheckpoint(id)) ||
         !owners.retains(target, id) ||
         sources.isSessionPending(id) ||
-        _safeText(id) == null)
+        _safeText(id) == null) {
       return false;
+    }
     _target = target;
     _targetId = id;
     _ownerRevision = choice._revision;
@@ -198,8 +201,9 @@ final class MemorySetupService {
       final fields = value[container];
       if (fields is! Map) continue;
       for (final label in budgetLabels.keys) {
-        if (fields.containsKey(label) && redactor.redactText(label) != label)
+        if (fields.containsKey(label) && redactor.redactText(label) != label) {
           return null;
+        }
       }
       checkedDocument[container] = {
         for (final entry in fields.entries)
@@ -257,8 +261,9 @@ final class MemorySetupService {
     if (!identical(review._service, this) ||
         review._used ||
         review._intent != _intent ||
-        !current)
+        !current) {
       return Future.value(MemorySetupResult.refused);
+    }
     review._used = true;
     _intent++;
     return review.scope == MemorySetupScope.session
@@ -275,8 +280,9 @@ final class MemorySetupService {
         !current ||
         !_sourceCurrent(receipt._checkpoint) ||
         !await _fresh() ||
-        intent != _intent)
+        intent != _intent) {
       return null;
+    }
     if (receipt.scope == MemorySetupScope.session) {
       final observed = await books.observeForControl(_targetId!);
       if (!_sourceCurrent(receipt._checkpoint) ||
@@ -289,8 +295,9 @@ final class MemorySetupService {
                   receipt._session!.after.keys,
                 ),
               ) !=
-              jsonEncode(receipt._session.after))
+              jsonEncode(receipt._session.after)) {
         return null;
+      }
       return MemorySetupReview._(
         this,
         intent,
@@ -307,8 +314,9 @@ final class MemorySetupService {
     final prefs = preferences;
     if (prefs == null ||
         !global.lease.current ||
-        prefs.getString(global.key) != global.raw)
+        prefs.getString(global.key) != global.raw) {
       return null;
+    }
     return MemorySetupReview._(
       this,
       intent,

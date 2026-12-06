@@ -91,10 +91,12 @@ final class SupportNativeSessionTitleAdapter
     Map<String, Object?> arguments,
     SupportAppActionContext context,
   ) {
-    if (action == 'astoria_session_rename')
+    if (action == 'astoria_session_rename') {
       return arguments['sessionId'] as String?;
-    if (action != 'astoria_session_rename_undo' || !context.current)
+    }
+    if (action != 'astoria_session_rename_undo' || !context.current) {
       return null;
+    }
     final saved = _receipts[arguments['receipt']];
     return saved != null && saved.parent == context.sessionId && saved.current()
         ? saved.receipt.sessionId
@@ -107,8 +109,9 @@ final class SupportNativeSessionTitleAdapter
     Map<String, Object?> arguments,
     SupportAppActionContext context,
   ) async {
-    if (!_current || !context.current || context.domainRoot == null)
+    if (!_current || !context.current || context.domainRoot == null) {
       return null;
+    }
     if (action == 'astoria_session_title_receipts') {
       final ids = _receipts.entries
           .where(
@@ -147,8 +150,9 @@ final class SupportNativeSessionTitleAdapter
     if (owner == null ||
         titles == null ||
         checkpoint == null ||
-        sources.mutations.isSessionPending(session))
+        sources.mutations.isSessionPending(session)) {
       return null;
+    }
     final undo = action == 'astoria_session_rename_undo';
     if (!undo && action != 'astoria_session_rename') return null;
     final saved = undo ? _receipts[arguments['receipt']] : null;
@@ -172,8 +176,9 @@ final class SupportNativeSessionTitleAdapter
         observed.characterId != owner.characterId ||
         (undo &&
             (observed.kind != ChatNativeTitleKind.text ||
-                observed.text != saved!.receipt.afterText)))
+                observed.text != saved!.receipt.afterText))) {
       return null;
+    }
     final target = undo ? arguments['receipt']! as String : session;
     final afterKind = undo
         ? saved!.receipt.beforeKind
@@ -213,8 +218,9 @@ final class SupportNativeSessionTitleAdapter
             context.domainEffectForOperation(operation) &&
             context.domainEffectMatches(target, observed) &&
             identical(sources.mutations.sessionCheckpoint(session), event);
-        if (!effectCurrent())
+        if (!effectCurrent()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
+        }
         try {
           if (undo) {
             final restored = await titles.undo(
@@ -224,8 +230,9 @@ final class SupportNativeSessionTitleAdapter
               parentSession: context.sessionId,
               current: effectCurrent,
             );
-            if (restored != true)
+            if (restored != true) {
               return SupportAppActionOutcome(SupportAppActionCode.conflict);
+            }
             _receipts.remove(arguments['receipt']);
             return SupportAppActionOutcome(
               SupportAppActionCode.completed,
@@ -245,8 +252,9 @@ final class SupportNativeSessionTitleAdapter
             createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
             current: effectCurrent,
           );
-          if (receipt == null)
+          if (receipt == null) {
             return SupportAppActionOutcome(SupportAppActionCode.conflict);
+          }
           if (_disposed) {
             return SupportAppActionOutcome(
               SupportAppActionCode.completed,

@@ -31,8 +31,9 @@ final class SupportMemorySetupController extends ChangeNotifier {
     _notify();
     try {
       connections = await service.savedConnections();
-      if (connections.isNotEmpty)
+      if (connections.isNotEmpty) {
         answers = answers.copyWith(connection: connections.first);
+      }
     } catch (_) {
       status =
           'Сохранённые подключения недоступны; сессионный план остаётся отдельным.';
@@ -72,9 +73,10 @@ final class SupportMemorySetupController extends ChangeNotifier {
     _notify();
     try {
       review = await service.prepare(answers, scope);
-      if (review == null)
+      if (review == null) {
         status =
             'Нет изменений, конфликт источника или исходный владелец недоступен. Глобальный план требует доверенного загруженного хранилища; старый flat pipeline здесь не мигрируется.';
+      }
     } catch (_) {
       status = 'Подготовка недоступна; изменения не запускались.';
     } finally {
@@ -92,9 +94,10 @@ final class SupportMemorySetupController extends ChangeNotifier {
     _notify();
     try {
       review = await service.prepareUndo(receipt);
-      if (review == null)
+      if (review == null) {
         status =
             'Undo отказал: исходное хранилище, намерение или изменённые поля больше не совпадают. Поздние данные не перезаписаны.';
+      }
     } catch (_) {
       status = 'Свежий обзор Undo недоступен; восстановление не запускалось.';
     } finally {
@@ -104,8 +107,9 @@ final class SupportMemorySetupController extends ChangeNotifier {
   }
 
   Future<void> confirm(MemorySetupReview painted) async {
-    if (busy || !_alive || !identical(painted, review) || !painted.current)
+    if (busy || !_alive || !identical(painted, review) || !painted.current) {
       return;
+    }
     busy = true;
     review = null;
     if (painted.isUndo) receipts.remove(painted.scope);
@@ -130,8 +134,9 @@ final class SupportMemorySetupController extends ChangeNotifier {
       MemorySetupEffect.reconciliationRequired =>
         'Частичный / неопределённый результат: запись могла сохраниться, но подтверждение или журнал не завершены. Автоматический повтор и Undo недоступны; проверь нативные настройки.',
     };
-    if (result.refreshPending)
+    if (result.refreshPending) {
       status = '$status Обновление отображения ещё не подтверждено.';
+    }
     busy = false;
     _notify();
   }

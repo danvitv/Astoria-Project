@@ -81,8 +81,9 @@ final class SupportNativeDomainAdapter implements SupportAppActionAdapter {
         : isRepair
         ? repairSession?.call(action, arguments, context)
         : null;
-    if ((isMemory || isRepair || isTitle || isRewrite) && queued == null)
+    if ((isMemory || isRepair || isTitle || isRewrite) && queued == null) {
       return null;
+    }
     final fresh =
         arguments['operation'] == 'create' &&
         const {
@@ -104,8 +105,9 @@ final class SupportNativeDomainAdapter implements SupportAppActionAdapter {
         : null;
     if ((adapter is SupportNativeActiveSelectionAdapter ||
             adapter is SupportNativeGlobalRegexAdapter) &&
-        selectionCollateral == null)
+        selectionCollateral == null) {
       return null;
+    }
     final ids = selectionCollateral != null
         ? selectionCollateral.checkpoints.keys.toList()
         : queued != null

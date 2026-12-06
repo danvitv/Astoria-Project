@@ -136,16 +136,18 @@ final class CloudOAuthCredentialOwner {
         }
         _cached = pair;
         final loadedPair = pair;
-        if (loadedPair != null)
+        if (loadedPair != null) {
           _receipts[loadedPair] = _CloudCredentialReceipt(
             _epoch,
             _admission.generation,
           );
+        }
         return pair;
       });
     } catch (error) {
-      if (current && guard())
+      if (current && guard()) {
         _cached = null; // Never erase a newer operation's cache.
+      }
       if (error is CloudOAuthRetiredCommit) rethrow;
       if (error is CredentialVaultAdmissionDenied) rethrow;
       check(guard);
@@ -198,11 +200,12 @@ final class CloudOAuthCredentialOwner {
         throw CloudOAuthCommittedButRetired._(settled!);
       }
       _cached = pair;
-      if (pair != null)
+      if (pair != null) {
         _receipts[pair] = _CloudCredentialReceipt(
           _epoch,
           _admission.generation,
         );
+      }
     });
     if (!current || !guard()) throw CloudOAuthCommittedButRetired._(settled!);
   }

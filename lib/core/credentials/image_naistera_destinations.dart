@@ -89,8 +89,9 @@ final class ImageNaisteraDestinations {
           json['protocol'] == protocol &&
           json['key'] is String) {
         for (final field in ['generation', 'models', 'check']) {
-          if (json[field] is! String)
+          if (json[field] is! String) {
             throw const CredentialVaultAdmissionDenied();
+          }
           ImageOpenRouterDestinations.validate(json[field] as String);
         }
         return json['key'] as String;

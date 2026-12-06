@@ -52,7 +52,7 @@ void main() {
               String? source;
               final expected = saved.isEmpty ? 'missing' : 'malformed';
               f.script = (round) {
-                if (round == 1)
+                if (round == 1) {
                   return AutomaticSourcesFixture.calls([
                     (
                       'list',
@@ -60,6 +60,7 @@ void main() {
                       {'domain': 'applicationData'},
                     ),
                   ]);
+                }
                 if (round == 2) {
                   source =
                       (f.result('list')['data']['pieces'] as List)
@@ -69,7 +70,7 @@ void main() {
                     ('contents', 'astoria_source_contents', {'source': source}),
                   ]);
                 }
-                if (round == 3)
+                if (round == 3) {
                   return AutomaticSourcesFixture.calls([
                     (
                       'search',
@@ -77,6 +78,7 @@ void main() {
                       {'source': source, 'literal': expected},
                     ),
                   ]);
+                }
                 if (round == 4) {
                   expect(f.body('search')['pieces'], isNotEmpty);
                   return AutomaticSourcesFixture.calls([
@@ -120,11 +122,12 @@ void main() {
       await savedPreferencesModelTest((f, prefs) async {
         String? source;
         f.script = (round) {
-          if (round == 1)
+          if (round == 1) {
             return AutomaticSourcesFixture.calls([
               ('list', 'astoria_sources_list', {'domain': 'applicationData'}),
             ]);
-          if (round == 2)
+          }
+          if (round == 2) {
             return AutomaticSourcesFixture.calls([
               (
                 'next',
@@ -135,6 +138,7 @@ void main() {
                 },
               ),
             ]);
+          }
           if (round == 3) {
             source =
                 (f.result('next')['data']['pieces'] as List).first['source']
@@ -199,7 +203,7 @@ void main() {
           }
 
           f.script = (round) async {
-            if (round == 1)
+            if (round == 1) {
               return AutomaticSourcesFixture.calls([
                 (
                   'prefs-catalog-first',
@@ -207,6 +211,7 @@ void main() {
                   {'domain': 'applicationData'},
                 ),
               ]);
+            }
             if (round == 2) {
               await preferencesEncryptedBeforePost(f, 1);
               catalog('prefs-catalog-first');
@@ -316,10 +321,11 @@ void main() {
           }
         };
         f.script = (round) {
-          if (round == 1)
+          if (round == 1) {
             return AutomaticSourcesFixture.calls([
               ('list', 'astoria_sources_list', {'domain': 'applicationData'}),
             ]);
+          }
           if (round == 2) {
             cursor = f.result('list')['data']['nextCursor'] as String;
             final source =
@@ -350,10 +356,11 @@ void main() {
       var alive = true;
       await savedPreferencesModelTest((f, prefs) async {
         f.script = (round) {
-          if (round == 1)
+          if (round == 1) {
             return AutomaticSourcesFixture.calls([
               ('list', 'astoria_sources_list', {'domain': 'applicationData'}),
             ]);
+          }
           expect(round, 2);
           alive = false;
           return AutomaticSourcesFixture.calls([

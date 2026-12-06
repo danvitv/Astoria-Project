@@ -109,8 +109,9 @@ extension MemoryNativeEntryStore on MemoryBookRepo {
           entry.vectorSearch ||
           entry.content.length > 8192 ||
           entry.revisions.length > 32 ||
-          !MemoryEntryRevisions.isUsable(entry))
+          !MemoryEntryRevisions.isUsable(entry)) {
         return null;
+      }
       return MemoryNativeEntryObservation._(
         this,
         sessionId,
@@ -265,8 +266,9 @@ extension MemoryNativeEntryStore on MemoryBookRepo {
     if (!identical(observed._repo, this) ||
         !observed.current ||
         !support.usesDatabase(attachedDatabase) ||
-        !isCurrent())
+        !isCurrent()) {
       return null;
+    }
     final admission = _beginSetupBookWrite(observed._ticket);
     if (admission == null) return null;
     observed._used = true;
@@ -393,8 +395,9 @@ extension MemoryNativeEntryStore on MemoryBookRepo {
         observed.sessionId != receipt.sessionId ||
         receipt._journal.record.sessionId != parentSession ||
         !support.usesDatabase(attachedDatabase) ||
-        !isCurrent())
+        !isCurrent()) {
       return null;
+    }
     final admission = _beginSetupBookWrite(receipt._ticket!);
     if (admission == null) return null;
     receipt._used = true;

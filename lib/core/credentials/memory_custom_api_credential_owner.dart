@@ -30,13 +30,11 @@ final class MemoryCustomApiAuthSummary {
 /// model tools, paid probe, plaintext cleanup or automatic destination rebind.
 final class MemoryCustomApiCredentialOwner {
   MemoryCustomApiCredentialOwner({
-    required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._vault,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
     MemoryCustomApiLegacySource? originalSource,
-  }) : _vault = vault,
-       _redaction = redaction,
-       source =
+  }) : source =
            originalSource ?? MemoryCustomApiLegacySource(originalPreferences);
 
   static final _slot = CredentialSlot(
@@ -271,11 +269,13 @@ final class MemoryCustomApiCredentialOwner {
   /// Presence only under the ORIGINAL already-admitted ordinary writer. A
   /// present tombstone also prevents restart-time legacy destination rebinding.
   Future<bool> hasNativeRecord(bool Function() isCurrent) async {
-    if (!isCurrent() || !source.current)
+    if (!isCurrent() || !source.current) {
       throw const CredentialVaultAdmissionDenied();
+    }
     final present = await _vault.hasStoredValue(_slot);
-    if (!isCurrent() || !source.current)
+    if (!isCurrent() || !source.current) {
       throw const CredentialVaultAdmissionDenied();
+    }
     return present;
   }
 

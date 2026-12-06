@@ -116,6 +116,6 @@ extension _SelectionExecution on SupportNativeActiveSelectionAdapter {
     return SupportAppActionOutcome(SupportAppActionCode.completed, effect: effect,
       data: {'outcome': 'applied', 'selectionDomain': plan.port.kind.name,
         'affectedPreferenceKeys': 1, 'receiptRetained': handle != null,
-        if (handle != null) 'receipt': handle, 'refreshPending': receipt == null});
+        'receipt': ?handle, 'refreshPending': receipt == null});
   }
 }

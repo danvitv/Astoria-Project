@@ -33,8 +33,9 @@ final class ManualRewriteNativeTicket {
   final int _revision;
   bool _retired = false;
   bool get current {
-    if (_owner.exhausted || _owner.pending != 0 || _owner.revision != _revision)
+    if (_owner.exhausted || _owner.pending != 0 || _owner.revision != _revision) {
       _retired = true;
+    }
     return !_retired;
   }
 }

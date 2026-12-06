@@ -50,10 +50,9 @@ final class DatacatAnonymousOperation {
 final class DatacatAnonymousCredentialOwner {
   DatacatAnonymousCredentialOwner({
     required CredentialVault vault,
-    required SecretRedactionCoordinator redaction,
+    required this._redaction,
     required Future<SharedPreferences> originalPreferences,
   }) : _vault = vault,
-       _redaction = redaction,
        _binding = DatacatAnonymousPreferences.capture([
          DatacatAnonymousPreferences.token,
        ]),

@@ -27,12 +27,10 @@ class NaisteraImageProvider {
     this.pollTimeout = const Duration(minutes: 10),
     ImageGenHttp? http,
     ImageGenHttp? assetHttp,
-    void Function()? checkCurrent,
-    bool Function(String)? isPublicValue,
+    this._checkCurrent,
+    this._isPublicValue,
   }) : _http = http ?? ImageGenHttp(followRedirects: false),
-       _assetHttp = assetHttp ?? ImageGenHttp(followRedirects: false),
-       _checkCurrent = checkCurrent,
-       _isPublicValue = isPublicValue;
+       _assetHttp = assetHttp ?? ImageGenHttp(followRedirects: false);
 
   final ImageGenHttp _http, _assetHttp;
   final void Function()? _checkCurrent;
@@ -86,8 +84,9 @@ class NaisteraImageProvider {
           for (final entry in node.entries) {
             if (entry.key is! String ||
                 !visit(entry.key, depth + 1) ||
-                !visit(entry.value, depth + 1))
+                !visit(entry.value, depth + 1)) {
               return false;
+            }
           }
         }
         return true;
@@ -309,8 +308,9 @@ class NaisteraImageProvider {
           id,
           name,
           NaisteraConstants.normalizeModel(id),
-        ].every(public))
+        ].every(public)) {
           continue;
+        }
         if (id.isEmpty) continue;
         if (model['visible'] == false || model['deprecated'] == true) continue;
         catalog.add(

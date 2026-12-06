@@ -12,12 +12,11 @@ final class SupportSourceNavigationRepo
     required bool Function() isCurrent,
     Future<String> Function()? activeStudioPresetId,
     Future<String?> Function()? activeOrdinaryPresetId,
-    String? ownSupportSessionId,
+    this._ownSupportSessionId,
     SavedPreferencesReadPort? preferences,
   }) : _current = isCurrent,
        _activeStudio = activeStudioPresetId,
        _activeOrdinary = activeOrdinaryPresetId,
-       _ownSupportSessionId = ownSupportSessionId,
        _preferences = preferences,
        _preferenceLeases = {
          if (preferences != null)
@@ -170,8 +169,9 @@ final class SupportSourceNavigationRepo
     if (!_alive() ||
         observations.isEmpty ||
         observations.length > 16 ||
-        observations.any((o) => _owned(o) == null))
+        observations.any((o) => _owned(o) == null)) {
       return null;
+    }
     return sha256
         .convert(
           utf8.encode(

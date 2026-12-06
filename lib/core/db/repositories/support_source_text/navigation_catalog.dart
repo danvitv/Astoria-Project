@@ -305,8 +305,9 @@ extension _NavCatalog on SupportSourceNavigationRepo {
     final retained = _sources[key];
     if (retained != null) return retained.observation;
     if (key.domain == nav.SourceDomain.applicationData ||
-        key.domain == nav.SourceDomain.astoriaConversation)
+        key.domain == nav.SourceDomain.astoriaConversation) {
       return null;
+    }
     final session =
         key.domain != nav.SourceDomain.ordinaryPreset &&
         key.domain != nav.SourceDomain.studioPreset;

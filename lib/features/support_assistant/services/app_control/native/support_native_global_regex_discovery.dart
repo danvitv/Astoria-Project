@@ -15,7 +15,9 @@ extension _GlobalRegexDiscovery on SupportNativeGlobalRegexAdapter {
       if (!_current ||
           !context.current ||
           !original.current ||
-          original.revision() != revision) return false;
+          original.revision() != revision) {
+        return false;
+      }
       final latest = original.loaded();
       return latest != null &&
           latest.length == count &&
@@ -30,8 +32,9 @@ extension _GlobalRegexDiscovery on SupportNativeGlobalRegexAdapter {
       observation: Object(),
       observationIsCurrent: current,
       execute: (admitted) async {
-        if (!admitted() || !current())
+        if (!admitted() || !current()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
+        }
         final records = <Map<String, Object?>>[];
         var omitted = 0, omittedNames = 0;
         const idField = SupportAppActionField.text(
@@ -52,8 +55,9 @@ extension _GlobalRegexDiscovery on SupportNativeGlobalRegexAdapter {
             'disabled': script.disabled,
           });
         }
-        if (!admitted() || !current())
+        if (!admitted() || !current()) {
           return SupportAppActionOutcome(SupportAppActionCode.stale);
+        }
         return SupportAppActionOutcome(
           SupportAppActionCode.completed,
           data: {

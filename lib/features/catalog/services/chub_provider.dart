@@ -137,35 +137,42 @@ Future<CatalogSearchResult> chubSearch({
   final params = StringBuffer(
     'first=$limit&page=$page&sort=${sortEntry.sort}&nsfw=$nsfw&nsfl=$nsfl&include_forks=true&min_tokens=$minTokens&venus=false',
   );
-  if (sortEntry.maxDaysAgo != null)
+  if (sortEntry.maxDaysAgo != null) {
     params.write('&max_days_ago=${sortEntry.maxDaysAgo}');
+  }
   if (query.isNotEmpty) params.write('&search=${Uri.encodeComponent(query)}');
-  if (filters.maxTokens < 100000)
+  if (filters.maxTokens < 100000) {
     params.write('&max_tokens=${filters.maxTokens}');
+  }
 
   final includeTags = filters.tagNames;
   final excludeTags = filters.excludeTagNames;
-  if (includeTags.isNotEmpty)
+  if (includeTags.isNotEmpty) {
     params.write('&topics=${includeTags.map(Uri.encodeComponent).join(',')}');
-  if (excludeTags.isNotEmpty)
+  }
+  if (excludeTags.isNotEmpty) {
     params.write(
       '&excludetopics=${excludeTags.map(Uri.encodeComponent).join(',')}',
     );
+  }
 
   // Chub-only content flags, mapped straight onto the site's own parameters.
   if (filters.nsfwOnly) params.write('&nsfw_only=true');
   if (filters.requireImages) params.write('&require_images=true');
   if (filters.requireLore) params.write('&require_lore=true');
   if (filters.requireCustomPrompt) params.write('&require_custom_prompt=true');
-  if (filters.requireExampleDialogues)
+  if (filters.requireExampleDialogues) {
     params.write('&require_example_dialogues=true');
-  if (filters.requireAlternateGreetings)
+  }
+  if (filters.requireAlternateGreetings) {
     params.write('&require_alternate_greetings=true');
+  }
   if (filters.recommendedVerified) params.write('&recommended_verified=true');
   if (filters.excludeMine) params.write('&exclude_mine=true');
   if (filters.inclusiveOr) params.write('&inclusive_or=true');
-  if (filters.minAiRating > 0)
+  if (filters.minAiRating > 0) {
     params.write('&min_ai_rating=${filters.minAiRating}');
+  }
   if (filters.minTags > 0) params.write('&min_tags=${filters.minTags}');
 
   final data = await catalogGet(

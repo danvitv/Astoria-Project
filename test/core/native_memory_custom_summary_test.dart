@@ -11,16 +11,13 @@ import 'package:glaze_flutter/core/db/repositories/summary_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_repo.dart';
 import 'package:glaze_flutter/core/llm/aux_llm_client.dart';
 import 'package:glaze_flutter/core/llm/summary_service.dart';
-import 'package:glaze_flutter/core/models/api_config.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
-import 'package:glaze_flutter/core/preferences/tracked_shared_preferences.dart';
 import 'package:glaze_flutter/core/state/active_selection_provider.dart';
 import 'package:glaze_flutter/core/state/character_provider.dart';
 import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/state/memory_custom_api_credentials_provider.dart';
-import 'package:glaze_flutter/core/state/pipeline_settings_provider.dart';
 import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
 import 'package:glaze_flutter/core/state/summary_providers.dart';
 import 'package:glaze_flutter/features/chat/services/summary_generation_service.dart';
@@ -496,10 +493,12 @@ void main() {
             if (boundary == 'actual write') token.cancel();
           }
         };
-        if (boundary == 'before commit')
+        if (boundary == 'before commit') {
           h.db.beforeOuterCommit = () async => token.cancel();
-        if (boundary == 'after commit')
+        }
+        if (boundary == 'after commit') {
           h.db.afterOuterCommit = () async => token.cancel();
+        }
         final pending = _generateCore(h, cancelToken: token);
         if (boundary == 'dependent SELECT') {
           await h.fixture.waitUntilGateEntered(gate, pending);

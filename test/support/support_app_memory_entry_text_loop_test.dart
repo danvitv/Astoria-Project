@@ -796,8 +796,9 @@ void main() {
               if (faults == 0 &&
                   ((fault == 'entryWrite' && memory) ||
                       (fault == 'journalReserve' && reserve) ||
-                      (fault == 'journalSettle' && settle)))
+                      (fault == 'journalSettle' && settle))) {
                 await fail();
+              }
             };
             Future<void> failCommit() async {
               if (memoryWritten && faults == 0) await fail();
@@ -924,8 +925,9 @@ void main() {
           sql.afterWrite = (statement) async {
             if (statement.trimLeft().toLowerCase().startsWith(
               'update memory_book_rows',
-            ))
+            )) {
               written = true;
+            }
           };
           sql.afterOuterSend = () async {
             if (written && lost == 0) {
@@ -1070,7 +1072,7 @@ void main() {
           final reply = await f.finish(tester);
           expect(await _row(tester, f), before);
           await _noJournal(tester, f);
-          if (mode == 'noOwner')
+          if (mode == 'noOwner') {
             expect(
               f.screen.core.container
                   .read(memoryNativeEntryOwnerRegistryProvider)
@@ -1080,6 +1082,7 @@ void main() {
                   ),
               isNull,
             );
+          }
           f.noEgress(reply.body);
         } finally {
           if (tab != null) await _unmount(tester, tab);
@@ -1312,7 +1315,7 @@ Future<OverlayEntry> _mount(
     ),
     findsOneWidget,
   );
-  if (expectOwner)
+  if (expectOwner) {
     expect(
       f.screen.core.container
           .read(memoryNativeEntryOwnerRegistryProvider)
@@ -1322,6 +1325,7 @@ Future<OverlayEntry> _mount(
           ),
       isNotNull,
     );
+  }
   return overlay;
 }
 

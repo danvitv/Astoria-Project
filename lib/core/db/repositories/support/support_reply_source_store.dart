@@ -418,8 +418,9 @@ abstract final class _ReplySourceHeader {
                 'applicationData',
                 'astoriaConversation',
               ].contains(disclosure['domain']) &&
-              !navigation)
+              !navigation) {
             bad();
+          }
           ids(disclosure['orderedSourceIds'], max: 16);
           final sourceIds = disclosure['orderedSourceIds'] as List;
           if (disclosure['operation'] == 'list' &&

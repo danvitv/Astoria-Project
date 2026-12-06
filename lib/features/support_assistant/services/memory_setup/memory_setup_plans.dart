@@ -80,15 +80,12 @@ final class MemorySetupReview {
     this._checkpoint, {
     this.observed,
     Map<String, Object?> fields = const {},
-    _MemorySetupGlobal? global,
-    MemorySetupReceipt? undo,
-    MemoryBookSetupTicket? bookTicket,
+    this._global,
+    this._undo,
+    this._bookTicket,
   }) : before = Map.unmodifiable(_freeze(before)),
        after = Map.unmodifiable(_freeze(after)),
-       _fields = Map.unmodifiable(fields),
-       _global = global,
-       _undo = undo,
-       _bookTicket = bookTicket;
+       _fields = Map.unmodifiable(fields);
   // The original native DB ticket is not included in before/after metadata.
   final MemoryBookSetupTicket? _bookTicket;
   final MemorySetupService _service;
@@ -142,12 +139,10 @@ final class MemorySetupReceipt {
     this.before,
     this.after,
     this._checkpoint, {
-    MemoryBookSetupCommit? session,
-    _MemorySetupGlobal? global,
-    SupportMutationReservation? journal,
-  }) : _session = session,
-       _global = global,
-       _journal = journal;
+    this._session,
+    this._global,
+    this._journal,
+  });
   final MemorySetupService _service;
   final MemorySetupScope scope;
   final Map<String, Object?> before, after;

@@ -30,7 +30,9 @@ final class _RetainedSelection {
   bool get current {
     if (_retired) return false;
     if (!receipt.current || !sourceCurrent() || !inventory.current ||
-        !targetsCurrent()) _retired = true;
+        !targetsCurrent()) {
+      _retired = true;
+    }
     return !_retired;
   }
 }
