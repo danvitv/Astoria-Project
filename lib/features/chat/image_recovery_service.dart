@@ -268,13 +268,18 @@ class ImageRecoveryService {
                 !ImageTagMarkup.hasImageGenTags(content)) {
               return null;
             }
-            return ImageGenProcessor.resetImageContentInPlace(
-              message,
-              content,
-            );
+            return ImageGenProcessor.resetImageContentInPlace(message, content);
           },
         );
     if (resetSession == null) return;
+    await _runImageRetry(current, resetSession, lastMsg.id);
+  }
+
+  Future<void> _runImageRetry(
+    ChatState current,
+    ChatSession resetSession,
+    String messageId,
+  ) async {
     ChatSessionService.updateCache(resetSession);
     final liveState = _getState().value;
     if (liveState?.session?.id != resetSession.id) return;
@@ -296,7 +301,7 @@ class ImageRecoveryService {
         liveState: _getState().value,
         update: update,
         sessionId: sessionId,
-        targetMessageId: lastMsg.id,
+        targetMessageId: messageId,
         ownsOperation: ownsOperation(),
       );
       if (merged != null) _setState(AsyncData(merged));
@@ -310,7 +315,7 @@ class ImageRecoveryService {
           isGeneratingImage: true,
         ),
         charId: _charId,
-        targetMessageId: lastMsg.id,
+        targetMessageId: messageId,
         cancelToken: imgCancelToken,
         isCurrentOperation: ownsOperation,
         onStateUpdate: mergeUpdate,
@@ -392,64 +397,11 @@ class ImageRecoveryService {
             if (message.role != 'assistant') return null;
             final content = reset(message.content);
             if (content == message.content) return null;
-            return ImageGenProcessor.resetImageContentInPlace(
-              message,
-              content,
-            );
+            return ImageGenProcessor.resetImageContentInPlace(message, content);
           },
         );
     if (resetSession == null) return;
-    ChatSessionService.updateCache(resetSession);
-    final liveState = _getState().value;
-    if (liveState?.session?.id != resetSession.id) return;
-
-    final genId = startImageOperation();
-    final imgCancelToken = CancelToken();
-    _setImgGenCancelToken(imgCancelToken);
-    _setState(
-      AsyncData(
-        liveState!.copyWith(session: resetSession, isGeneratingImage: true),
-      ),
-    );
-
-    final sessionId = resetSession.id;
-    bool ownsOperation() =>
-        isCurrentGeneration(genId) &&
-        identical(getImgGenCancelToken(), imgCancelToken);
-    void mergeUpdate(ChatState update) {
-      final merged = ImageGenProcessor.mergeOwnedStateUpdate(
-        liveState: _getState().value,
-        update: update,
-        sessionId: sessionId,
-        targetMessageId: msg.id,
-        ownsOperation: ownsOperation(),
-      );
-      if (merged != null) _setState(AsyncData(merged));
-    }
-
-    try {
-      final genService = _ref.read(chatGenerationServiceProvider);
-      await genService.processImageTags(
-        currentState: current.copyWith(
-          session: resetSession,
-          isGeneratingImage: true,
-        ),
-        charId: _charId,
-        targetMessageId: msg.id,
-        cancelToken: imgCancelToken,
-        isCurrentOperation: ownsOperation,
-        onStateUpdate: mergeUpdate,
-      );
-    } finally {
-      final wasOwner = ownsOperation();
-      if (identical(getImgGenCancelToken(), imgCancelToken)) {
-        _setImgGenCancelToken(null);
-      }
-      final liveState = _getState().value;
-      if (wasOwner && liveState != null) {
-        _setState(AsyncData(liveState.copyWith(isGeneratingImage: false)));
-      }
-    }
+    await _runImageRetry(current, resetSession, msg.id);
   }
 
   /// Attaches an orphaned file from the generated folder to a block that has
