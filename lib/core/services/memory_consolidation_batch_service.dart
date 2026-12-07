@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -10,6 +11,7 @@ import '../db/repositories/memory_consolidation_pack_builder.dart';
 import '../db/repositories/memory_event_registry_repo.dart';
 import '../llm/memory_book_api_config_resolver.dart';
 import '../llm/memory_consolidation_batch_planner.dart';
+import '../llm/memory_consolidation_follow_up.dart';
 import '../llm/memory_consolidation_package_parser.dart';
 import '../llm/memory_draft_api_source.dart';
 import '../models/memory_book.dart';
@@ -30,12 +32,14 @@ final class MemoryConsolidationPackageReview {
     required this.pack,
     required this.response,
     this.boundedStoryInput = false,
+    this.modelCallCount = 1,
   });
 
   final String jobId;
   final MemoryConsolidationSourcePack pack;
   final MemoryConsolidationPackageResponse response;
   final bool boundedStoryInput;
+  final int modelCallCount;
 }
 
 /// One bounded slice of the initial book scan: the entries that would be
@@ -75,7 +79,7 @@ final class MemoryConsolidationScanPlan {
 
 /// Connects durable consolidation jobs to generation and reviewed acceptance.
 ///
-/// One package job makes exactly one network call for all of its sources.
+/// One package attempt makes one initial call and at most one bounded read.
 /// A crashed run is recovered through the job lease; a rejected or cancelled
 /// package never writes registry rows; acceptance is always explicit and
 /// re-verified inside the job repository's transaction.
@@ -359,8 +363,8 @@ class MemoryConsolidationBatchService {
   );
 
   /// Claims the oldest pending package and runs its whole generation: claims
-  /// every source item, builds one bounded pack, makes exactly one network
-  /// call, and persists the reviewed envelope. Returns true when a package
+  /// every source item, builds a bounded pack, runs the bounded read protocol,
+  /// and persists the reviewed envelope. Returns true when a package
   /// reached review; false when no pending job was claimable. [sessionId]
   /// restricts the claim to that session's queue — a UI run must execute the
   /// package the user is looking at.
@@ -388,11 +392,42 @@ class MemoryConsolidationBatchService {
     onClaimed?.call(job.id);
     final items = await jobRepo.getItems(job.id);
     MemoryConsolidationSourcePack? requestedPack;
+    List<Map<String, String>>? requestMessages;
+    var modelCallCount = 0;
+    var requestInProgress = false;
+    var preparingFollowUp = false;
+    var sentReadOffers = false;
     String? requestedModel;
     String? requestedProtocol;
     int? requestedMaxTokens;
     double? requestedTemperature;
     int? requestedTimeoutMs;
+    bool current() => isCurrent() && cancelToken?.isCancelled != true;
+
+    Future<void> fenceRequest({
+      MemoryConsolidationSourcePack? recheck,
+      void Function()? dispatch,
+    }) async {
+      if (!current() || (beforeRequest != null && !await beforeRequest())) {
+        throw StateError(
+          'Package context or lease changed before the model request started.',
+        );
+      }
+      final requestZone = Zone.current;
+      await db.transaction(() async {
+        if ((recheck != null && !await packBuilder.isPackCurrent(recheck)) ||
+            !await jobRepo.ownsRunningLease(job.id, ownerId) ||
+            !current()) {
+          throw StateError(
+            'Package context or lease changed before the model request started.',
+          );
+        }
+        // Start dispatch before releasing the database snapshot; the network
+        // response is awaited by the transport, outside this transaction.
+        if (dispatch != null) requestZone.run(dispatch);
+      });
+    }
+
     try {
       for (final _ in items) {
         final claimed = await jobRepo.claimNextItem(
@@ -433,18 +468,37 @@ class MemoryConsolidationBatchService {
       );
       final memoryEntryIds = [for (final item in items) item.memoryEntryId];
       final proposedEventIds = [for (final item in items) item.proposedEventId];
-      final pack = await packBuilder.build(
+      MemoryConsolidationFollowUp? followUp;
+      final boundedStoryInput = MemoryConsolidationService.hasBoundedStoryInput(
+        resolved.config,
+      );
+      var pack = await packBuilder.build(
         sessionId: job.sessionId,
         branchId: job.branchId,
         proposedEventId: proposedEventIds.first,
         proposedEventIds: proposedEventIds,
         memoryEntryIds: memoryEntryIds,
         maxContextTokens: requestBudget.packTokenLimit,
+        onFollowUp: service.supportsFollowUp(resolved.config)
+            ? (option) => followUp = option
+            : null,
       );
       if (pack == null) {
         throw StateError('Package sources are not eligible for a source pack.');
       }
-      requestedPack = pack;
+      final selectedSources = pack.sources.take(items.length).toList();
+      if (selectedSources.length != items.length ||
+          !items.asMap().entries.every((entry) {
+            final source = selectedSources[entry.key];
+            final item = entry.value;
+            return source.memoryEntryId == item.memoryEntryId &&
+                source.revisionId == item.revisionId &&
+                source.fingerprint == item.fingerprint;
+          })) {
+        throw StateError(
+          'Package sources no longer match the queued snapshot.',
+        );
+      }
       final frozen = await jobRepo.saveFrozenPackage(
         jobId: job.id,
         ownerId: ownerId,
@@ -453,21 +507,56 @@ class MemoryConsolidationBatchService {
       if (!frozen) {
         throw StateError('Lease was lost while freezing the source pack.');
       }
-      if (!isCurrent() || (beforeRequest != null && !await beforeRequest())) {
-        throw StateError(
-          'Package sources changed before the model request started.',
-        );
-      }
-      final response = await service.generatePackageDraft(
-        pack: pack,
+      final offered = followUp;
+      final offeredEvidence = offered?.expand(offered.options.values);
+      Future<
+        ({
+          MemoryConsolidationPackageResponse? response,
+          MemoryConsolidationSourcePack? expandedPack,
+          bool offeredReads,
+        })
+      >
+      request(
+        MemoryConsolidationSourcePack input, {
+        bool finalAfterRead = false,
+      }) => service.requestPackage(
+        pack: input,
         config: resolved.config,
         maxTokens: maxTokens,
         temperature: temperature,
         timeoutMs: timeoutMs,
-        isCurrent: isCurrent,
+        isCurrent: current,
         cancelToken: cancelToken,
+        followUp: finalAfterRead ? null : followUp,
+        finalAfterRead: finalAfterRead,
+        inputTokenLimit:
+            requestBudget.contextTokens - requestBudget.outputReserveTokens,
+        beforeDispatch: (dispatch) => fenceRequest(
+          recheck: finalAfterRead ? input : offeredEvidence,
+          dispatch: dispatch,
+        ),
+        onRequest: (messages) {
+          modelCallCount++;
+          requestInProgress = true;
+          requestedPack = input;
+          requestMessages = messages;
+        },
       );
-      if (!isCurrent() || (beforeSave != null && !await beforeSave())) {
+      await fenceRequest();
+      var result = await request(pack);
+      sentReadOffers = result.offeredReads;
+      requestInProgress = false;
+      if (result.expandedPack case final expanded?) {
+        preparingFollowUp = true;
+        pack = expanded;
+        result = await request(expanded, finalAfterRead: true);
+        preparingFollowUp = false;
+        requestInProgress = false;
+      }
+      if (!current() ||
+          (beforeSave != null && !await beforeSave()) ||
+          (modelCallCount == 2 && !await packBuilder.isPackCurrent(pack)) ||
+          !current()) {
         throw StateError(
           'Package context changed before the review draft was saved.',
         );
@@ -477,32 +566,44 @@ class MemoryConsolidationBatchService {
         ownerId: ownerId,
         draftJson: _encodeEnvelope(
           pack,
-          response,
-          boundedStoryInput: MemoryConsolidationService.hasBoundedStoryInput(
-            resolved.config,
-          ),
+          result.response!,
+          // Offer cards are outside the legacy fork proof. An aggregate count
+          // adds no story evidence when no cards were sent.
+          boundedStoryInput: boundedStoryInput && !sentReadOffers,
+          modelCallCount: modelCallCount,
         ),
       );
       if (!saved) {
         throw StateError('Lease was lost while saving the package draft.');
       }
       return true;
-    } on MemoryConsolidationPackTooLargeException {
-      await jobRepo.failRunningPackage(
-        jobId: job.id,
-        ownerId: ownerId,
-        reason: 'source_pack_exceeds_context_budget',
-      );
-      rethrow;
     } catch (error) {
-      if (error is MemoryConsolidationPackageParseFailure &&
-          requestedPack != null) {
+      if (error is MemoryConsolidationPackTooLargeException ||
+          (error is MemoryConsolidationRequestBudgetException &&
+              modelCallCount == 0)) {
+        await jobRepo.failRunningPackage(
+          jobId: job.id,
+          ownerId: ownerId,
+          reason: 'source_pack_exceeds_context_budget',
+        );
+        rethrow;
+      }
+      if (requestedPack != null && requestMessages != null) {
         await jobRepo.saveFrozenPackage(
           jobId: job.id,
           ownerId: ownerId,
           packJson: _encodeFailureDiagnostics(
-            requestedPack,
+            requestedPack!,
             error,
+            requestMessages: requestMessages!,
+            requestNumber: modelCallCount,
+            stage: error is MemoryConsolidationPackageParseFailure
+                ? 'response_parse'
+                : requestInProgress
+                ? 'request'
+                : preparingFollowUp
+                ? 'follow_up_not_sent'
+                : 'review_not_saved',
             model: requestedModel,
             protocol: requestedProtocol,
             maxTokens: requestedMaxTokens,
@@ -511,18 +612,11 @@ class MemoryConsolidationBatchService {
           ),
         );
       }
-      // The package lease still belongs to this run, so every remaining
-      // running item is marked failed and the job becomes retryable.
-      for (final item in await jobRepo.getItems(job.id)) {
-        if (item.status == 'running') {
-          await jobRepo.failItem(
-            jobId: job.id,
-            itemId: item.id,
-            ownerId: ownerId,
-            reason: 'package_generation_failed',
-          );
-        }
-      }
+      await jobRepo.failRunningPackage(
+        jobId: job.id,
+        ownerId: ownerId,
+        reason: 'package_generation_failed',
+      );
       rethrow;
     }
   }
@@ -584,7 +678,7 @@ class MemoryConsolidationBatchService {
           : {
               'kind': 'frozen_request_only',
               'note':
-                  'This app version did not retain the rejected provider response.',
+                  'A source pack was prepared, but dispatch and provider response were not recorded.',
               'pack': stored,
             },
     });
@@ -607,12 +701,7 @@ class MemoryConsolidationBatchService {
               ..limit(1))
             .getSingleOrNull();
     if (job == null) return null;
-    final review = _decodeEnvelope(job.id, job.packageDraftJson!);
-    return MemoryConsolidationPackageReview(
-      jobId: job.id,
-      pack: review.pack,
-      response: review.response,
-    );
+    return _decodeEnvelope(job.id, job.packageDraftJson!);
   }
 
   /// Accepts the reviewed package graph atomically: the acceptance callback
@@ -628,6 +717,10 @@ class MemoryConsolidationBatchService {
         jobId: jobId,
         acceptReviewed: (draftJson) async {
           final review = _decodeEnvelope(jobId, draftJson);
+          if (review.modelCallCount == 2 &&
+              !await packBuilder.isPackCurrent(review.pack)) {
+            throw const MemoryConsolidationStaleException();
+          }
           final accepted = await acceptance.acceptReviewedPackage(
             response: review.response,
             pack: review.pack,
@@ -702,15 +795,20 @@ class MemoryConsolidationBatchService {
     MemoryConsolidationSourcePack pack,
     MemoryConsolidationPackageResponse response, {
     required bool boundedStoryInput,
+    required int modelCallCount,
   }) => jsonEncode({
     'pack': pack.toJson(includeLocalEvidence: true),
     'response': response.toStrictJson(),
     if (boundedStoryInput) 'boundedStoryInputVersion': 3,
+    'modelCallCount': modelCallCount,
   });
 
   static String _encodeFailureDiagnostics(
     MemoryConsolidationSourcePack pack,
-    MemoryConsolidationPackageParseFailure failure, {
+    Object failure, {
+    required List<Map<String, String>> requestMessages,
+    required int requestNumber,
+    required String stage,
     required String? model,
     required String? protocol,
     required int? maxTokens,
@@ -720,7 +818,9 @@ class MemoryConsolidationBatchService {
     'kind': 'memory_consolidation_package_failure',
     'version': 1,
     'capturedAt': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    'stage': 'response_parse',
+    'stage': stage,
+    'requestNumber': requestNumber,
+    'modelCallCount': requestNumber,
     'requestParameters': {
       'model': model,
       'protocol': protocol,
@@ -728,12 +828,19 @@ class MemoryConsolidationBatchService {
       'temperature': temperature,
       'timeoutMs': timeoutMs,
     },
-    'requestMessages': MemoryConsolidationService.buildPackageMessages(pack),
+    'requestMessages': requestMessages,
     'pack': pack.toJson(),
-    'rawResponse': failure.rawResponse,
+    if (failure is MemoryConsolidationPackageParseFailure)
+      'rawResponse': failure.rawResponse,
     'error': {
-      'type': failure.cause.runtimeType.toString(),
-      'message': failure.cause.toString(),
+      'type':
+          (failure is MemoryConsolidationPackageParseFailure
+                  ? failure.cause
+                  : failure)
+              .runtimeType
+              .toString(),
+      if (failure is MemoryConsolidationPackageParseFailure)
+        'message': failure.cause.toString(),
     },
   });
 
@@ -764,6 +871,7 @@ class MemoryConsolidationBatchService {
       pack: pack,
       response: response,
       boundedStoryInput: envelope['boundedStoryInputVersion'] == 3,
+      modelCallCount: envelope['modelCallCount'] == 2 ? 2 : 1,
     );
   }
 }

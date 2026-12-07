@@ -34,11 +34,13 @@ class OpenAiChatTransport implements ChatTransport {
   /// Extra headers merged into every HTTP request. Used by
   /// `OpenRouterChatTransport` to inject `HTTP-Referer` and `X-Title`.
   final Map<String, String> _extraHeaders;
+  final bool retryHttp408;
 
   OpenAiChatTransport({
     Dio? dio,
     Map<String, String>? extraHeaders,
     this._protocol = LlmProtocol.openai,
+    this.retryHttp408 = true,
   }) : _dio =
            dio ??
            Dio(
@@ -149,7 +151,8 @@ class OpenAiChatTransport implements ChatTransport {
         }
         return;
       } on DioException catch (e) {
-        if (attempt < _maxRetries &&
+        if (retryHttp408 &&
+            attempt < _maxRetries &&
             e.response?.statusCode == 408 &&
             cancelToken?.isCancelled != true) {
           debugPrint(

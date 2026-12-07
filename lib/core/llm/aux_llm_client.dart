@@ -180,6 +180,8 @@ class AuxLlmClient {
     CancelToken? cancelToken,
     LlmCaptureContext? captureContext,
     AuxRawResponseSink? onRawResponse,
+    Future<void> Function(void Function() dispatch)? beforeMemoryCustomDispatch,
+    void Function()? onMemoryCustomDispatch,
   }) async {
     final outcome = await callOnceWithLog(
       config: config,
@@ -191,6 +193,8 @@ class AuxLlmClient {
       cancelToken: cancelToken,
       captureContext: captureContext,
       onRawResponse: onRawResponse,
+      beforeMemoryCustomDispatch: beforeMemoryCustomDispatch,
+      onMemoryCustomDispatch: onMemoryCustomDispatch,
     );
     if (outcome.isOk && outcome.text != null) return outcome.text!;
     throw _descriptiveError(outcome);
@@ -219,15 +223,24 @@ class AuxLlmClient {
     FutureOr<void> Function(int attempt, int maxAttempts)? onAttemptStart,
     bool requireVisibleText = false,
     FutureOr<bool> Function()? isRetryCurrent,
+    Future<void> Function(void Function() dispatch)? beforeMemoryCustomDispatch,
+    void Function()? onMemoryCustomDispatch,
   }) async {
     _requireConfigured(config);
+    if (beforeMemoryCustomDispatch != null && config.memoryCustomApi == null) {
+      throw ArgumentError(
+        'Final dispatch check requires a private custom Memory route.',
+      );
+    }
     await _requireLegacyScope(config, cancelToken);
     if (messages == null && prompt.isEmpty) {
       throw ArgumentError('Provide a prompt or messages');
     }
     _requireNativeScope(config);
     final runner = AuxRetryRunner(
-      policy: config.savedConnectionAuth == null
+      policy:
+          beforeMemoryCustomDispatch == null &&
+              config.savedConnectionAuth == null
           ? retryPolicy
           : const AuxRetryPolicy(maxAttempts: 1),
     );
@@ -277,6 +290,8 @@ class AuxLlmClient {
         captureContext: identifiedContext?.withAttempt(i + 1),
         onRawResponse: onRawResponse,
         requireVisibleText: requireVisibleText,
+        beforeMemoryCustomDispatch: beforeMemoryCustomDispatch,
+        onMemoryCustomDispatch: onMemoryCustomDispatch,
         isCurrent: config.nativeSource?.isNative == true
             ? () => cancelToken?.isCancelled != true
             : null,
@@ -514,6 +529,8 @@ class AuxLlmClient {
     AuxRawResponseSink? onRawResponse,
     bool Function()? isCurrent,
     bool requireVisibleText = false,
+    Future<void> Function(void Function() dispatch)? beforeMemoryCustomDispatch,
+    void Function()? onMemoryCustomDispatch,
   }) async {
     _requireNativeScope(config);
     final custom = config.memoryCustomApi;
@@ -522,6 +539,8 @@ class AuxLlmClient {
         : MemoryCustomApiTransport(
             custom,
             adapterFactory: memoryCustomAdapterFactory,
+            beforeSingleDispatch: beforeMemoryCustomDispatch,
+            onSingleDispatch: onMemoryCustomDispatch,
           );
     String? result;
     Object? transportError;

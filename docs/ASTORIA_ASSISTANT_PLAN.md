@@ -65,6 +65,13 @@ annotations; per-character knowledge filtering and live model validation remain
 open. Update all clients before syncing a registry with structured events: old
 clients reject the new payload but can still publish registry deletions. Use a
 pre-upgrade database copy to roll back to an older binary.
+
+On a custom Memory API connection, Memory + Links consolidation can request one
+additional batch of full Memory Book sources from the current branch per
+package attempt. The app defines the eligible candidates; the model selects
+from that list. Review shows when a second request was sent and how many
+related candidates remained unexamined. Acceptance stays explicit.
+
 Local reads describe saved queue state, coverage, merge policy and finite recorded
 Recall facts within the limits in [status](ASTORIA_ASSISTANT_STATUS.md#memory-and-sync-evidence).
 Local queue state does not prove worker liveness or sync causation; local counts,

@@ -126,6 +126,13 @@ int estimateTokens(String text, {bool useCache = true}) {
   return count;
 }
 
+/// Counts literal outbound text, including inline-media-looking strings that
+/// will be sent as text rather than extracted into attachments.
+int estimateLiteralTextTokens(String text) {
+  final encoder = o200kBaseLoaded ? _o200kBaseEncoder : null;
+  return encoder == null ? _approxTokens(text) : _encode(encoder, text);
+}
+
 int _encode(Tiktoken encoder, String text) {
   try {
     return encoder

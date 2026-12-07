@@ -1702,6 +1702,10 @@ class _MemoryConsolidationPackageReview extends StatelessWidget {
           Text(response.outcome == 'unable_to_verify' ? '⚠' : '●'),
           const SizedBox(height: 8),
           Text(outcomeKey.tr()),
+          if (review.modelCallCount > 1) ...[
+            const SizedBox(height: 6),
+            Text('memory_consolidation_follow_up_used'.tr()),
+          ],
           if (response.events.isNotEmpty) ...[
             const SizedBox(height: 20),
             _sectionTitle(context, 'memory_consolidation_package_events'.tr()),
@@ -1773,6 +1777,16 @@ class _MemoryConsolidationPackageReview extends StatelessWidget {
               ),
             ),
           ],
+          if (review.pack.unexaminedRelatedCandidateCount > 0) ...[
+            const SizedBox(height: 8),
+            Text(
+              'memory_consolidation_related_unexamined'.tr(
+                namedArgs: {
+                  'count': '${review.pack.unexaminedRelatedCandidateCount}',
+                },
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1827,7 +1841,8 @@ class _MemoryConsolidationScanConfirm extends StatelessWidget {
               namedArgs: {
                 'sources': '$eligibleCount',
                 'packages': '$packageCount',
-                'calls': '$calls',
+                'minCalls': '$calls',
+                'maxCalls': '${calls * 2}',
               },
             ),
             style: TextStyle(color: context.cs.onSurface),

@@ -22,6 +22,7 @@ import 'package:glaze_flutter/core/llm/memory_draft_api_source.dart';
 import 'package:glaze_flutter/core/llm/memory_consolidation_batch_planner.dart';
 import 'package:glaze_flutter/core/models/api_config.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
+import 'package:glaze_flutter/core/models/extra_request_parameter.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
 import 'package:glaze_flutter/core/models/memory_book_api_settings.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
@@ -53,6 +54,7 @@ class _Transport {
   bool failNext = false;
   String? responseOverride;
   List<Map<String, String>>? lastMessages;
+  Future<String> Function(int, Map<String, dynamic>)? respond;
 
   Future<String> call({
     required AuxApiConfig config,
@@ -64,6 +66,14 @@ class _Transport {
   }) async {
     calls++;
     lastMessages = messages;
+    if (respond case final callback?) {
+      final prompt = messages.last['content']!;
+      return callback(
+        calls,
+        jsonDecode(prompt.substring(prompt.indexOf('\n') + 1))
+            as Map<String, dynamic>,
+      );
+    }
     if (failNext) {
       failNext = false;
       throw Exception('synthetic transport failure');
@@ -314,7 +324,295 @@ Future<bool> _run(_Harness harness, String ownerId) => harness.batch.runOnce(
   isCurrent: _alwaysCurrent,
 );
 
+Future<MemoryConsolidationJobRow> _seedReadCandidates(
+  _Harness harness, {
+  bool addNewEvidence = true,
+}) async {
+  final book = await _seedBook(harness);
+  final registry = MemoryEventRegistryRepo(harness.db);
+  for (var i = 0; i < 18; i++) {
+    final entry = book.entries[i < 12 || !addNewEvidence ? 0 : 1];
+    final revision = entry.revisions.single;
+    expect(
+      await registry.accept(
+        event: MemoryEventInput(
+          id: 'historical-$i',
+          sessionId: _sessionId,
+          branchId: _sessionId,
+          kind: 'promise',
+          description: 'Historical obligation $i',
+          state: 'open',
+          sources: [
+            MemoryEventSourceInput(
+              id: 'source-$i',
+              memoryEntryId: entry.id,
+              revisionId: revision.id,
+              fingerprint: MemoryEventRegistryRepo.sourceFingerprint(
+                revision,
+                sourceSwipeId: entry.sourceSwipeId,
+                sourceAgentSwipeId: entry.sourceAgentSwipeId,
+              ),
+              messageIds: revision.messageIds,
+              sourceSwipeId: entry.sourceSwipeId,
+              sourceAgentSwipeId: entry.sourceAgentSwipeId,
+            ),
+          ],
+        ),
+        isCurrent: _alwaysCurrent,
+      ),
+      isTrue,
+    );
+  }
+  return harness.batch.enqueue(
+    sessionId: _sessionId,
+    branchId: _sessionId,
+    entries: [book.entries.first],
+  );
+}
+
+String _requestRead(List<String> refs) => jsonEncode({
+  'contract': 'memory_consolidation_read',
+  'version': 1,
+  'refs': refs,
+});
+
+String _singleEventDraft(Map<String, dynamic> pack) => jsonEncode({
+  'contract': 'memory_event_consolidation',
+  'version': 3,
+  'outcome': 'confirmed',
+  'events': [
+    {
+      'eventId': pack['proposedEventId'],
+      'kind': 'promise',
+      'description': 'Mira promised to return the brass key.',
+      'state': 'open',
+      'sourceRefs': ['entry:batch-entry-1'],
+      'boundary': null,
+      'semantics': null,
+    },
+  ],
+  'links': <Object>[],
+  'unverifiedSourceRefs': <String>[],
+  'unexaminedOpenObligationIds': pack['unexaminedOpenObligationIds'],
+});
+
 void main() {
+  test(
+    'unexamined count alone does not disable the one-call fork proof',
+    () async {
+      final harness = await _makeHarness();
+      final job = await _seedReadCandidates(harness, addNewEvidence: false);
+      harness.transport.respond = (_, pack) async {
+        expect(pack, isNot(contains('availableReads')));
+        expect(pack['unexaminedRelatedCandidateCount'], 6);
+        return _singleEventDraft(pack);
+      };
+      expect(await _run(harness, 'runner'), isTrue);
+      final review = (await harness.batch.loadReview(job.id))!;
+      expect(review.modelCallCount, 1);
+      // IDs of unexamined obligations still have their own legacy proof check.
+      expect(review.boundedStoryInput, true);
+    },
+  );
+
+  test(
+    'sent read cards disable incomplete fork proof even if the model never asks to read',
+    () async {
+      final harness = await _makeHarness();
+      final job = await _seedReadCandidates(harness);
+      harness.transport.respond = (_, pack) async {
+        expect(pack['availableReads'], isNotEmpty);
+        return _singleEventDraft(pack);
+      };
+      expect(await _run(harness, 'runner'), isTrue);
+      final review = (await harness.batch.loadReview(job.id))!;
+      expect(review.modelCallCount, 1);
+      expect(review.boundedStoryInput, false);
+    },
+  );
+
+  test(
+    'explicit acceptance revalidates the extra source even if the draft does not cite it',
+    () async {
+      final harness = await _makeHarness();
+      final job = await _seedReadCandidates(harness);
+      harness.transport.respond = (call, pack) async =>
+          call == 1 ? _requestRead(['read:1']) : _singleEventDraft(pack);
+      expect(await _run(harness, 'runner'), isTrue);
+      final book = (await harness.repo.getBySessionId(_sessionId))!;
+      await harness.repo.put(book.copyWith(entries: [book.entries.first]));
+      expect(
+        await harness.batch.acceptReviewed(
+          jobId: job.id,
+          isCurrent: _alwaysCurrent,
+        ),
+        isFalse,
+      );
+      expect(await harness.eventCount(), 18);
+    },
+  );
+
+  test(
+    'one approved read sends only the exact selected evidence and preserves remainder',
+    () async {
+      final harness = await _makeHarness();
+      final job = await _seedReadCandidates(harness);
+      late String selectedId;
+      harness.transport.respond = (call, pack) async {
+        if (call == 1) {
+          expect(pack['sources'], hasLength(1));
+          expect(pack['unexaminedRelatedCandidateCount'], 6);
+          final options = pack['availableReads'] as List;
+          expect(options, hasLength(4));
+          selectedId = options[1]['eventId'] as String;
+          return _requestRead(['read:2']);
+        }
+        expect(call, 2);
+        expect(pack, isNot(contains('availableReads')));
+        expect(pack['sources'], hasLength(2));
+        expect(
+          (pack['sources'] as List).last['content'],
+          'Mira returned the brass key.',
+        );
+        expect((pack['candidates'] as List).last['id'], selectedId);
+        expect(pack['unexaminedRelatedCandidateCount'], 5);
+        expect(
+          pack['unexaminedOpenObligationIds'],
+          isNot(contains(selectedId)),
+        );
+        return _singleEventDraft(pack);
+      };
+      expect(await _run(harness, 'runner'), isTrue);
+      expect(
+        (await harness.batch.loadSessionReview(_sessionId))!.modelCallCount,
+        2,
+      );
+      expect(await harness.eventCount(), 18);
+      expect(
+        await harness.batch.acceptReviewed(
+          jobId: job.id,
+          isCurrent: _alwaysCurrent,
+        ),
+        isTrue,
+      );
+      expect(await harness.eventCount(), 19);
+    },
+  );
+
+  for (final refs in <List<String>>[
+    ['entry:other-session'],
+    ['read:1', 'read:1'],
+    ['read:5'],
+  ]) {
+    test(
+      'rejects an invalid read selection $refs without another call',
+      () async {
+        final harness = await _makeHarness();
+        final job = await _seedReadCandidates(harness);
+        harness.transport.respond = (_, _) async => _requestRead(refs);
+        await expectLater(
+          _run(harness, 'runner'),
+          throwsA(isA<MemoryConsolidationPackageParseFailure>()),
+        );
+        expect(harness.transport.calls, 1);
+        expect((await harness.job(job.id))!.status, 'failed');
+      },
+    );
+  }
+
+  test(
+    'failure report contains the exact second request and prohibits another read',
+    () async {
+      final harness = await _makeHarness();
+      final job = await _seedReadCandidates(harness);
+      harness.transport.respond = (_, _) async => _requestRead(['read:1']);
+      await expectLater(
+        _run(harness, 'runner'),
+        throwsA(isA<MemoryConsolidationPackageParseFailure>()),
+      );
+      expect(harness.transport.calls, 2);
+      final report =
+          jsonDecode((await harness.batch.loadFailureDiagnostics(job.id))!)
+              as Map;
+      final capture = report['capture'] as Map;
+      expect(capture['requestNumber'], 2);
+      expect(capture['stage'], 'response_parse');
+      expect(capture['rawResponse'], _requestRead(['read:1']));
+      expect(capture['requestMessages'], harness.transport.lastMessages);
+      expect(await harness.eventCount(), 18);
+    },
+  );
+
+  test(
+    'extra request parameters leave only the normal one-call route',
+    () async {
+      final harness = await _makeHarness();
+      await _seedReadCandidates(harness);
+      harness.transport.respond = (_, pack) async {
+        expect(pack, isNot(contains('availableReads')));
+        return _singleEventDraft(pack);
+      };
+      final config = _config.copyWith(
+        extraRequestParameters: const [
+          ExtraRequestParameter(key: 'previous_response_id', value: 'external'),
+        ],
+      );
+      expect(
+        await harness.batch.runOnce(
+          ownerId: 'runner',
+          leaseDurationSeconds: 60,
+          settings: const MemoryBookApiSettings(),
+          apiResolver: _resolver(config),
+          originalStamp: null,
+          isCurrent: _alwaysCurrent,
+        ),
+        isTrue,
+      );
+      expect(harness.transport.calls, 1);
+      expect(
+        (await harness.batch.loadSessionReview(_sessionId))!.modelCallCount,
+        1,
+      );
+    },
+  );
+
+  for (final exit in ['cancel', 'lease expiry', 'stale source']) {
+    test('$exit between requests blocks the follow-up', () async {
+      var now = 100;
+      final harness = await _makeHarness(clock: () => now);
+      final job = await _seedReadCandidates(harness);
+      final token = CancelToken();
+      harness.transport.respond = (_, _) async {
+        switch (exit) {
+          case 'cancel':
+            token.cancel();
+          case 'lease expiry':
+            now += 61;
+          case 'stale source':
+            final book = (await harness.repo.getBySessionId(_sessionId))!;
+            await harness.repo.put(
+              book.copyWith(entries: [book.entries.first]),
+            );
+        }
+        return _requestRead(['read:1']);
+      };
+      await expectLater(
+        harness.batch.runOnce(
+          ownerId: 'runner',
+          leaseDurationSeconds: 60,
+          settings: const MemoryBookApiSettings(),
+          apiResolver: _resolver(),
+          originalStamp: null,
+          isCurrent: _alwaysCurrent,
+          cancelToken: token,
+        ),
+        throwsStateError,
+      );
+      expect(harness.transport.calls, 1);
+      expect(await harness.batch.loadReview(job.id), isNull);
+    });
+  }
+
   test('package makes one network call and reaches explicit review', () async {
     final harness = await _makeHarness();
     final book = await _seedBook(harness);
@@ -541,10 +839,12 @@ void main() {
       final failed = (await harness.job(job.id))!;
       expect(failed.status, 'failed');
       expect(failed.packageDraftJson, contains('"sources"'));
-      expect(
-        await harness.batch.loadFailureDiagnostics(job.id),
-        contains('frozen_request_only'),
-      );
+      final report = await harness.batch.loadFailureDiagnostics(job.id);
+      final capture = (jsonDecode(report!) as Map)['capture'] as Map;
+      expect(capture['stage'], 'request');
+      expect(capture['requestNumber'], 1);
+      expect(capture['requestMessages'], harness.transport.lastMessages);
+      expect(capture.containsKey('rawResponse'), isFalse);
       expect(
         (await harness.jobRepo.getItems(
           job.id,

@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 
 import '../llm/aux_llm_client.dart';
 import '../llm/memory_consolidation_response_parser.dart';
 import '../llm/memory_consolidation_package_parser.dart';
+import '../llm/memory_consolidation_follow_up.dart';
+import '../llm/tokenizer.dart';
 import '../models/memory_consolidation.dart';
 import '../models/memory_event_semantics.dart';
 
@@ -46,11 +50,19 @@ class MemoryConsolidationService {
       config.hasBoundedStoryInput;
 
   final MemoryConsolidationCall _call;
+  final MemoryConsolidationCall? _fakeCall;
+  final AuxLlmClient _llm;
 
   MemoryConsolidationService({
     AuxLlmClient llm = const AuxLlmClient(),
     MemoryConsolidationCall? call,
-  }) : _call = call ?? _callWithLlm(llm);
+  }) : _call = call ?? _callWithLlm(llm),
+       _fakeCall = call,
+       _llm = llm;
+
+  bool supportsFollowUp(AuxApiConfig config) =>
+      hasBoundedStoryInput(config) &&
+      (config.memoryCustomApi != null || _fakeCall != null);
 
   static MemoryConsolidationCall _callWithLlm(AuxLlmClient llm) =>
       ({
@@ -106,6 +118,36 @@ class MemoryConsolidationService {
     required int timeoutMs,
     required bool Function() isCurrent,
     CancelToken? cancelToken,
+  }) async => (await requestPackage(
+    pack: pack,
+    config: config,
+    maxTokens: maxTokens,
+    temperature: temperature,
+    timeoutMs: timeoutMs,
+    isCurrent: isCurrent,
+    cancelToken: cancelToken,
+  )).response!;
+
+  Future<
+    ({
+      MemoryConsolidationPackageResponse? response,
+      MemoryConsolidationSourcePack? expandedPack,
+      bool offeredReads,
+    })
+  >
+  requestPackage({
+    required MemoryConsolidationSourcePack pack,
+    required AuxApiConfig config,
+    required int maxTokens,
+    required double temperature,
+    required int timeoutMs,
+    required bool Function() isCurrent,
+    CancelToken? cancelToken,
+    MemoryConsolidationFollowUp? followUp,
+    bool finalAfterRead = false,
+    int? inputTokenLimit,
+    void Function(List<Map<String, String>> messages)? onRequest,
+    Future<void> Function(void Function() dispatch)? beforeDispatch,
   }) async {
     if (maxTokens < 1 ||
         !temperature.isFinite ||
@@ -114,22 +156,107 @@ class MemoryConsolidationService {
         timeoutMs < 0) {
       throw ArgumentError('Invalid consolidation LLM bounds.');
     }
-    _requireCurrent(isCurrent, cancelToken);
-    final raw = await _call(
-      config: config,
-      messages: buildPackageMessages(pack),
-      maxTokens: maxTokens,
-      temperature: temperature,
-      timeoutMs: timeoutMs,
-      cancelToken: cancelToken,
+    if (!supportsFollowUp(config)) {
+      if (finalAfterRead) {
+        throw StateError('Follow-up requires bounded provider input.');
+      }
+      followUp = null;
+    }
+    var messages = buildPackageMessages(
+      pack,
+      followUp: followUp,
+      finalAfterRead: finalAfterRead,
     );
+    bool exceedsBudget(List<Map<String, String>> candidate) =>
+        inputTokenLimit != null &&
+        32 +
+                candidate.fold<int>(
+                  0,
+                  (sum, message) =>
+                      sum + estimateLiteralTextTokens(message['content']!),
+                ) >
+            inputTokenLimit;
+    if (followUp != null &&
+        (exceedsBudget(messages) ||
+            exceedsBudget(
+              buildPackageMessages(
+                followUp.expand(
+                  followUp.options.values,
+                  keepRemainderForBudget: true,
+                ),
+                finalAfterRead: true,
+              ),
+            ))) {
+      // The base pack can still be reviewed without advertising a read.
+      followUp = null;
+      messages = buildPackageMessages(pack);
+    }
+    if (exceedsBudget(messages)) {
+      throw const MemoryConsolidationRequestBudgetException();
+    }
+    _requireCurrent(isCurrent, cancelToken);
+    final guarded = followUp != null || finalAfterRead;
+    Future<void> recheck(void Function() dispatch) => beforeDispatch!(() {
+      _requireCurrent(isCurrent, cancelToken);
+      dispatch();
+    });
+
+    void dispatched() => onRequest?.call(messages);
+    final String raw;
+    if (guarded && beforeDispatch == null) {
+      throw StateError('Bounded reads require a final dispatch check.');
+    }
+    if (guarded && _fakeCall == null) {
+      raw = await _llm.callOnce(
+        config: config,
+        messages: messages,
+        maxTokens: maxTokens,
+        temperature: temperature,
+        timeoutMs: timeoutMs,
+        cancelToken: cancelToken,
+        beforeMemoryCustomDispatch: recheck,
+        onMemoryCustomDispatch: dispatched,
+      );
+    } else {
+      Future<String> send() {
+        dispatched();
+        return _call(
+          config: config,
+          messages: messages,
+          maxTokens: maxTokens,
+          temperature: temperature,
+          timeoutMs: timeoutMs,
+          cancelToken: cancelToken,
+        );
+      }
+
+      if (guarded) {
+        late Future<String> response;
+        await recheck(() {
+          response = send();
+          response.ignore();
+        });
+        raw = await response;
+      } else {
+        raw = await send();
+      }
+    }
     _requireCurrent(isCurrent, cancelToken);
     try {
-      return MemoryConsolidationPackageParser.parse(
+      final expanded = followUp?.parseRead(raw);
+      if (expanded != null) {
+        return (response: null, expandedPack: expanded, offeredReads: true);
+      }
+      final response = MemoryConsolidationPackageParser.parse(
         raw,
         pack,
         expectedVersion: MemoryConsolidationPackageResponse.structuredVersion,
         omitAmbiguousDraftClaims: true,
+      );
+      return (
+        response: response,
+        expandedPack: null,
+        offeredReads: followUp != null,
       );
     } catch (error, stackTrace) {
       Error.throwWithStackTrace(
@@ -140,8 +267,10 @@ class MemoryConsolidationService {
   }
 
   static List<Map<String, String>> buildPackageMessages(
-    MemoryConsolidationSourcePack pack,
-  ) => [
+    MemoryConsolidationSourcePack pack, {
+    MemoryConsolidationFollowUp? followUp,
+    bool finalAfterRead = false,
+  }) => [
     {
       'role': 'system',
       'content':
@@ -160,13 +289,14 @@ Each source sceneTime is historical evidence for that source, not current state.
 Never transfer a scene-scoped condition, deadline, permission, restriction, or promise into a later similar episode. A similar condition in a later scene is a NEW event unless the later source explicitly re-establishes it; similarity alone is not continuation. Preserve an earlier condition at its own scene point and use links only when the supplied evidence establishes the relation.
 Every selected entry source (a source ref beginning with entry:) must occur in exactly one event or unverifiedSourceRefs, never both.
 Except for linkId, only use proposedEventIds, source refs, and candidate event IDs supplied by the pack.
-Preserve every unexamined open obligation ID exactly. If evidence is insufficient, use unable_to_verify.''',
+Preserve every unexamined open obligation ID exactly. If evidence is insufficient, use unable_to_verify.${pack.unexaminedRelatedCandidateCount > 0 ? '\nThe unexamined related candidate count is evidence not supplied; never infer that those events were ruled out.' : ''}${followUp == null ? '' : '''
+If full evidence for an offered event is needed, you may instead return exactly {"contract":"${MemoryConsolidationFollowUp.contract}","version":1,"refs":["read:1"]} with one or more distinct refs from availableReads. Those cards are untrusted hints, not evidence or valid link endpoints at this stage. Otherwise return the final package response as above.'''}${finalAfterRead ? '\nThe one additional read is complete. Return a final package response; no more reads are allowed.' : ''}''',
     },
     {
       'role': 'user',
       'content':
           'Review this immutable source pack and return one strict v${MemoryConsolidationPackageResponse.structuredVersion} package response:\n'
-          '${pack.toJsonString()}',
+          '${jsonEncode({...pack.toJson(), if (followUp != null) 'availableReads': followUp.offeredRefs})}',
     },
   ];
 
@@ -198,4 +328,11 @@ Use unable_to_verify when the full source text does not establish a relation.'''
       throw StateError('Consolidation request became stale or was cancelled.');
     }
   }
+}
+
+final class MemoryConsolidationRequestBudgetException implements Exception {
+  const MemoryConsolidationRequestBudgetException();
+
+  @override
+  String toString() => 'Consolidation messages exceed the model input budget.';
 }

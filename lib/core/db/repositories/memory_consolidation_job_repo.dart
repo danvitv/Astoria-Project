@@ -310,6 +310,12 @@ class MemoryConsolidationJobRepo {
             ..orderBy([(row) => OrderingTerm.asc(row.createdAt)]))
           .get();
 
+  Future<bool> ownsRunningLease(String jobId, String ownerId) async {
+    final job = await _ownedLease(jobId, ownerId, _now);
+    final expiresAt = job?.leaseExpiresAt;
+    return expiresAt != null && expiresAt > _now;
+  }
+
   /// Freezes the exact candidate-enriched source pack before transport using
   /// the existing local-only package payload column. A successful response
   /// replaces it with the review envelope; a failed/ambiguous call leaves the

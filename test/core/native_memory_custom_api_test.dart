@@ -483,6 +483,84 @@ void main() {
     }),
   );
 
+  for (final status in [408, 500]) {
+    test(
+      'bounded custom dispatch makes one POST on HTTP $status',
+      () => _withCustom((f, settings, owner, storage) async {
+        final api = settings.read(pipelineSettingsProvider).memoryBookApi;
+        await owner.setApiKey(_key, settings: api, isCurrent: () => true);
+        final original = owner.capture(api, isCurrent: () => true);
+      f.source.wire.status = status;
+        var fences = 0;
+        var dispatches = 0;
+        final outcome =
+            await AuxLlmClient(
+              memoryCustomAdapterFactory: f.source.wire.adapter,
+            ).callOnceWithLog(
+              config: AuxApiConfig(
+                apiKey: '',
+                endpoint: api.generationEndpoint,
+                model: api.generationModel,
+                protocol: 'custom_chat_completion',
+                memoryCustomApi: original,
+              ),
+              prompt: 'Synthetic',
+              maxTokens: 100,
+              temperature: 0,
+              timeoutMs: 0,
+              beforeMemoryCustomDispatch: (dispatch) async {
+                fences++;
+                expect(f.source.wire.wires, isEmpty);
+                dispatch();
+                expect(dispatches, 1);
+              },
+              onMemoryCustomDispatch: () => dispatches++,
+            );
+        expect(outcome.isOk, false);
+        expect(outcome.attempts, hasLength(1));
+        expect(outcome.attempts.single.statusCode, status);
+        expect(f.source.wire.wires, hasLength(1));
+        expect(fences, 1);
+        expect(dispatches, 1);
+      }),
+    );
+  }
+
+  test(
+    'bounded async dispatch rechecks the original selection before POST',
+    () => _withCustom((f, settings, owner, storage) async {
+      final api = settings.read(pipelineSettingsProvider).memoryBookApi;
+      await owner.setApiKey(_key, settings: api, isCurrent: () => true);
+      var current = true;
+      final original = owner.capture(api, isCurrent: () => current);
+      final outcome =
+          await AuxLlmClient(
+            memoryCustomAdapterFactory: f.source.wire.adapter,
+          ).callOnceWithLog(
+            config: AuxApiConfig(
+              apiKey: '',
+              endpoint: api.generationEndpoint,
+              model: api.generationModel,
+              protocol: 'custom_chat_completion',
+              memoryCustomApi: original,
+            ),
+            prompt: 'Synthetic',
+            maxTokens: 100,
+            temperature: 0,
+            timeoutMs: 0,
+            beforeMemoryCustomDispatch: (dispatch) async {
+              current = false;
+              dispatch();
+            },
+            onMemoryCustomDispatch: () =>
+                fail('Retired selection reached dispatch'),
+          );
+      expect(outcome.isOk, false);
+      expect(current, false);
+      expect(f.source.wire.wires, isEmpty);
+    }),
+  );
+
   test(
     'native custom HTTP 408 retry retains original endpoint and custody with no redirect',
     () => _withCustom((f, settings, owner, storage) async {

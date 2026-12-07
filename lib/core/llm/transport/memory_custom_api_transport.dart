@@ -12,9 +12,16 @@ import 'openai_chat_transport.dart';
 /// Capture-free native custom Memory requests. The existing custom POST route
 /// and native 408 retry are retained; every actual adapter fetch is fenced.
 final class MemoryCustomApiTransport implements ChatTransport {
-  const MemoryCustomApiTransport(this.original, {this.adapterFactory});
+  const MemoryCustomApiTransport(
+    this.original, {
+    this.adapterFactory,
+    this.beforeSingleDispatch,
+    this.onSingleDispatch,
+  });
   final MemoryCustomApiInvocation original;
   final HttpClientAdapter Function()? adapterFactory;
+  final Future<void> Function(void Function() dispatch)? beforeSingleDispatch;
+  final void Function()? onSingleDispatch;
 
   @override
   Future<List<Map<String, dynamic>>> fetchModels({
@@ -72,11 +79,14 @@ final class MemoryCustomApiTransport implements ChatTransport {
           key,
           token,
           check,
+          beforeSingleDispatch,
+          onSingleDispatch,
         );
         check();
         await OpenAiChatTransport(
           dio: dio,
           protocol: LlmProtocol.customChatCompletion,
+          retryHttp408: beforeSingleDispatch == null,
         ).stream(
           request: ChatTransportRequest(
             endpoint: request.endpoint,
@@ -160,13 +170,18 @@ final class _MemoryCustomAdapter implements HttpClientAdapter {
     this.key,
     this.token,
     this.check,
+    this.beforeSingleDispatch,
+    this.onSingleDispatch,
   );
   final HttpClientAdapter inner;
   final Uri destination;
   final String key;
   final CancelToken token;
   final void Function() check;
+  final Future<void> Function(void Function() dispatch)? beforeSingleDispatch;
+  final void Function()? onSingleDispatch;
   bool _closed = false;
+  bool _dispatched = false;
 
   @override
   Future<ResponseBody> fetch(
@@ -188,8 +203,24 @@ final class _MemoryCustomAdapter implements HttpClientAdapter {
         authentication.single.value != 'Bearer $key') {
       throw const CredentialVaultAdmissionDenied();
     }
-    // No await between the original final check and actual wire invocation.
-    final response = await inner.fetch(options, requestStream, cancelFuture);
+    final ResponseBody response;
+    if (beforeSingleDispatch case final recheck?) {
+      Future<ResponseBody>? dispatched;
+      await recheck(() {
+        if (_closed || _dispatched) {
+          throw const CredentialVaultAdmissionDenied();
+        }
+        check();
+        _dispatched = true;
+        onSingleDispatch?.call();
+        dispatched = inner.fetch(options, requestStream, cancelFuture);
+        dispatched!.ignore();
+      });
+      if (dispatched == null) throw const CredentialVaultAdmissionDenied();
+      response = await dispatched!;
+    } else {
+      response = await inner.fetch(options, requestStream, cancelFuture);
+    }
     check();
     return response;
   }

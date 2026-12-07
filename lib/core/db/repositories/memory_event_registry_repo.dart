@@ -142,6 +142,7 @@ class MemoryEventRegistryRepo {
   Future<List<MemoryEventRow>> getActiveEvents({
     required String sessionId,
     required String branchId,
+    Set<String>? eventIds,
   }) async {
     final rows =
         await (db.select(db.memoryEventRows)
@@ -149,7 +150,10 @@ class MemoryEventRegistryRepo {
                 (row) =>
                     row.sessionId.equals(sessionId) &
                     row.branchId.equals(branchId) &
-                    row.status.equals('active'),
+                    row.status.equals('active') &
+                    (eventIds == null
+                        ? const Constant(true)
+                        : row.id.isIn(eventIds)),
               )
               ..orderBy([(row) => OrderingTerm(expression: row.acceptedAt)]))
             .get();
@@ -208,6 +212,7 @@ class MemoryEventRegistryRepo {
   Future<List<MemoryEventLinkRow>> getActiveLinks({
     required String sessionId,
     required String branchId,
+    Set<String>? linkIds,
   }) async {
     final rows =
         await (db.select(db.memoryEventLinkRows)
@@ -215,7 +220,10 @@ class MemoryEventRegistryRepo {
                 (row) =>
                     row.sessionId.equals(sessionId) &
                     row.branchId.equals(branchId) &
-                    row.status.equals('active'),
+                    row.status.equals('active') &
+                    (linkIds == null
+                        ? const Constant(true)
+                        : row.id.isIn(linkIds)),
               )
               ..orderBy([(row) => OrderingTerm(expression: row.acceptedAt)]))
             .get();

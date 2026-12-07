@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 
 import '../../llm/vector_math.dart';
 import '../../llm/tokenizer.dart';
+import '../../llm/memory_consolidation_follow_up.dart';
 import '../app_db.dart';
 import '../../models/memory_book.dart';
 import '../../models/chat_message.dart';
@@ -15,6 +16,8 @@ import '../../models/session_branch_identity.dart';
 import 'embedding_repo.dart';
 import 'memory_event_registry_repo.dart';
 import 'chat_message_storage_repo.dart';
+
+part 'memory_consolidation_pack_currentness.dart';
 
 /// Builds the bounded, immutable input for one consolidation request.
 ///
@@ -40,6 +43,7 @@ class MemoryConsolidationPackBuilder {
     int maxContextCharacters = 120000,
     int? maxContextTokens,
     double vectorSimilarityThreshold = 0.4,
+    void Function(MemoryConsolidationFollowUp)? onFollowUp,
   }) async {
     if (sessionId.isEmpty ||
         branchId.isEmpty ||
@@ -328,7 +332,25 @@ class MemoryConsolidationPackBuilder {
     )) {
       throw const MemoryConsolidationPackTooLargeException();
     }
-    return MemoryConsolidationSourcePack(
+    bool relevantForRead(MemoryEventRow event) {
+      final score = scoresByEvent[event.id];
+      return _isOpenObligation(event) ||
+          (score != null &&
+              (score.sharedKeys > 0 ||
+                  score.fullTextHit ||
+                  score.vectorScore >= vectorSimilarityThreshold));
+    }
+
+    final remainder = onFollowUp == null
+        ? <MemoryEventRow>[]
+        : ordered
+              .where(
+                (event) =>
+                    !selectedEventIds.contains(event.id) &&
+                    relevantForRead(event),
+              )
+              .toList();
+    final pack = MemoryConsolidationSourcePack(
       packId: contextPackId,
       sessionId: sessionId,
       branchId: branchId,
@@ -337,6 +359,7 @@ class MemoryConsolidationPackBuilder {
       sources: selectedSources,
       candidates: candidates,
       unexaminedOpenObligationIds: unexaminedIds,
+      unexaminedRelatedCandidateCount: remainder.length,
       frozenLinkIds: [
         for (final link in links)
           if (selectedEventIds.contains(link.fromEventId) &&
@@ -344,6 +367,75 @@ class MemoryConsolidationPackBuilder {
             link.id,
       ],
     );
+    if (onFollowUp != null &&
+        pack.sources.every(
+          (source) => source.sourceManifest.originSessionId == sessionId,
+        )) {
+      final options = <MemoryConsolidationReadOption>[];
+      final frozenByIdentity = {
+        for (final source in pack.sources) _sourceIdentity(source): source,
+      };
+      var extraSourceCount = 0;
+      for (final event in remainder) {
+        if (options.length >= MemoryConsolidationFollowUp.maxOptions) break;
+        final sources = sourceByEvent[event.id];
+        if (sources == null ||
+            sources.every(
+              (source) =>
+                  sourceRefByIdentity.containsKey(_sourceIdentity(source)),
+            ) ||
+            sources.any(
+              (source) => source.sourceManifest.originSessionId != sessionId,
+            )) {
+          continue;
+        }
+        final newSources = sources
+            .where(
+              (source) =>
+                  !frozenByIdentity.containsKey(_sourceIdentity(source)),
+            )
+            .toList();
+        if (extraSourceCount + newSources.length >
+            MemoryConsolidationFollowUp.maxNewSources) {
+          continue;
+        }
+        final optionSources = [
+          for (final source in sources)
+            frozenByIdentity[_sourceIdentity(source)] ?? source,
+        ];
+        final option = MemoryConsolidationReadOption(
+          MemoryConsolidationEventCandidate(
+            id: event.id,
+            kind: event.kind,
+            description: event.description,
+            state: event.state,
+            sourceRefs: [for (final source in optionSources) source.ref],
+          ),
+          // Retain reused sources too: a model can select this option without
+          // selecting an earlier option that shared the source.
+          optionSources,
+        );
+        final trial = [...options, option];
+        final expanded = MemoryConsolidationFollowUp(
+          pack,
+          trial,
+        ).expand(trial, keepRemainderForBudget: true).toJsonString();
+        if (expanded.length > maxContextCharacters ||
+            (maxContextTokens != null &&
+                estimateLiteralTextTokens(expanded) > maxContextTokens)) {
+          continue;
+        }
+        options.add(option);
+        extraSourceCount += newSources.length;
+        for (final source in newSources) {
+          frozenByIdentity[_sourceIdentity(source)] = source;
+        }
+      }
+      if (options.isNotEmpty) {
+        onFollowUp(MemoryConsolidationFollowUp(pack, options));
+      }
+    }
+    return pack;
   }
 
   static List<String> _allocateEventIds(
@@ -676,7 +768,7 @@ class MemoryConsolidationPackBuilder {
       'candidates': candidates.map((candidate) => candidate.toJson()).toList(),
       'unexaminedOpenObligationIds': unexaminedOpenObligationIds,
     });
-    return estimateTokens(json) > maxContextTokens;
+    return estimateLiteralTextTokens(json) > maxContextTokens;
   }
 
   static List<String>? _decodeStringList(String json) {

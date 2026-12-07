@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/llm/aux_llm_client.dart';
+import 'package:glaze_flutter/core/llm/memory_consolidation_follow_up.dart';
+import 'package:glaze_flutter/core/llm/tokenizer.dart';
 import 'package:glaze_flutter/core/models/memory_consolidation.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 import 'package:glaze_flutter/core/services/memory_consolidation_service.dart';
@@ -47,6 +49,85 @@ void main() {
     apiKey: 'test-key',
     model: 'test-model',
     protocol: 'custom_chat_completion',
+  );
+
+  test(
+    'suppresses read offers whose complete evidence exceeds the request budget',
+    () async {
+      final extraSource = MemoryConsolidationSource.fromJson({
+        ...source.toJson(),
+        'ref': 'extra',
+        'content': 'full evidence ' * 1000,
+      });
+      final offer = MemoryConsolidationFollowUp(pack, [
+        MemoryConsolidationReadOption(
+          const MemoryConsolidationEventCandidate(
+            id: 'old',
+            kind: 'promise',
+            description: 'A prior obligation',
+            state: 'open',
+            sourceRefs: ['extra'],
+          ),
+          [extraSource],
+        ),
+      ]);
+      final limit =
+          MemoryConsolidationService.buildPackageMessages(
+            pack,
+            followUp: offer,
+          ).fold<int>(
+            32,
+            (total, message) =>
+                total + estimateLiteralTextTokens(message['content']!),
+          );
+      var calls = 0;
+      final service = MemoryConsolidationService(
+        call:
+            ({
+              required config,
+              required messages,
+              required maxTokens,
+              required temperature,
+              required timeoutMs,
+              cancelToken,
+            }) async {
+              calls++;
+              expect(
+                messages.last['content'],
+                isNot(contains('availableReads')),
+              );
+              return '{"contract":"memory_consolidation_read","version":1,"refs":["read:1"]}';
+            },
+      );
+      await expectLater(
+        service.requestPackage(
+          pack: pack,
+          config: config,
+          maxTokens: 512,
+          temperature: 0.1,
+          timeoutMs: 30000,
+          isCurrent: () => true,
+          inputTokenLimit: limit,
+          followUp: offer,
+        ),
+        throwsA(isA<MemoryConsolidationPackageParseFailure>()),
+      );
+      expect(calls, 1);
+      await expectLater(
+        service.requestPackage(
+          pack: offer.expand(offer.options.values),
+          config: config,
+          maxTokens: 512,
+          temperature: 0.1,
+          timeoutMs: 30000,
+          isCurrent: () => true,
+          inputTokenLimit: limit,
+          finalAfterRead: true,
+        ),
+        throwsA(isA<MemoryConsolidationRequestBudgetException>()),
+      );
+      expect(calls, 1);
+    },
   );
 
   test('package prompt fences scene-scoped conditions in story time', () {

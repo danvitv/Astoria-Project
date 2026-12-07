@@ -67,6 +67,14 @@ separate. Verified against retained Studio runtime rows with a fake model transp
   acceptance, prompt assembly rechecks source revisions and uses the verified
   labels as historical narrator evidence. This does not implement per-character
   knowledge filtering. Mixed-version sync of structured registries is unsupported.
+- **Memory + Links — bounded follow-up.** On the custom Memory API, the app
+  offers a bounded list of same-branch candidates. The model may choose one
+  batch of full sources, with at most two POSTs on the follow-up path. Review
+  shows the second request and the unexamined remainder; acceptance remains
+  explicit. Drafts whose first request included offer cards do not authorize
+  inheritance into a fork: the existing proof does not cover those cards.
+  Covered by local tests with fake transport; live provider and device behavior
+  have not been verified.
 - **Committed — Cloud sync local status.** The `applicationData` →
   **Cloud sync local status (no remote verification)** read samples an already
   initialized owner. It returns the selected provider, local connection, operation
