@@ -69,6 +69,8 @@ const _supportSourceInstruction =
     'event. It does not explain why results were unusable or prove the next attempt ran. A transport '
     'failure or final required_tracker_failed outcome does not establish that retry decision. '
     'If the retry decision is missing, its reason is unknown. '
+    'Only link a controller decision to its phase when its exact phaseReference matches the '
+    'phase eventReference. That link does not identify which batch caused the phase outcome. '
     'A recordedStudioRuntime post_processing_selection_decision says whether that step replaced '
     'the pipeline response, kept it on empty output, or blocked it after exhausted retries. '
     'Transport completion alone does not attest response selection, and selection does not attest '

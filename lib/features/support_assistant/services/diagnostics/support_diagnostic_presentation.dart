@@ -114,6 +114,7 @@ final class SupportDiagnosticPresentation {
       }
     }
     final causalLines = <String>[];
+    final visibleEvidence = <SupportDiagnosticCausalObservation>[];
     for (final observation in _causal) {
       final value = observation.assessment.toJson(
         evidenceId: observation.evidenceId,
@@ -138,13 +139,17 @@ final class SupportDiagnosticPresentation {
         hidden++;
       } else {
         causalLines.add(line);
+        visibleEvidence.add(observation);
       }
     }
+    final studioLinks = _studioLinks(
+      visibleEvidence,
+    ).where((line) => redactor.redactText(line) == line);
     final heading = providerNarrative
         ? '### Ответ модели — гипотезы и предложения (UNCONFIRMED)'
         : '### Нативное фактическое завершение запроса';
     var omittedNarrative = false;
-    String footer() => [
+    String footer({required bool showLinks}) => [
       '---',
       '### Нативные наблюдения — не вывод модели',
       'Статус ответа: $status. '
@@ -160,6 +165,7 @@ final class SupportDiagnosticPresentation {
         '- causalDiagnosis: insufficient_data. Метаданные не доказывают полную первопричину.'
       else ...[
         ...causalLines,
+        if (showLinks) ...studioLinks,
         '- probable_cause относится только к связанному записанному симптому; '
             'это не доказательство полной первопричины и не результат воспроизведения.',
       ],
@@ -180,7 +186,14 @@ final class SupportDiagnosticPresentation {
       '- Следующий безопасный шаг: получить недостающие доказательства; '
           'исправление — отдельным обычным запросом с требуемым нативным подтверждением.',
     ].join('\n\n');
-    var summary = footer();
+    String boundedFooter() {
+      final withLinks = footer(showLinks: true);
+      return withLinks.length <= footerCharacters
+          ? withLinks
+          : footer(showLinks: false);
+    }
+
+    var summary = boundedFooter();
     final prefix = '$heading\n\n';
     if (prefix.length + originalText.length + summary.length + 2 >
         answerCharacters) {
@@ -188,7 +201,7 @@ final class SupportDiagnosticPresentation {
       // wins over presentation. NEVER replace or conceal it for a footer.
       if (!providerNarrative) return originalText;
       omittedNarrative = true;
-      summary = footer();
+      summary = boundedFooter();
     }
     final generated = '$prefix$summary';
     if (summary.length > footerCharacters ||
@@ -196,6 +209,38 @@ final class SupportDiagnosticPresentation {
       return originalText; // Presentation cannot defeat the current secret policy.
     }
     return '$prefix${omittedNarrative ? '' : '$originalText\n\n'}$summary';
+  }
+
+  // Source4 positions belong to the one navigation repo for this Send. Use
+  // native identity links only, never neighboring positions or attempt alone.
+  static List<String> _studioLinks(
+    List<SupportDiagnosticCausalObservation> evidence,
+  ) {
+    final unique = <int, SupportDiagnosticCausalObservation>{};
+    for (final event in evidence) {
+      unique.putIfAbsent(event.eventReference, () => event);
+    }
+    final lines = <String>[];
+    for (final retry in unique.values) {
+      if (retry.studioEvidence != SupportStudioEvidence.retry) continue;
+      final phase = unique[retry.phaseReference];
+      final phaseOutcome = switch (phase?.studioEvidence) {
+        SupportStudioEvidence.phaseCompleted => 'завершилась',
+        SupportStudioEvidence.phaseBlocked =>
+          'заблокировалась из-за обязательного трекера',
+        _ => null,
+      };
+      if (phase != null && phaseOutcome != null) {
+        lines.add(
+          '- Evidence `${retry.evidenceId}` + `${phase.evidenceId}`: '
+          'решение о повторе записано в этой фазе предгенерации; фаза '
+          '$phaseOutcome. Эта связь не определяет, какой пакет или попытка '
+          'привели к итогу фазы.',
+        );
+      }
+      if (lines.length >= 2) break;
+    }
+    return lines.take(2).toList(growable: false);
   }
 }
 

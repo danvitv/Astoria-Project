@@ -50,17 +50,20 @@ abstract final class SupportDiagnosticCausalSource {
         final assessment = RecordedDiagnosticCausalAssessment.fromRuntime(
           payload.cast<String, Object?>(),
         );
-        final reference = payload['eventReference'];
-        if (assessment == null ||
-            reference is! int ||
-            reference < 1 ||
-            reference > 1000000000) {
+        final reference = _reference(payload['eventReference']);
+        if (assessment == null || reference == null) {
           continue;
         }
         result.add(
           SupportDiagnosticCausalObservation(
             evidenceId: '${call.id}:event-$reference',
             assessment: assessment,
+            eventReference: reference,
+            studioEvidence: _studioEvidence(payload),
+            phaseReference:
+                payload['phaseLink'] == 'exact_session_run_parent_call'
+                ? _reference(payload['phaseReference'])
+                : null,
           ),
         );
       }
@@ -69,14 +72,62 @@ abstract final class SupportDiagnosticCausalSource {
       return const [];
     }
   }
+
+  static int? _reference(Object? value) =>
+      value is int && value >= 1 && value <= 1000000000 ? value : null;
+
+  static SupportStudioEvidence? _studioEvidence(Map<String, Object?> payload) {
+    if (payload['finding'] != 'recorded_studio_runtime_outcome') return null;
+    return switch ((
+      payload['stage'],
+      payload['eventUnit'],
+      payload['outcome'],
+      payload['reason'],
+      payload['attempt'],
+    )) {
+      (
+        'studio.controller',
+        'controller_batch_retry_decision',
+        'failed',
+        'batch_results_rejected_retry',
+        1 || 2,
+      ) =>
+        SupportStudioEvidence.retry,
+      (
+        'studio.pre_generation.phase',
+        'pre_generation_phase_decision',
+        'executed',
+        'pre_generation_completed',
+        1,
+      ) =>
+        SupportStudioEvidence.phaseCompleted,
+      (
+        'studio.pre_generation.phase',
+        'pre_generation_phase_decision',
+        'blocking_failure',
+        'required_tracker_failed',
+        1,
+      ) =>
+        SupportStudioEvidence.phaseBlocked,
+      _ => null,
+    };
+  }
 }
+
+enum SupportStudioEvidence { retry, phaseCompleted, phaseBlocked }
 
 final class SupportDiagnosticCausalObservation {
   const SupportDiagnosticCausalObservation({
     required this.evidenceId,
     required this.assessment,
+    required this.eventReference,
+    required this.studioEvidence,
+    required this.phaseReference,
   });
 
   final String evidenceId;
   final RecordedDiagnosticCausalAssessment assessment;
+  final int eventReference;
+  final SupportStudioEvidence? studioEvidence;
+  final int? phaseReference;
 }

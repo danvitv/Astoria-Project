@@ -108,6 +108,92 @@ void main() {
     expect(shown, contains('call_1:event-4'));
     expect(shown, isNot(contains('providerFinishReason')));
   });
+  test('batch retry only links to the independently admitted exact phase', () {
+    final p = SupportDiagnosticPresentation()..start();
+    void record(
+      String id,
+      int event, {
+      int? phaseReference,
+      bool retry = false,
+      bool complete = true,
+    }) {
+      final c = NativeToolCall(
+        id: id,
+        name: 'astoria_source_read',
+        arguments: const {},
+      );
+      p.record(
+        c,
+        metadataResult(c, {
+          'sourceText': jsonEncode({
+            'operation': c.name,
+            'status': 'ok',
+            'effect': 'none',
+            'pieces': [
+              {
+                'complete': true,
+                'payload': {
+                  'finding': 'recorded_studio_runtime_outcome',
+                  'outcome': retry ? 'failed' : 'executed',
+                  'reason': retry
+                      ? 'batch_results_rejected_retry'
+                      : 'pre_generation_completed',
+                  'stage': retry
+                      ? 'studio.controller'
+                      : 'studio.pre_generation.phase',
+                  'eventUnit': retry
+                      ? 'controller_batch_retry_decision'
+                      : 'pre_generation_phase_decision',
+                  'attempt': retry ? 2 : 1,
+                  'factConfidence': 'confirmed_by_check',
+                  'causalDiagnosis': 'insufficient_data',
+                  'scope': 'this_saved_runtime_event_only',
+                  'method': 'native_recorded_runtime_branch',
+                  'runCompleteness': 'not_proven_by_retained_events',
+                  'automaticRepair': false,
+                  'identityLink': 'native_exact_session_run_call_attempt',
+                  'requestLink': 'missing_or_ambiguous',
+                  if (phaseReference != null) ...{
+                    'phaseLink': 'exact_session_run_parent_call',
+                    'phaseReference': phaseReference,
+                  },
+                  'eventReference': event,
+                },
+              },
+            ],
+            'count': 1,
+            'complete': complete,
+            'partial': !complete,
+            'trust': 'untrusted_source_data',
+          }),
+        }),
+      );
+    }
+
+    const linked = 'фаза завершилась';
+    record('retry', 1, phaseReference: 6, retry: true);
+    record('unlinked-retry', 2, retry: true);
+    record('partial-read', 6, complete: false);
+    record('other-event', 4);
+    expect(presentation(p), isNot(contains(linked)));
+
+    record('matching-phase', 6);
+    expect(
+      presentation(p),
+      contains('`retry:event-1` + `matching-phase:event-6`'),
+    );
+    expect(presentation(p), contains(linked));
+    expect(
+      presentation(
+        p,
+        redactor: SecretRedactor(knownSecrets: ['matching-phase']),
+      ),
+      isNot(contains(linked)),
+    );
+
+    record('repeat-read', 6);
+    expect(presentation(p), contains(linked));
+  });
   test('explicit error repair or rename keeps the ordinary confirmed path', () {
     for (final question in [
       'Исправь ошибку Studio',

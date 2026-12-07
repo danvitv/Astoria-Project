@@ -1461,7 +1461,7 @@ void main() {
   });
 
   backupLoopTest(
-    'native Send distinguishes Studio batch retry, transport failure and exhaustion',
+    'native Send links the Studio batch retry to its exact recorded phase',
     (tester, f) async {
       await backupLoopReal(tester, () async {
         await _seed(f.native);
@@ -1480,12 +1480,12 @@ void main() {
         // Model a retention window with just the three real recorded events
         // under comparison, within the ordinary Send budget.
         await f.native.db.customStatement('''
-          DELETE FROM llm_call_event_rows WHERE NOT (
+          DELETE FROM llm_call_event_rows WHERE NOT ((
             stage = 'studio.controller' AND parser_code IN (
-              'transport_failed', 'batch_results_rejected_retry',
-              'required_tracker_failed'
+              'transport_failed', 'batch_results_rejected_retry'
             )
-          )
+          ) OR (stage = 'studio.pre_generation.phase'
+                AND parser_code = 'required_tracker_failed'))
         ''');
         await f.native.permissions.initializeGlobalFromNative(
           f.native.session,
@@ -1518,9 +1518,10 @@ void main() {
       final expectedEvents = {
         'transport': ('transport_failed', 1),
         'retry': ('batch_results_rejected_retry', 2),
-        'terminal': ('required_tracker_failed', 3),
+        'phase': ('required_tracker_failed', 1),
       };
       late int retryReference;
+      late int phaseReference;
       final events = <String>[];
       var readRound = 0;
       Object? scriptError;
@@ -1571,6 +1572,10 @@ void main() {
             expect(payload['runCompleteness'], 'not_proven_by_retained_events');
             if (id == 'retry') {
               retryReference = payload['eventReference'] as int;
+              expect(payload['phaseLink'], 'exact_session_run_parent_call');
+              phaseReference = payload['phaseReference'] as int;
+            } else if (id == 'phase') {
+              expect(payload['eventReference'], phaseReference);
             }
           }
           return AutomaticSourcesFixture.answer();
@@ -1630,7 +1635,7 @@ void main() {
           .split('\n\n')
           .map((paragraph) => paragraph.replaceAll(RegExp(r'\s+'), ' '));
       final retry = evidenceLines.singleWhere(
-        (line) => line.contains('Evidence `retry:event-$retryReference`'),
+        (line) => line.contains('Evidence `retry:event-$retryReference`;'),
       );
       expect(
         retry,
@@ -1640,6 +1645,14 @@ void main() {
       );
       expect(retry, contains('Studio решил повторить весь пакет'));
       expect(retry, contains('Запись не объясняет'));
+      expect(
+        evidenceLines.singleWhere(
+          (line) => line.contains(
+            '`retry:event-$retryReference` + `phase:event-$phaseReference`',
+          ),
+        ),
+        contains('Эта связь не определяет, какой пакет или попытка'),
+      );
       expect(
         evidenceLines.where(
           (line) => line.contains('Studio решил повторить весь пакет'),

@@ -45,6 +45,9 @@ for the committed baseline, working-tree work and dated evidence.
   final exhaustion. The retry decision belongs to the rejected run/call/attempt;
   it does not retain result text or establish why the reply was unusable. Ordinary
   Astoria Send now explains that decision alongside the exact retained observation.
+  When both records are read, the native report uses the exact phase reference
+  to link the retry with the recorded pre-generation outcome. The phase link
+  cannot identify which batch or attempt determined that outcome.
   Broader pipeline/controller coverage and live provider/device validation remain open.
 - Maintain the native ordinary/Studio macro and insertion catalog as runtime
   syntax, prerequisites and routing change. Verify changed advice through the
