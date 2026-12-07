@@ -13,46 +13,45 @@ String _payload(Object? card) => jsonEncode({
 });
 
 void main() {
-  test(
-    'catalog has exactly the 14 UI destinations and all 14 permission names',
-    () {
-      expect(SupportGuidanceTarget.values.map((t) => t.name).toSet(), {
-        'gameSession',
-        'supportSession',
-        'themeScope',
-        'connectionsScope',
-        'recipient',
-        'mode',
-        'connection',
-        'model',
-        'temperature',
-        'maxTokens',
-        'reasoning',
-        'dcp',
-        'themeSetup',
-        'providerSetup',
-        ...SupportPermission.values.map((permission) => permission.name),
-      });
-      expect(SupportGuidanceTarget.values.length, 28);
-      final permissions = SupportGuidanceTarget.values
-          .map((target) => target.permission)
-          .whereType<SupportPermission>()
-          .toList();
-      expect(permissions.toSet(), SupportPermission.values.toSet());
-      expect(permissions.length, 14);
-      for (final target in SupportGuidanceTarget.values) {
-        expect(target.title, isNotEmpty);
-        expect(target.reason, isNotEmpty);
-        expect(target.actionLabel, isNotEmpty);
-        expect(target.title.length, lessThan(100));
-        expect(target.reason.length, lessThan(300));
-        expect(target.actionLabel.length, lessThan(100));
-        if (target.permission != null) {
-          expect(target.permission!.name, target.name);
-        }
+  test('catalog has 14 UI destinations and 14 scoped permission proposals', () {
+    final scopedPermissions = SupportPermission.values.toSet()
+      ..remove(SupportPermission.readApplicationData);
+    expect(SupportGuidanceTarget.values.map((t) => t.name).toSet(), {
+      'gameSession',
+      'supportSession',
+      'themeScope',
+      'connectionsScope',
+      'recipient',
+      'mode',
+      'connection',
+      'model',
+      'temperature',
+      'maxTokens',
+      'reasoning',
+      'dcp',
+      'themeSetup',
+      'providerSetup',
+      ...scopedPermissions.map((permission) => permission.name),
+    });
+    expect(SupportGuidanceTarget.values.length, 28);
+    final permissions = SupportGuidanceTarget.values
+        .map((target) => target.permission)
+        .whereType<SupportPermission>()
+        .toList();
+    expect(permissions.toSet(), scopedPermissions);
+    expect(permissions.length, 14);
+    for (final target in SupportGuidanceTarget.values) {
+      expect(target.title, isNotEmpty);
+      expect(target.reason, isNotEmpty);
+      expect(target.actionLabel, isNotEmpty);
+      expect(target.title.length, lessThan(100));
+      expect(target.reason.length, lessThan(300));
+      expect(target.actionLabel.length, lessThan(100));
+      if (target.permission != null) {
+        expect(target.permission!.name, target.name);
       }
-    },
-  );
+    }
+  });
 
   for (final target in SupportGuidanceTarget.values) {
     test('${target.name} restores only a finite display proposal', () {
@@ -187,10 +186,10 @@ void main() {
     );
   });
 
-  test('unsupported features never promise execution or network proof', () {
+  test('guidance describes DCP and keeps tests and reports behind review', () {
     expect(
       SupportGuidanceTarget.dcp.reason,
-      contains('не подтверждает реализацию'),
+      contains('Полная история остаётся в чате'),
     );
     expect(
       SupportGuidanceTarget.confirmedConnectionTests.reason,
@@ -200,12 +199,21 @@ void main() {
       SupportGuidanceTarget.confirmedConnectionTests.reason,
       contains('сетевого доказательства нет'),
     );
-    for (final target in [
-      SupportGuidanceTarget.reportGameHistory,
-      SupportGuidanceTarget.reportSupportHistory,
-      SupportGuidanceTarget.reportPersonalDataAttachments,
+    for (final (target, boundary) in [
+      (
+        SupportGuidanceTarget.reportGameHistory,
+        'не читает историю и не сохраняет файл',
+      ),
+      (
+        SupportGuidanceTarget.reportSupportHistory,
+        'Сохранение требует точного подтверждения',
+      ),
+      (
+        SupportGuidanceTarget.reportPersonalDataAttachments,
+        'не читает файлы и не разрешает отправку',
+      ),
     ]) {
-      expect(target.reason, contains('недоступен'));
+      expect(target.reason, contains(boundary));
       expect(target.actionLabel, 'Рассмотреть доступ');
     }
     expect(

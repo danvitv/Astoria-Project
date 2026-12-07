@@ -8,9 +8,10 @@ import 'package:glaze_flutter/core/credentials/credential_metadata.dart';
 import 'package:glaze_flutter/core/models/support_models.dart' as db;
 import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
-import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_permission_store.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_application_data_consent.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_sessions_panel.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_settings_panel.dart';
 import 'package:glaze_flutter/shared/widgets/glaze_switch.dart';
 import 'package:glaze_flutter/shared/widgets/glaze_tab_bar.dart';
@@ -44,8 +45,10 @@ Future<void> _until(WidgetTester tester, bool Function() ready) async {
 }
 
 Future<void> _tap(WidgetTester tester, Finder target) async {
+  expect(target, findsOneWidget);
   await tester.runAsync(() => tester.ensureVisible(target));
   await tester.pump(const Duration(milliseconds: 300));
+  expect(target.hitTestable(), findsOneWidget);
   await tester.runAsync(() => tester.tap(target));
   await tester.pump();
 }
@@ -85,6 +88,12 @@ void main() {
         );
         SupportWorkspaceState state() =>
             container.read(supportWorkspaceProvider);
+        final egress = <String>[];
+        Never deny(String action) {
+          egress.add(action);
+          throw StateError('Unexpected $action');
+        }
+
         try {
           await HttpOverrides.runZoned(
             () => IOOverrides.runZoned(
@@ -92,7 +101,17 @@ void main() {
                 await tester.pumpWidget(
                   UncontrolledProviderScope(
                     container: container,
-                    child: localizedNativeWidget(const SupportSettingsPanel()),
+                    child: localizedNativeWidget(
+                      const Row(
+                        children: [
+                          SizedBox(
+                            width: 56,
+                            child: SupportSessionsPanel(collapsed: true),
+                          ),
+                          Expanded(child: SupportSettingsPanel()),
+                        ],
+                      ),
+                    ),
                   ),
                 );
                 await _until(
@@ -101,28 +120,18 @@ void main() {
                 );
                 if (empty) {
                   expect(state().sessions, isEmpty);
+                  expect(state().activeSessionId, isEmpty);
                   expect(find.byType(GlazeTabBar), findsOneWidget);
                   expect(
                     find.byKey(const ValueKey('support_connection_selector')),
                     findsOneWidget,
                   );
                   expect(find.text('Общий профиль Астории'), findsOneWidget);
-                  await _tap(
-                    tester,
-                    find.byKey(
-                      const ValueKey('support_settings_start_session'),
-                    ),
-                  );
-                  await _until(
-                    tester,
-                    () => state().activeSessionId.isNotEmpty && !state().isBusy,
-                  );
+                } else {
+                  expect(state().activeSessionId, 'synthetic-existing');
+                  expect(f.runtime.snapshot.isAvailable, true);
+                  expect(f.runtime.snapshot.preferences!.grants, isEmpty);
                 }
-                final id = state().activeSessionId;
-                expect(state().sessions, hasLength(1));
-                expect(f.runtime.sessionId, id);
-                expect(f.runtime.snapshot.isAvailable, true);
-                expect(f.runtime.snapshot.preferences!.grants, isEmpty);
                 expect(f.runtime.recipientConfirmed, false);
                 expect(f.selectedLoads, 0);
                 expect(f.settingsReads, 0);
@@ -130,15 +139,6 @@ void main() {
                 final strip = find.byKey(
                   const ValueKey('support_settings_mode'),
                 );
-                if (empty) {
-                  await tester.scrollUntilVisible(
-                    strip,
-                    -300,
-                    scrollable: find.byType(Scrollable).first,
-                    maxScrolls: 10,
-                  );
-                  await tester.pump();
-                }
                 expect(
                   tester.widget<GlazeTabBar>(strip).style,
                   GlazeTabBarStyle.underline,
@@ -158,7 +158,7 @@ void main() {
                     () => state().settings.mode == mode && !state().isBusy,
                   );
                   final saved = await tester.runAsync(
-                    () => f.workspace.settingsFor(id),
+                    () => f.workspace.settingsFor(state().activeSessionId),
                   );
                   expect(saved!.mode, mode);
                 }
@@ -176,7 +176,7 @@ void main() {
                       !state().isBusy,
                 );
                 final selected = await tester.runAsync(
-                  () => f.workspace.settingsFor(id),
+                  () => f.workspace.settingsFor(state().activeSessionId),
                 );
                 expect(selected!.apiConfigId, _profile.connectionId);
                 expect(selected.modelId, _profile.model);
@@ -184,38 +184,105 @@ void main() {
                 expect(f.selectedLoads, 0);
                 expect(f.settingsReads, 0);
 
-                await _tap(
-                  tester,
-                  find.byKey(const ValueKey('support_privacy_group')),
+                if (empty) {
+                  expect(state().sessions, isEmpty);
+                  await _tap(tester, find.byTooltip('+ Новая сессия'));
+                  await _until(
+                    tester,
+                    () => state().activeSessionId.isNotEmpty && !state().isBusy,
+                  );
+                }
+                final id = state().activeSessionId;
+                expect(state().sessions, hasLength(1));
+                expect(f.runtime.sessionId, id);
+                expect(state().settings.mode, selected.mode);
+                expect(state().settings.apiConfigId, selected.apiConfigId);
+                expect(state().activeMessages, isEmpty);
+                expect(f.runtime.snapshot.isAvailable, true);
+                expect(f.runtime.snapshot.preferences!.grants, isEmpty);
+                // This fixture uses the legacy-capable store. Perform the same
+                // one-time migration as the live runtime before using consent.
+                await tester.runAsync(() async {
+                  await f.database.a.initializeGlobalFromNative(
+                    id,
+                    isCurrent: () => f.runtime.sessionId == id,
+                  );
+                  await f.runtime.refresh();
+                });
+                await tester.pump();
+                final access = find.byKey(
+                  const ValueKey('support_application_data_switch'),
                 );
-                final theme = find.descendant(
-                  of: find.byKey(const ValueKey('support_privacy_theme_scope')),
+                if (access.evaluate().isEmpty) {
+                  await tester.scrollUntilVisible(
+                    access,
+                    250,
+                    scrollable: find
+                        .descendant(
+                          of: find.byKey(
+                            const ValueKey('support_settings_scroll'),
+                          ),
+                          matching: find.byType(Scrollable),
+                        )
+                        .first,
+                  );
+                }
+                final accessSwitch = find.descendant(
+                  of: access,
                   matching: find.byType(GlazeSwitch),
                 );
-                await tester.ensureVisible(theme);
-                expect(tester.widget<GlazeSwitch>(theme).onChanged, isNotNull);
-                await _tap(tester, theme);
+                expect(tester.widget<GlazeSwitch>(accessSwitch).value, isFalse);
+                await _tap(tester, access);
+                final consent = find.byType(SupportApplicationDataConsentSheet);
+                await _until(tester, () => consent.evaluate().isNotEmpty);
+                expect(f.runtime.snapshot.preferences!.grants, isEmpty);
+                await _tap(
+                  tester,
+                  find.byKey(
+                    const ValueKey('support_application_data_consent_accept'),
+                  ),
+                );
                 await _until(
                   tester,
                   () =>
-                      f.runtime.snapshot.preferences?.scope?.safeCategories
-                          .contains(SupportSafeCategory.theme) ==
+                      f.runtime.snapshot.preferences?.allows(
+                        SupportPermission.readApplicationData,
+                      ) ==
                       true,
                 );
-                expect(f.runtime.snapshot.preferences!.grants, isEmpty);
+                await tester.pump(const Duration(milliseconds: 350));
+                final policy = (await tester.runAsync(
+                  () => f.database.b.readForNative(id),
+                ))!.preferences!;
+                expect(policy.isGlobal, isTrue);
+                expect(policy.grants, {SupportPermission.readApplicationData});
+                expect(policy.scope, isNull);
+                expect(policy.recipient, isNull);
+                expect(tester.widget<GlazeSwitch>(accessSwitch).value, isTrue);
+                expect(
+                  find.byType(SupportApplicationDataConsentSheet),
+                  findsNothing,
+                );
                 expect(f.runtime.recipientConfirmed, false);
                 expect(f.selectedLoads, 0);
                 expect(f.settingsReads, 0);
+                expect(f.api.ids, isEmpty);
+                expect(f.api.bulkReads, 0);
+                expect(state().activeMessages, isEmpty);
                 await tester.pumpWidget(const SizedBox.shrink());
               },
-              createFile: (_) => throw StateError('Unexpected file/default DB'),
-              createDirectory: (_) => throw StateError('Unexpected directory'),
+              createFile: (_) => deny('file/default DB'),
+              createDirectory: (_) => deny('directory'),
               socketConnect:
                   (host, port, {sourceAddress, sourcePort = 0, timeout}) =>
-                      throw StateError('Unexpected socket'),
+                      deny('socket'),
+              socketStartConnect:
+                  (host, port, {sourceAddress, sourcePort = 0}) =>
+                      deny('socket.startConnect'),
             ),
-            createHttpClient: (_) => throw StateError('Unexpected HTTP/model'),
+            createHttpClient: (_) => deny('HTTP/model'),
           );
+          expect(egress, isEmpty);
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           container.dispose();

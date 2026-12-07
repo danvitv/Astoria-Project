@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:glaze_flutter/core/credentials/api_config_credential_adapter.dart';
 import 'package:glaze_flutter/core/credentials/connection_revision_registry.dart';
 import 'package:glaze_flutter/core/credentials/credential_vault.dart';
@@ -17,16 +19,26 @@ import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/core/state/connection_revision_provider.dart';
 import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
 import 'package:glaze_flutter/core/support/support_payload_cipher.dart';
+import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_message_display_projection.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_permission_store.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_workspace_store.dart';
+import 'package:glaze_flutter/features/support_assistant/state/support_app_control_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
+import 'package:glaze_flutter/shared/theme/theme_provider.dart';
 
 import '../../credentials/fake_credential_storage.dart';
 import '../../llm/transport/_private_text_fixture.dart';
+import '../app_control/app_control_fixture.dart'
+    show AppControlSettingsNotifier;
+import '../app_control/app_control_memory_theme.dart';
+import 'support_action_registry_fixture_providers.dart';
 import 'support_native_input_fixture.dart'
     show NativeInputCipher, NativeInputSql;
 import 'support_model_provider_fixture_isolation.dart';
@@ -38,7 +50,10 @@ export 'support_model_provider_fixture_isolation.dart';
 /// workspace/native/model and API credential observation. No old model/native
 /// fixture, default App/DB/env/catalog/key/bootstrap/capture/network evaluation.
 final class ModelProviderFixture {
-  ModelProviderFixture({bool nativeToolRuntime = true}) {
+  ModelProviderFixture({
+    this.nativeToolRuntime = true,
+    bool legacyPermissions = false,
+  }) {
     db = _DeclaredModelProviderDatabase(
       NativeDatabase.memory().interceptWith(sql),
     );
@@ -49,8 +64,17 @@ final class ModelProviderFixture {
     cipher = SupportPayloadCipher(vault: vault, cipher: primitive);
     repo = SupportRepo(db, cipher);
     workspaceStore = SupportWorkspaceStore(repo, () => redaction.redactor);
-    isolation.extraAllowed.add(_databaseChoice);
-    isolation.extraAllowed.add(nativeProviderAdapterFactoryProvider);
+    isolation.extraAllowed.addAll({
+      _databaseChoice,
+      nativeProviderAdapterFactoryProvider,
+      sharedPreferencesProvider,
+      if (nativeToolRuntime) ...{
+        appSettingsProvider,
+        themeProvider,
+        supportAppActionRegistryProvider,
+        ...supportActionRegistryFixtureProviders,
+      },
+    });
     container = ProviderContainer(
       observers: [isolation],
       overrides: [
@@ -64,6 +88,10 @@ final class ModelProviderFixture {
         supportRepoProvider.overrideWith(
           (ref) => SupportRepo(ref.watch(appDbProvider), cipher),
         ),
+        if (legacyPermissions)
+          supportPermissionStoreProvider.overrideWith(
+            (ref) => SupportPermissionStore(ref.watch(supportRepoProvider)),
+          ),
         connectionRevisionRegistryProvider.overrideWithValue(revisions),
         secretRedactionCoordinatorProvider.overrideWithValue(redaction),
         supportSessionStoreProvider.overrideWith(
@@ -73,6 +101,15 @@ final class ModelProviderFixture {
           ),
         ),
         supportModelPrivateAdapterFactoryProvider.overrideWithValue(newAdapter),
+        sharedPreferencesProvider.overrideWith((_) async => preferences),
+        if (nativeToolRuntime) ...[
+          appSettingsProvider.overrideWith(
+            () => AppControlSettingsNotifier(preferences),
+          ),
+          themeProvider.overrideWith(
+            (_) => ThemeNotifier(storage: AppControlMemoryTheme()),
+          ),
+        ],
         nativeProviderAdapterFactoryProvider.overrideWithValue(
           () => isolation.block('undeclared native provider wire adapter'),
         ),
@@ -102,7 +139,9 @@ final class ModelProviderFixture {
   final sql = NativeInputSql();
   final redaction = SecretRedactionCoordinator();
   final revisions = ConnectionRevisionRegistry();
+  final bool nativeToolRuntime;
   final adapters = <ModelProviderHttpAdapter>[];
+  final authorizationAtFetch = <Object?>[];
   final adapterCreated = Completer<ModelProviderHttpAdapter>();
   final sends = <SupportModelUiSend>[];
   final emitters = <SupportModelUiEmitter>[];
@@ -116,9 +155,11 @@ final class ModelProviderFixture {
   late final SupportRepo repo;
   late final SupportWorkspaceStore workspaceStore;
   late final ProviderContainer container;
+  late final SharedPreferences preferences;
   bool disposed = false, quiet = false;
   int httpStatus = 200;
   String Function()? response;
+  void Function()? onFetchStarted;
   ApiConfig api = const ApiConfig(
     id: 'provider-api',
     name: 'Synthetic provider',
@@ -151,17 +192,42 @@ final class ModelProviderFixture {
     final adapter = ModelProviderHttpAdapter(
       PrivateFixtureAdapter(
         response?.call() ??
-            (quiet ? '' : chatComplete('Safe synthetic answer')),
+            (quiet
+                ? ''
+                : nativeToolRuntime
+                ? nativeChatAnswer('Safe synthetic answer')
+                : chatComplete('Safe synthetic answer')),
         status: httpStatus,
         quiet: quiet,
+        contentType: nativeToolRuntime
+            ? 'application/json'
+            : 'text/event-stream',
       ),
     );
     adapters.add(adapter);
     if (!adapterCreated.isCompleted) adapterCreated.complete(adapter);
-    return adapter;
+    return _ObservedFetch(
+      adapter,
+      authorizationAtFetch,
+      () => onFetchStarted?.call(),
+    );
   }
 
+  static String nativeChatAnswer(String text, {String finish = 'stop'}) =>
+      jsonEncode({
+        'choices': [
+          {
+            'index': 0,
+            'finish_reason': finish,
+            'message': {'role': 'assistant', 'content': text},
+          },
+        ],
+      });
+
   Future<void> initialize({bool configured = true, bool confirm = true}) async {
+    SharedPreferences.setMockInitialValues({});
+    preferences = await TrackedSharedPreferences.getInstance();
+    await container.read(sharedPreferencesProvider.future);
     // Declared creation ONLY. No production migration/seed/plugin hooks.
     await db.customSelect('SELECT 1').getSingle();
     await db.customStatement('PRAGMA busy_timeout = 0');
@@ -175,7 +241,7 @@ final class ModelProviderFixture {
       const SupportMessage(
         id: 'old-excluded',
         sessionId: session,
-        role: 'assistant',
+        role: 'system',
         body: excluded,
         createdAt: 2,
       ),
@@ -229,10 +295,29 @@ final class ModelProviderFixture {
     Object? lifetime,
     bool Function()? current,
   }) {
+    final display = SupportMessageDisplayProjection(
+      redactor: redaction.redactor,
+    );
     final emitter = bridge.bindEmitter(
       controller: controller ?? Object(),
       uiLifetime: lifetime ?? Object(),
       isEmitterCurrent: current ?? () => true,
+      visibleConversation: [
+        for (final message in state.activeMessages)
+          if ((message.role == SupportMessageRole.user ||
+                  message.role == SupportMessageRole.assistant) &&
+              const [
+                'complete',
+                'limited',
+                'stopped',
+                'error',
+              ].contains(message.status))
+            SupportModelConversationMessage(
+              id: message.id,
+              role: message.role.name,
+              text: display.project(message.body),
+            ),
+      ],
     );
     emitters.add(emitter);
     return emitter;
@@ -261,10 +346,58 @@ final class ModelProviderFixture {
     return preparation.preview!;
   }
 
+  /// If the original run refuses before POST, report that instead of waiting
+  /// indefinitely on a synthetic adapter that it never reaches.
+  Future<ModelProviderHttpAdapter> waitForFetch(SupportModelUiSend send) =>
+      _waitDuringSend(
+        send,
+        adapterCreated.future.then((adapter) async {
+          await adapter.fetched.future;
+          return adapter;
+        }),
+        'fetch',
+      );
+
+  Future<void> waitForWireHold(
+    SupportModelUiSend send,
+    ModelProviderBarrier hold,
+  ) => _waitDuringSend(send, hold.entered.future, 'pre-wire credential read');
+
+  Future<T> _waitDuringSend<T>(
+    SupportModelUiSend send,
+    Future<T> observed,
+    String boundary,
+  ) => Future.any([
+    observed,
+    send.finished.then<T>(
+      (result) => throw StateError(
+        'Original Send finished before $boundary: '
+        '${result.reason.name}/${result.outcome?.reason.name}',
+      ),
+    ),
+  ]);
+
   ModelProviderBarrier barrier() {
     final barrier = ModelProviderBarrier();
     barriers.add(barrier);
     return barrier;
+  }
+
+  /// Pause the first synthetic native credential read after preparation. This
+  /// is before the ROOT transaction, so real DB mutations can still run.
+  ModelProviderBarrier holdBeforeWire() {
+    final hold = barrier();
+    final issuer = bridge;
+    late final void Function() unlisten;
+    unlisten = issuer.listen(() {
+      if (issuer.view.phase != SupportModelPhase.waiting) return;
+      unlisten();
+      storage.beforeRead = () {
+        storage.beforeRead = null;
+        return hold.wait();
+      };
+    });
+    return hold;
   }
 
   /// New declared-schema initialized owner. NO production DB or lazy migrations.
@@ -315,6 +448,7 @@ final class ModelProviderFixture {
     storage.beforeWrite = null;
     storage.readError = null;
     storage.writeError = null;
+    onFetchStarted = null;
     for (final barrier in barriers) {
       barrier.release();
     }
@@ -352,6 +486,30 @@ final class ModelProviderFixture {
       await close();
     }
   });
+}
+
+/// Observe the synthetic credential at fetch entry, before the native round
+/// retires and clears its original request headers.
+final class _ObservedFetch implements HttpClientAdapter {
+  _ObservedFetch(this.delegate, this.observations, this.onFetchStarted);
+  final ModelProviderHttpAdapter delegate;
+  final List<Object?> observations;
+  final void Function() onFetchStarted;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    observations.add(options.headers['Authorization']);
+    final response = delegate.fetch(options, requestStream, cancelFuture);
+    onFetchStarted();
+    return response;
+  }
+
+  @override
+  void close({bool force = false}) => delegate.close(force: force);
 }
 
 final class _DeclaredModelProviderDatabase extends AppDatabase {

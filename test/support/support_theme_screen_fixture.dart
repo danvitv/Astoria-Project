@@ -23,6 +23,7 @@ import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_native_runtime.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_permission_store.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_theme_evidence_codec.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
@@ -95,11 +96,13 @@ enum ThemeScreenObservationPhase { before, after, done, error, value }
 final class ThemeScreenFixture {
   ThemeScreenFixture({
     this.permissions = true,
+    this.compatibilityPermissions = true,
     this.configured = false,
     this.observeDeletion = false,
-  });
+  }) : assert(!permissions || compatibilityPermissions);
   static const session = 'theme-screen-session', other = 'theme-screen-other';
   final bool permissions;
+  final bool compatibilityPermissions;
   final bool configured;
   final bool observeDeletion;
   final isolation = ThemeScreenIsolation();
@@ -154,6 +157,9 @@ final class ThemeScreenFixture {
   Future<void> initialize() async {
     if (_composed) throw StateError('Owned screen composition is one-shot.');
     _composed = true;
+    final preferences = configured
+        ? await TrackedSharedPreferences.getInstance()
+        : null;
     sql = ScreenThemeSql(isolation.block);
     primitive = JournalControlledCipher();
     storage = FakeCredentialStorage();
@@ -199,7 +205,10 @@ final class ThemeScreenFixture {
     );
     theme = ThemeProviderTheme(backing);
     _themeCreated = true;
-    isolation.controls.addAll([_cipherOwner]);
+    isolation.controls.addAll([
+      _cipherOwner,
+      if (configured) sharedPreferencesProvider,
+    ]);
     container = ProviderContainer(
       observers: [isolation],
       overrides: [
@@ -208,6 +217,12 @@ final class ThemeScreenFixture {
         supportPayloadCipherProvider.overrideWith(
           (ref) => ref.watch(_cipherOwner),
         ),
+        // The installed-theme wizard is the non-global compatibility path.
+        // Global-profile entry intentionally routes to ordinary theme settings.
+        if (compatibilityPermissions)
+          supportPermissionStoreProvider.overrideWith(
+            (ref) => SupportPermissionStore(ref.watch(supportRepoProvider)),
+          ),
         credentialStorageProvider.overrideWithValue(guardedStorage),
         credentialVaultProvider.overrideWithValue(vault),
         secretRedactionCoordinatorProvider.overrideWithValue(redaction),
@@ -219,9 +234,12 @@ final class ThemeScreenFixture {
           return theme.notifier;
         }),
         // Concrete pre-evaluation default/private/startup denials.
-        sharedPreferencesProvider.overrideWith(
-          (_) => isolation.block('default preferences'),
-        ),
+        if (preferences != null)
+          sharedPreferencesProvider.overrideWithValue(AsyncData(preferences))
+        else
+          sharedPreferencesProvider.overrideWith(
+            (_) => isolation.block('default preferences'),
+          ),
         apiConfigCredentialAdapterProvider.overrideWith(
           (_) => isolation.block('API credentials'),
         ),
@@ -316,8 +334,8 @@ final class ThemeScreenFixture {
     await workspace.refresh();
     workspace.selectSession(session);
     await workspace.refresh();
-    // Workspace creates missing permission rows with default OFF. Never seed
-    // grants through a fake provider: use actual local C only when requested.
+    // Both storage modes start default-deny. Use actual native consent to set
+    // the compatibility grants needed by the installed-theme wizard.
     await runtime.refresh(resolve: false);
     if (permissions) await enableTheme();
     custodies.add(container.read(supportThemeActionCustodyProvider));
@@ -532,7 +550,7 @@ final class ThemeScreenFixture {
         _active = true;
         try {
           // Library locale bookkeeping uses a synthetic in-memory mock only;
-          // application prefs provider and ALL native prefs channels stay denied.
+          // the configured bridge also retains that mock. Native prefs stay denied.
           await capture(
             () => turns.initialize(tester, () async {
               SharedPreferences.setMockInitialValues({});

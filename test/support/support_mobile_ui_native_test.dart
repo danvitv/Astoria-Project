@@ -39,7 +39,15 @@ void main() {
         'mobile $width $brightness provider: real form, keyboard, exact review',
         (tester, f) async {
           _viewport(tester, width);
-          await f.mount(tester, textScale: 1.6, brightness: brightness);
+          // Pin the fixture's persisted legacy scope. Current global policy
+          // routes this button to ordinary API settings (covered by the drawer
+          // tests); only the scoped path opens the native form under test.
+          await f.mount(
+            tester,
+            textScale: 1.6,
+            brightness: brightness,
+            legacyScoped: true,
+          );
           await f.tap(tester, 'support_provider_open');
           final original = f.controller(tester)!;
           await f.tap(tester, 'support_provider_mode_create');

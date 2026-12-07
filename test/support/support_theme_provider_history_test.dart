@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
+import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_permission_codec.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_permission_store.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
@@ -21,12 +23,21 @@ void main() {
       final p = f.runtime.snapshot.preferences!;
       const codec = SupportPermissionStore.codec;
       final block = (await f.repo.getContextBlockById(
-        codec.idFor(historySession),
+        SupportPermissionCodec.globalId,
       ))!;
-      if (state == 'corrupt') {
-        await f.repo.putContextBlock(
-          block.copyWith(protectedFactsJson: '{"version":99}'),
+      Future<void> replace(SupportContextBlock next) async {
+        expect(
+          await f.repo.mutateAssistantPermissions(
+            currentSessionId: historySession,
+            mutate: (_) => next,
+            isCurrent: () => true,
+          ),
+          next,
         );
+      }
+
+      if (state == 'corrupt') {
+        await replace(block.copyWith(protectedFactsJson: '{"version":99}'));
       } else {
         SupportPermissionPreferences policy(String identity, int revision) =>
             SupportPermissionPreferences(
@@ -36,8 +47,8 @@ void main() {
               scope: p.scope,
               grants: p.grants,
             );
-        await f.repo.putContextBlock(
-          codec.encode(
+        await replace(
+          codec.encodeGlobal(
             policy(
               'replacement-policy',
               state == 'exhausted' ? maxSupportPermissionRevision : p.revision,
@@ -47,7 +58,7 @@ void main() {
         );
         await f.runtime.refresh(resolve: false);
         if (state == 'identityABA') {
-          await f.repo.putContextBlock(codec.encode(p, block.createdAt));
+          await replace(codec.encodeGlobal(p, block.createdAt));
         }
       }
       await f.runtime.refresh(resolve: false);

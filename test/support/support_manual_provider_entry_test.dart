@@ -2,6 +2,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/models/support_models.dart' as db;
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_native_runtime.dart';
@@ -11,6 +12,7 @@ import 'package:glaze_flutter/features/support_assistant/widgets/support_provide
 import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_settings_focus.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_settings_panel.dart';
+import 'package:go_router/go_router.dart';
 
 import 'support_provider_action_fixture.dart' show ProviderActionFixture;
 import 'support_provider_screen_fixture.dart';
@@ -18,6 +20,7 @@ import 'support_provider_screen_fixture.dart';
 const _otherSession = 'manual-provider-other-owner';
 const _endpoint =
     'https://synthetic-manual-provider.invalid/v1/chat/completions';
+const _apiSettings = ValueKey('synthetic-api-settings');
 
 Map<String, Object?> _settings(SupportAssistantSettings s) => {
   'api': s.apiConfigId,
@@ -57,12 +60,16 @@ Future<void> _workspaceIdle(
   }, label: 'actual workspace settings tail');
 }
 
-Future<void> _mountPanel(WidgetTester tester, ProviderScreenFixture f) async {
+Future<void> _mountPanel(
+  WidgetTester tester,
+  ProviderScreenFixture f, {
+  bool legacyScoped = true,
+}) async {
   tester.view.physicalSize = const Size(1100, 1000);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await f.mount(tester);
+  await f.mount(tester, legacyScoped: legacyScoped);
   await f.join(tester, () async {
     await f.root.backing.support.createSession(
       const db.SupportSession(
@@ -78,6 +85,22 @@ Future<void> _mountPanel(WidgetTester tester, ProviderScreenFixture f) async {
     _workspace(f).selectSession(ProviderActionFixture.sessionId);
     await _workspace(f).refresh();
   }, label: 'declared memory workspace initialization');
+  final router = GoRouter(
+    initialLocation: '/',
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (_, _) => const Scaffold(
+          body: SupportSettingsPanel(focus: SupportSettingsFocus.connection),
+        ),
+      ),
+      GoRoute(
+        path: '/tools/api',
+        builder: (_, _) => const Scaffold(key: _apiSettings),
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: f.root.container,
@@ -88,15 +111,11 @@ Future<void> _mountPanel(WidgetTester tester, ProviderScreenFixture f) async {
         startLocale: const Locale('en'),
         saveLocale: false,
         child: Builder(
-          builder: (context) => MaterialApp(
+          builder: (context) => MaterialApp.router(
             locale: context.locale,
             localizationsDelegates: context.localizationDelegates,
             supportedLocales: context.supportedLocales,
-            home: const Scaffold(
-              body: SupportSettingsPanel(
-                focus: SupportSettingsFocus.connection,
-              ),
-            ),
+            routerConfig: router,
           ),
         ),
       ),
@@ -169,12 +188,13 @@ Future<void> _addFromPicker(
   await _finishRoute(tester, find.byType(SupportProviderSheet));
   await f.until(
     tester,
-    () => f.controller(tester) == null || f.controller(tester)!.hasForm,
+    () => f.controller(tester)?.hasForm == true,
     label: 'direct creation after original native route binding',
   );
   await tester.pump();
   await tester.pump();
   expect(find.text('Добавить провайдера'), findsNothing);
+  expect(find.byKey(_apiSettings), findsNothing);
 }
 
 Future<SupportProviderScreenController> _create(
@@ -238,52 +258,159 @@ Future<SupportProviderScreenController> _create(
   return c;
 }
 
+Future<void> _submitKey(WidgetTester tester, ProviderScreenFixture f) async {
+  final c = f.controller(tester)!;
+  await f.tap(tester, 'support_provider_result_key_open');
+  final target = c.keyEntry!;
+  expect(target.requiresCustomConfirmation, isTrue);
+  final field = find.byKey(const ValueKey('support_provider_key_input'));
+  expect(field, findsNothing);
+  expect(target.destinations, [_endpoint]);
+  await f.tap(tester, 'support_provider_key_custom_confirm');
+  await f.until(
+    tester,
+    () => target.readyForInput && field.evaluate().isNotEmpty,
+    label: 'separate exact native key destination confirmation',
+  );
+  await f.text(
+    tester,
+    'support_provider_key_input',
+    ProviderActionFixture.secret,
+  );
+  final input = tester.widget<TextField>(field);
+  expect(input.obscureText, isTrue);
+  await f.tap(tester, 'support_provider_key_submit', waits: false);
+  expect(input.controller!.text, isEmpty);
+  expect(
+    f.root.backing.redaction.redactor.redactText(ProviderActionFixture.secret),
+    SecretRedactor.removed,
+  );
+}
+
 void main() {
+  for (final migratedGrants in [false, true]) {
+    final policy = migratedGrants
+        ? 'global with migrated grants'
+        : 'default-OFF';
+    providerScreenTest(
+      'empty API picker Add pushes /tools/api passively with $policy',
+      (tester, f) async {
+        await _mountPanel(tester, f, legacyScoped: false);
+        expect(
+          await f.join(
+            tester,
+            f.root.api.getConfigIds,
+            label: 'empty API profiles',
+          ),
+          isEmpty,
+        );
+        await _openPicker(tester, f);
+        final runtime = f.root.controller.runtime;
+        final preferences = runtime.localPermissionSnapshot.preferences!;
+        expect(preferences.isGlobal, isTrue);
+        expect(preferences.grants, {
+          if (migratedGrants) ...{
+            SupportPermission.readSafeSettings,
+            SupportPermission.confirmedSettingsChanges,
+          },
+        });
+        expect(
+          preferences.allows(SupportPermission.readSafeSettings),
+          migratedGrants,
+        );
+        final vault = List.of(f.root.backing.storage.operations);
+        final database = List.of(f.root.backing.events);
+        final add = find.text('Добавить провайдера');
+        final picker = ModalRoute.of(tester.element(add))!;
+        await f.real(tester, () => tester.tap(add));
+        final destination = find.byKey(_apiSettings);
+        await f.until(
+          tester,
+          () => destination.evaluate().isNotEmpty,
+          label: 'normal API settings route from actual API picker',
+        );
+        await _finishRoute(tester, destination);
+        await tester.pump(picker.reverseTransitionDuration);
+        expect(GoRouter.of(tester.element(destination)).canPop(), isTrue);
+        expect(find.text('Добавить провайдера'), findsNothing);
+        expect(
+          find.byType(SupportProviderSheet, skipOffstage: false),
+          findsNothing,
+        );
+        for (final key in ['form', 'permissions_open', 'use_astoria']) {
+          expect(find.byKey(ValueKey('support_provider_$key')), findsNothing);
+        }
+        expect(f.root.backing.storage.operations, vault);
+        expect(f.root.backing.events, database);
+        expect(f.root.requests, isEmpty);
+        expect(runtime.localPermissionSnapshot.preferences, same(preferences));
+      },
+      permissions: migratedGrants,
+    );
+  }
+
   providerScreenTest(
-    'empty API picker has manual Add; default-OFF opening is passive',
+    'first key registration retires the old manual sheet before vault admission',
     (tester, f) async {
       await _mountPanel(tester, f);
+      final before = await _saved(tester, f);
+      final c = await _create(tester, f, custom: true);
+      final id = c.actualResult!.applied!.value!.connectionId;
+      final consentOwner = f.root.controller;
+      final mutations = f.root.native.mutations;
+      final stamp = mutations.observe()!;
+      final storage = f.root.backing.storage;
+      final operationCount = storage.operations.length;
       expect(
-        await f.join(
-          tester,
-          f.root.api.getConfigIds,
-          label: 'empty API profiles',
+        f.root.backing.redaction.redactor.isKnownSecretFree(
+          ProviderActionFixture.secret,
         ),
-        isEmpty,
+        isTrue,
       );
-      await _openPicker(tester, f);
-      final vault = List.of(f.root.backing.storage.operations);
-      final reads = List.of(f.root.backing.events);
-      await _addFromPicker(tester, f);
-      expect(f.controller(tester), isNull);
-      expect(find.byKey(const ValueKey('support_provider_form')), findsNothing);
-      expect(
-        tester
-            .widget<SupportProviderButton>(
-              find.byKey(const ValueKey('support_provider_permissions_open')),
-            )
-            .onTap,
-        isNotNull,
+
+      await _submitKey(tester, f);
+      final keySheet = find.byType(SupportProviderKeySheet);
+      await f.until(
+        tester,
+        () => !c.current && keySheet.evaluate().isEmpty,
+        label: 'original manual owner retired on first redaction registration',
       );
+      expect(f.root.controller, isNot(same(consentOwner)));
+      expect(mutations.isCurrent(stamp), isTrue);
+      expect(storage.operations.skip(operationCount), isNot(contains('write')));
       expect(
         find.byKey(const ValueKey('support_provider_use_astoria')),
         findsNothing,
       );
-      expect(f.root.backing.storage.operations, vault);
-      expect(f.root.backing.events, reads);
-      expect(f.root.requests, isEmpty);
       expect(
-        f.root.controller.runtime.localPermissionSnapshot.preferences!.grants,
-        isEmpty,
+        find.text(ProviderActionFixture.secret, findRichText: true),
+        findsNothing,
       );
+      final facts = await f.join(
+        tester,
+        () => f.root.native.credentialReader.readConfiguration(
+          connectionId: id,
+          isCurrent: () => mutations.isCurrent(stamp),
+        ),
+        label: 'retired submission leaves the original credential unconfigured',
+      );
+      expect(facts.nativeManaged, isTrue);
+      expect(facts.metadata?.configured, isFalse);
+      expect(await _saved(tester, f), before);
+      expect(mutations.isCurrent(stamp), isTrue);
+      expect(storage.operations.skip(operationCount), isNot(contains('write')));
+      expect(f.root.requests, isEmpty);
     },
-    permissions: false,
   );
 
   providerScreenTest(
     'manual custom URL -> exact review -> keyless create -> trusted key -> explicit Use only',
     (tester, f) async {
       await _mountPanel(tester, f);
+      // Exercise a live sheet with an already-known synthetic value. The
+      // first-registration test above covers replacement of the consent owner.
+      f.root.backing.redaction.registerSecret(ProviderActionFixture.secret);
+      await _workspaceIdle(tester, f);
       final before = await _saved(tester, f);
       final c = await _create(tester, f, custom: true);
       final applied = c.actualResult!.applied!;
@@ -300,35 +427,14 @@ void main() {
         _settings(f.root.container.read(supportWorkspaceProvider).settings),
         before,
       );
-      await f.tap(tester, 'support_provider_result_key_open');
-      expect(c.keyEntry!.requiresCustomConfirmation, isTrue);
-      expect(
-        find.byKey(const ValueKey('support_provider_key_input')),
-        findsNothing,
-      );
-      await f.tap(tester, 'support_provider_key_custom_confirm');
+      final mutations = f.root.native.mutations;
+      final stamp = mutations.observe()!;
+      await _submitKey(tester, f);
       await f.until(
         tester,
-        () =>
-            c.keyEntry?.readyForInput == true &&
-            find
-                .byKey(const ValueKey('support_provider_key_input'))
-                .evaluate()
-                .isNotEmpty,
-        label: 'separate exact native key destination confirmation',
+        () => !mutations.isCurrent(stamp) && mutations.observe() != null,
+        label: 'original native key mutation fence settled',
       );
-      expect(c.keyEntry!.readyForInput, isTrue);
-      await f.text(
-        tester,
-        'support_provider_key_input',
-        ProviderActionFixture.secret,
-      );
-      final input = tester.widget<TextField>(
-        find.byKey(const ValueKey('support_provider_key_input')),
-      );
-      expect(input.obscureText, isTrue);
-      await f.tap(tester, 'support_provider_key_submit', waits: false);
-      expect(input.controller!.text, isEmpty);
       await f.until(
         tester,
         () => find
@@ -344,6 +450,23 @@ void main() {
       );
       expect(c.current, isTrue); // Its own config/key fences do not revoke it.
       expect(applied.value, isNotNull);
+      final readiness = await f.join(
+        tester,
+        () => c.binding.readiness(applied),
+        label: 'durable credential metadata from the original profile',
+      );
+      expect(readiness?.credentialConfigured, isTrue);
+      expect(
+        readiness?.characterCount,
+        ProviderActionFixture.secret.runes.length,
+      );
+      final stored = await f.join(
+        tester,
+        () => f.root.api.getById(id),
+        label: 'provider row remains keyless after native storage',
+      );
+      expect(stored!.apiKey, isEmpty);
+      expect(stored.embeddingApiKey, isEmpty);
       expect(await _saved(tester, f), before); // Key entry is not assignment.
       final use = tester
           .widget<SupportProviderButton>(await _revealUse(tester, f))
@@ -466,6 +589,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.byType(SupportProviderSheet), findsNothing);
+      expect(find.byKey(_apiSettings), findsNothing);
       expect(f.root.requests, isEmpty);
     },
   );

@@ -6,7 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 String _methodBody(String source, String signature) {
   final start = source.indexOf(signature);
   expect(start, greaterThan(-1), reason: 'missing $signature');
-  final open = source.indexOf('{', start);
+  final asyncStart = source.indexOf('async {', start);
+  expect(asyncStart, greaterThanOrEqualTo(start), reason: 'missing body');
+  final open = asyncStart + 'async '.length;
   var depth = 0;
   for (var i = open; i < source.length; i++) {
     if (source[i] == '{') depth++;
@@ -30,7 +32,7 @@ void main() {
       File(
         'lib/features/cloud_sync/services/sync_controller.dart',
       ).readAsStringSync(),
-      'Future<void> refreshDataProvidersAfterPull()',
+      'Future<void> refreshDataProvidersAfterPull(',
     );
 
     expect(body, contains('invalidate(presetListProvider)'));

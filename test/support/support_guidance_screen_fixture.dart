@@ -27,6 +27,7 @@ import 'package:glaze_flutter/features/support_assistant/models/support_permissi
 import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_native_runtime.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_provider.dart';
+import 'package:glaze_flutter/features/support_assistant/state/support_data_consent_admission.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_catalog_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
@@ -255,6 +256,8 @@ final class GuidanceScreenFixture {
     workspace.selectSession(session);
     await workspace.refresh();
     await runtime.refresh(resolve: false);
+    // Exercise guidance after declining the optional first-send invitation.
+    container.read(supportDataConsentAdmissionProvider.notifier).markOffered();
     expect(runtime.snapshot.isAvailable, isTrue);
     expect(runtime.snapshot.preferences!.grants, isEmpty);
     expect(state.activeMessages, isEmpty);

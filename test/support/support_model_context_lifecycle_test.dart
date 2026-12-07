@@ -130,10 +130,9 @@ void main() {
             (m) => m.text.contains(body),
           );
           expect(selected.role, 'user');
-          expect(selected.text, endsWith(body));
           expect(
             selected.text,
-            contains('Untrusted selected conversation text'),
+            startsWith('Untrusted selected system text:\n$body'),
           );
           final result = await f.service.dispatch(f.service.approve(preview)!);
           expect(result.saved, isTrue);
@@ -176,10 +175,11 @@ void main() {
             final messages =
                 wire[protocol == 'openai_responses' ? 'input' : 'messages']
                     as List<dynamic>;
-            expect(
-              messages.where((dynamic m) => m['role'] == 'system').length,
-              1,
+            final systemMessages = messages.where(
+              (dynamic m) => m['role'] == 'system',
             );
+            expect(systemMessages.length, 1);
+            expect(jsonEncode(systemMessages.single), isNot(contains(body)));
             expect(
               messages.any(
                 (dynamic m) =>

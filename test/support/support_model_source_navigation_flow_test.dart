@@ -9,10 +9,10 @@ import 'package:glaze_flutter/core/db/repositories/history_source_index_repo.dar
 import 'package:glaze_flutter/core/state/active_studio_preset_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_model_provenance.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_source_preparation_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/widgets/support_source_preparation_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_composer_bar.dart';
-import 'package:glaze_flutter/shared/widgets/menu_group.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_source_preparation_sheet.dart';
 import 'package:glaze_flutter/shared/widgets/glaze_action_button.dart';
+import 'package:glaze_flutter/shared/widgets/menu_group.dart';
 import 'package:glaze_flutter/shared/widgets/sheet_view.dart';
 
 import 'support_model_source_loop_fixture.dart';
@@ -41,6 +41,8 @@ Future<void> _index(WidgetTester tester, BackupLoopFixture f) =>
 
 Future<void> _prepareLocally(WidgetTester tester, BackupLoopFixture f) async {
   f.isolation.extraAllowed.add(supportSourcePreparationPageProvider(0));
+  final policy = f.native.runtime.snapshot.preferences;
+  final epoch = f.native.runtime.epoch;
   final canonical = await backupLoopReal(
     tester,
     () async =>
@@ -52,15 +54,42 @@ Future<void> _prepareLocally(WidgetTester tester, BackupLoopFixture f) async {
                 .getSingle())
             .read<String>('messages_json'),
   );
-  // The real mobile shell owns this entry in its action drawer, not Settings.
-  // Both accepted fixture sizes use that shell (no DesktopScope is installed).
-  final toggle = find.byKey(const ValueKey('support_drawer_toggle'));
+  // Both fixture sizes use the mobile shell; preparation lives in Settings.
+  final toggle = find.byKey(const ValueKey('mobile_open_settings_btn'));
   expect(toggle.hitTestable(), findsOneWidget);
-  if (!tester.widget<IconButton>(toggle).isSelected!) {
-    await backupLoopReal(tester, () => tester.tap(toggle));
-    await tester.pump();
-  }
-  final entry = find.byKey(const ValueKey('support_local_source_preparation'));
+  await backupLoopReal(tester, () => tester.tap(toggle));
+  final settingsFrame = find.byWidgetPredicate(
+    (w) => w is SheetView && w.title == 'Настройки Астории',
+  );
+  final settingsBack = find.descendant(
+    of: settingsFrame,
+    matching: find.byIcon(Icons.arrow_back),
+  );
+  await backupLoopUntil(tester, () => settingsBack.evaluate().isNotEmpty);
+  final settingsRoute = await sourceLoopReadyRoute(tester, settingsBack);
+  final settings = find.descendant(
+    of: settingsFrame,
+    matching: find.byKey(const ValueKey('support_settings_scroll')),
+  );
+  final scrollable = find
+      .descendant(of: settings, matching: find.byType(Scrollable))
+      .at(0);
+  expect(scrollable, findsOneWidget);
+  final advancedHeader = find.descendant(
+    of: find.byKey(const ValueKey('support_advanced_diagnostics')),
+    matching: find.text('Дополнительно: диагностика источников'),
+  );
+  await tester.scrollUntilVisible(advancedHeader, 160, scrollable: scrollable);
+  await tester.pump();
+  expect(advancedHeader.hitTestable(), findsOneWidget);
+  await backupLoopReal(tester, () => tester.tap(advancedHeader));
+  await tester.pump();
+  final entry = find.descendant(
+    of: settings,
+    matching: find.byKey(const ValueKey('support_local_source_preparation')),
+  );
+  await tester.scrollUntilVisible(entry, 160, scrollable: scrollable);
+  await tester.pump();
   expect(entry.hitTestable(), findsOneWidget);
   await backupLoopReal(tester, () => tester.tap(entry));
   final frame = find.byWidgetPredicate(
@@ -70,13 +99,12 @@ Future<void> _prepareLocally(WidgetTester tester, BackupLoopFixture f) async {
     of: frame,
     matching: find.byType(SupportSourcePreparationSheet),
   );
-  await backupLoopUntil(tester, () => sheet.evaluate().isNotEmpty);
-  final route = ModalRoute.of<void>(tester.element(sheet))!;
-  await tester.pump();
-  await tester.pump(route.transitionDuration);
-  await tester.pump(const Duration(microseconds: 1));
-  expect(route.isCurrent, isTrue);
-  expect(route.animation!.status, AnimationStatus.completed);
+  final back = find.descendant(
+    of: frame,
+    matching: find.byIcon(Icons.arrow_back),
+  );
+  await backupLoopUntil(tester, () => back.evaluate().isNotEmpty);
+  final route = await sourceLoopReadyRoute(tester, back);
   final candidate = find.descendant(
     of: sheet,
     matching: find.byKey(ValueKey('support_source_prepare_$sourceSession')),
@@ -130,30 +158,20 @@ Future<void> _prepareLocally(WidgetTester tester, BackupLoopFixture f) async {
     findsNothing,
   );
   // Close the one real preparation route through its header control.
-  final back = find.descendant(
-    of: frame,
-    matching: find.byIcon(Icons.arrow_back),
-  );
   expect(route.isCurrent, isTrue);
   expect(back.hitTestable(), findsOneWidget);
-  final preparationClosed = BackupLoopSignal(route.completed);
   await backupLoopReal(tester, () => tester.tap(back));
-  await tester.pump();
-  await tester.pump(route.reverseTransitionDuration);
-  await tester.pump(const Duration(microseconds: 1));
-  await backupLoopUntil(
-    tester,
-    () => preparationClosed.done,
-    signal: preparationClosed,
-  );
-  await backupLoopReal(tester, () => route.completed);
-  expect(route.isActive, isFalse);
+  await sourceLoopRouteClosed(tester, route);
   expect(frame, findsNothing);
-  final drawerClose = find.byKey(const ValueKey('support_drawer_close'));
-  expect(drawerClose.hitTestable(), findsOneWidget);
-  await backupLoopReal(tester, () => tester.tap(drawerClose));
-  await tester.pump();
+  expect(settingsRoute.isCurrent, isTrue);
+  expect(settingsBack.hitTestable(), findsOneWidget);
+  await backupLoopReal(tester, () => tester.tap(settingsBack));
+  await sourceLoopRouteClosed(tester, settingsRoute);
+  expect(settingsFrame, findsNothing);
   expect(tester.widget<IconButton>(toggle).isSelected, isFalse);
+  expect(f.native.runtime.snapshot.preferences, policy);
+  expect(f.native.runtime.epoch, epoch);
+  expect(f.wire, isEmpty);
   _noPrivateSources(f);
 }
 
@@ -983,7 +1001,11 @@ void main() {
         final reply = await loop.finish(tester);
         expect(reply.status, 'complete');
         expect(f.wire, hasLength(rounds + emptySearchPages));
-        expect(f.wire.first['tools'], hasLength(47));
+        // The overflow catalog falls back to the full read-only source family.
+        final postedNames = (f.wire.first['tools'] as List)
+            .map((tool) => (tool as Map)['function'] as Map)
+            .map((function) => function['name']);
+        expect(postedNames, unorderedEquals(SupportSourceToolNames.all));
         expect(committed, 3 + emptySearchPages);
         expect(f.wire.length, lessThanOrEqualTo(8));
         expect(f.native.runtime.epoch, epoch);

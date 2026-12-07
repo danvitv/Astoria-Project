@@ -26,7 +26,7 @@ void main() {
     (tester, f) async {
       final core = f.screen.core, c = core.container;
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       final originalSheet = _originalConfirmation(tester);
       expectStillDormant(f);
       core.isolation.extraAllowed.add(
@@ -92,7 +92,7 @@ void main() {
         () => c.read(chatRepoProvider).getById(DomainLoopFixture.session),
       );
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       final port = c.read(supportAppNativeRepairPortProvider);
       final originalClaim = port.maintenance!.existing(
         DomainLoopFixture.session,
@@ -294,7 +294,7 @@ void main() {
         () => (f.release(), f.release()),
       );
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       core.native.sql.afterWrite = (statement) async {
         if (!gates.$1.isCompleted &&
             statement.toLowerCase().contains('tracker_rows')) {
@@ -326,7 +326,7 @@ void main() {
       final core = f.screen.core, c = core.container;
       core.isolation.extraAllowed.add(ledgerReconciliationLeaseRepoProvider);
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await configurationAction(tester, () async {
         expect(
           await c
@@ -352,7 +352,7 @@ void main() {
       final c = f.screen.core.container;
       await configurationAction(tester, () => seedDomainCollector(f));
       scriptDormantRepair(f, collector: true);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await configurationAction(tester, () async {
         final repo = c.read(cardEvolutionCollectorRunRepoProvider);
         final expected = (await repo.getById('domain-failed-collector'))!;
@@ -385,7 +385,7 @@ void main() {
     'DORMANT real canonical head append after final preview denies old original CAS',
     (tester, f) async {
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await configurationAction(tester, () => seedDomainCollector(f));
       final head = await configurationAction(
         tester,
@@ -408,7 +408,7 @@ void main() {
     (tester, f) async {
       final c = f.screen.core.container;
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await configurationAction(
         tester,
         () => f.screen.core.native.db.transaction(
@@ -438,7 +438,7 @@ void main() {
       final db = f.screen.core.native.db;
       await configurationAction(tester, () => seedDomainCollector(f));
       scriptDormantRepair(f, collector: true);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await configurationAction(
         tester,
         () =>
@@ -468,7 +468,7 @@ void main() {
     (tester, f) async {
       final core = f.screen.core, c = core.container;
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       final originalSheet = _originalConfirmation(tester);
       core.isolation.extraAllowed.add(agentOpsJobsProvider);
       await configurationAction(tester, () {
@@ -490,7 +490,7 @@ void main() {
     (tester, f) async {
       final c = f.screen.core.container;
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       final originalSheet = _originalConfirmation(tester);
       final sources = c.read(chatSourceMutationRegistryProvider);
       final originalCheckpoint = sources.sessionCheckpoint(
@@ -530,7 +530,7 @@ void main() {
     'DORMANT exact native Cancel releases preparation owner without effect or body read',
     (tester, f) async {
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await f.cancel(tester);
       await _expectNoEffect(tester, f);
       expect(
@@ -548,7 +548,7 @@ void main() {
     (tester, f) async {
       final core = f.screen.core;
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       final originalSheet = _originalConfirmation(tester);
       final originalComposer = find.byType(
         SupportComposerBar,
@@ -678,7 +678,7 @@ Future<void> _heldSessionApi(
     () => (f.release(), f.release()),
   );
   scriptDormantRepair(f);
-  await f.start(tester);
+  await f.start(tester, instruction: dormantRepairInstruction);
   final port = c.read(supportAppNativeRepairPortProvider);
   final claim = port.maintenance!.existing(DomainLoopFixture.session)!;
   final queue = claim.queue;

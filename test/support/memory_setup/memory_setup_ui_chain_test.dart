@@ -428,7 +428,7 @@ void main() {
       final owner = c
           .read(chatNativeOwnerRegistryProvider)
           .existing(DomainLoopFixture.session)!;
-      expect(
+      expectSync(
         await owner.refresh(
           DomainLoopFixture.session,
           owner.queue.beginPublication(),

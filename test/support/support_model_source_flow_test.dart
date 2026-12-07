@@ -453,7 +453,7 @@ void main() {
         () => BackupLoopSignal(
           emitter
               .send(
-                text: 'Create an empty connection.',
+                text: 'Create a connection.',
                 draftRevision: 1,
                 isDraftCurrent: () => true,
               )
@@ -741,7 +741,10 @@ void main() {
       await loop.apply(tester);
       final reply = await loop.finish(tester);
       expect(reply.status, 'complete');
-      expect(f.wire.first['tools'], hasLength(47));
+      final advertised = (f.wire.first['tools'] as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .map((tool) => (tool['function'] as Map<String, Object?>)['name']);
+      expect(advertised, unorderedEquals(SupportSourceToolNames.all));
       expect(
         f.bridge.view.toolActivities.any(
           (a) => jsonEncode([a.sourceLabel, a.detail]).contains(sourceGameBody),

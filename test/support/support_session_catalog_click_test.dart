@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support_guidance_screen_fixture.dart';
+import 'support_session_scope_widget_fixture.dart';
 
 void main() {
   guidanceScreenTest(
@@ -18,9 +19,7 @@ void main() {
           await gate.release.future;
         }
       };
-      final open = find.byKey(const ValueKey('support_guidance_gameSession'));
-      await f.reveal(tester, open);
-      await f.turns.real(tester, () => tester.tap(open));
+      await openRoleplayScopeSheet(tester, f);
       await f.turns.until(
         tester,
         () => gate.entered.isCompleted,

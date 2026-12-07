@@ -1,16 +1,41 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/models/support_models.dart' as db;
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_recipient_resolution.dart';
-import 'package:glaze_flutter/features/support_assistant/services/support_workspace_send_service.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
-import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_workspace_send_service.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
 import 'helpers/support_native_fixture.dart';
 import 'helpers/workspace_test_harness.dart';
+
+const _diagnosticTopic = 'connection_diagnostics';
+const _selectedLabel = 'Synthetic selected connection';
+
+void _expectPublicDiagnostic(SupportMessageItem message) {
+  expect(message.role, SupportMessageRole.assistant);
+  expect(message.runId, isNull); // A topic click has no originating user turn.
+  final card = message.cards.whereType<DiagnosticCheckCard>().single;
+  expect(card.checkId, 'selected-connection-metadata');
+  expect(card.findings, isEmpty);
+  expect(card.status, SupportCheckStatus.missingEvidence);
+  expect(message.body, isNot(contains(_selectedLabel)));
+  expect(message.body, isNot(contains('Показаны только метаданные')));
+}
+
+// Fail promptly if a route stops reaching the intended checkpoint.
+Future<void> _reachGate(WorkspaceGate gate, Future<bool> operation) =>
+    Future.any<void>([
+      gate.entered.future,
+      operation.then<void>((accepted) {
+        if (!gate.entered.isCompleted) {
+          fail('Operation finished ($accepted) before reaching the gate');
+        }
+      }),
+    ]);
 
 void main() {
   late NativeFixture f;
@@ -42,6 +67,26 @@ void main() {
     true,
     isCurrent: () => true,
   );
+  Future<bool> diagnose() => h.notifier.triggerQuickAction(_diagnosticTopic);
+  Future<void> revoke() async {
+    final review = (await f.controller.prepareReview(resolveRecipient: false))!;
+    expect(
+      await f.controller.setGrant(
+        review,
+        SupportPermission.readSafeSettings,
+        false,
+      ),
+      isTrue,
+    );
+  }
+
+  void expectNoMetadataReads() {
+    expect(f.selectedLoads, 0);
+    expect(f.settingsReads, 0);
+    expect(f.api.ids, isEmpty);
+    expect(f.api.bulkReads, 0);
+    expect(f.inspection, isNull);
+  }
 
   for (final denial in ['missing', 'grant', 'category', 'corrupt', 'locked']) {
     test(
@@ -101,59 +146,48 @@ void main() {
                   ),
                 );
         }
-        f.api.ids.clear();
-        expect(
-          await h.notifier.triggerQuickAction('connection_diagnostics'),
-          isTrue,
-        );
-        expect(f.selectedLoads, 0);
-        expect(f.api.ids, isEmpty);
-        expect(f.api.bulkReads, 0);
-        expect(f.inspection, isNull);
-        final card =
-            h.state.activeMessages.single.cards.single as DiagnosticCheckCard;
-        expect(card.findings, isEmpty);
-        expect(card.status, SupportCheckStatus.missingEvidence);
-        expect(
-          h.state.activeMessages.single.body,
-          isNot(contains('Показаны только метаданные')),
-        );
+        expect(await diagnose(), isTrue);
+        expectNoMetadataReads();
+        _expectPublicDiagnostic(h.state.activeMessages.single);
       },
     );
   }
 
   test(
-    'actual granted send selected-only safe current-redactor DTO stays transient',
+    'provider setup guidance makes no metadata reads even with a grant',
     () async {
       await grant();
       expect(await h.notifier.sendUserMessage('помоги настроить api'), isTrue);
+      expectNoMetadataReads();
+      expect(h.state.activeMessages.length, 2);
+      expect(h.state.activeMessages.first.role, SupportMessageRole.user);
+      final card = h.state.activeMessages.last.cards
+          .whereType<SetupActionCard>()
+          .single;
+      expect(card.topicId, 'provider_setup');
+      expect(card.credentialMetadata, isNull);
+    },
+  );
+
+  test(
+    'granted explicit diagnostic reads only the selected connection and keeps its DTO transient',
+    () async {
+      await grant();
+      expect(await diagnose(), isTrue);
       expect(f.selectedLoads, 1);
       expect(f.api.ids, isNotEmpty);
       expect(f.api.ids.toSet(), {'synthetic-connection'});
       expect(f.api.bulkReads, 0);
       final inspected = f.inspection!;
-      expect(inspected.connectionLabel, 'Synthetic selected connection');
+      expect(inspected.connectionLabel, _selectedLabel);
       expect(inspected.configured, isTrue);
       expect(inspected.characterCount, NativeFixture.canary.runes.length);
       expect(inspected.toString(), 'SupportConnectionInspection');
-      expect(h.state.activeMessages.length, 2);
-      final card = h.state.activeMessages.last.cards.single as SetupActionCard;
-      expect(card.credentialMetadata, isNull);
-      expect(
-        h.state.activeMessages.last.body,
-        isNot(contains(inspected.connectionLabel)),
-      );
-      final r = (await f.controller.prepareReview())!;
-      expect(
-        await f.controller.setGrant(
-          r,
-          SupportPermission.readSafeSettings,
-          false,
-        ),
-        isTrue,
-      );
+      final reply = h.state.activeMessages.single;
+      _expectPublicDiagnostic(reply);
+      await revoke();
       expect(f.inspection, isNull);
-      expect(h.state.activeMessages.length, 2); // Public history is unaffected.
+      expect(h.state.activeMessages.single.id, reply.id);
     },
   );
 
@@ -167,54 +201,56 @@ void main() {
     'cancel',
   ]) {
     test(
-      'actual send $change during selected loader cannot publish transient result',
+      'explicit diagnostic $change during selected loader cannot publish transient result',
       () async {
         await grant();
         final gate = WorkspaceGate();
         f.beforeSelected = gate.wait;
-        final send = h.notifier.sendUserMessage('помоги настроить api');
-        await gate.entered.future;
-        switch (change) {
-          case 'revoke':
-            final r = (await f.controller.prepareReview())!;
-            await f.controller.setGrant(
-              r,
-              SupportPermission.readSafeSettings,
-              false,
-            );
-          case 'scope':
-            final r = (await f.controller.prepareReview())!;
-            await f.controller.selectConnections(r, false);
-          case 'settings-failure':
-            h.store.failures.add('change-before');
-            final settings = h.notifier.selectModel('changed-model');
-            expect(f.runtime.recipientConfirmed, isFalse);
-            gate.release.complete();
-            await send;
-            expect(await settings, isFalse);
-          case 'configuration':
-            final settle = f.revisions.beginMutation();
-            settle();
-          case 'switch':
-            h.notifier.selectSession('b');
-          case 'rebuild':
-            h.container.invalidate(supportWorkspaceProvider);
-            await h.settle();
-          case 'cancel':
-            f.controller.cancelReview();
+        final send = diagnose();
+        await _reachGate(gate, send);
+        final abandonsReply = change == 'switch' || change == 'rebuild';
+        try {
+          expect(f.selectedLoads, 1);
+          switch (change) {
+            case 'revoke':
+              await revoke();
+            case 'scope':
+              final r = (await f.controller.prepareReview(
+                resolveRecipient: false,
+              ))!;
+              expect(await f.controller.selectConnections(r, false), isTrue);
+            case 'settings-failure':
+              h.store.failures.add('change-before');
+              final settings = h.notifier.selectModel('changed-model');
+              expect(f.runtime.settingsPending, 1);
+              expect(f.runtime.recipientConfirmed, isFalse);
+              gate.release.complete();
+              expect(await settings, isFalse);
+            case 'configuration':
+              final settle = f.revisions.beginMutation();
+              settle();
+            case 'switch':
+              h.notifier.selectSession('b');
+            case 'rebuild':
+              h.container.invalidate(supportWorkspaceProvider);
+              await h.settle();
+            case 'cancel':
+              f.controller.cancelReview();
+          }
+        } finally {
+          if (!gate.release.isCompleted) gate.release.complete();
         }
-        if (!gate.release.isCompleted) gate.release.complete();
-        expect(await send, isTrue); // Already durable user acceptance survives.
+        expect(await send, !abandonsReply);
         await h.settle();
         expect(f.inspection, isNull);
-        for (final message in h.store.messages[NativeFixture.id]!) {
-          expect(
-            message.body,
-            isNot(contains('Synthetic selected connection')),
-          );
-          for (final card in message.cards.whereType<SetupActionCard>()) {
-            expect(card.credentialMetadata, isNull);
-          }
+        expect(f.settingsReads, 0);
+        expect(f.api.ids, isEmpty);
+        expect(f.api.bulkReads, 0);
+        final rows = h.store.messages[NativeFixture.id]!;
+        if (abandonsReply) {
+          expect(rows, isEmpty);
+        } else {
+          _expectPublicDiagnostic(rows.single);
         }
       },
     );
@@ -224,14 +260,17 @@ void main() {
     'revocation before lease loader gives zero selected loader calls',
     () async {
       await grant();
-      final gate = h.store.gates['user-after'] = WorkspaceGate();
-      final send = h.notifier.sendUserMessage('api');
-      await gate.entered.future;
-      final r = (await f.controller.prepareReview())!;
-      await f.controller.setGrant(r, SupportPermission.readSafeSettings, false);
-      gate.release.complete();
+      final gate = h.store.gates['settings'] = WorkspaceGate();
+      final send = diagnose();
+      await _reachGate(gate, send);
+      try {
+        await revoke();
+      } finally {
+        gate.release.complete();
+      }
       expect(await send, isTrue);
-      expect(f.selectedLoads, 0);
+      expectNoMetadataReads();
+      _expectPublicDiagnostic(h.state.activeMessages.single);
     },
   );
 
@@ -279,10 +318,9 @@ void main() {
   );
 
   test(
-    'real encrypted sender persists public guidance not inspected provenance',
+    'real encrypted sender stores diagnostic guidance without inspected metadata',
     () async {
       await grant();
-      await f.runtime.refresh();
       final published = <SupportMessageItem>[];
       var acceptedUser = false, acceptedReply = false;
       await SupportWorkspaceSendService(
@@ -292,15 +330,19 @@ void main() {
         acceptUser: () => acceptedUser = true,
         acceptReply: () => acceptedReply = true,
         inspectConnection: f.runtime.inspectSelectedConnection,
-      ).send(NativeFixture.id, text: 'Synthetic current request api');
-      expect(acceptedUser && acceptedReply, isTrue);
+      ).send(NativeFixture.id, topic: _diagnosticTopic);
+      expect(acceptedUser, isFalse);
+      expect(acceptedReply, isTrue);
       expect(f.inspection, isNotNull);
-      expect(published.length, 2);
+      _expectPublicDiagnostic(published.single);
       final durable = await f.database.repoB.getMessagesForSession(
         NativeFixture.id,
       );
-      expect(durable.length, 3);
-      expect(durable.last.body, isNot(contains(f.inspection!.connectionLabel)));
+      expect(durable.length, 2); // Seeded USER + standalone diagnostic reply.
+      expect(durable.last.id, published.single.id);
+      expect(durable.last.runId, isNull);
+      expect(durable.last.body, isNot(contains(_selectedLabel)));
+      expect(durable.last.cardsJson, isNot(contains(_selectedLabel)));
       expect(durable.last.cardsJson, isNot(contains(NativeFixture.canary)));
       expect(durable.last.cardsJson, isNot(contains('characterCount')));
     },
@@ -311,19 +353,18 @@ void main() {
     () async {
       await grant();
       final gate = h.store.gates['reply-before'] = WorkspaceGate();
-      final send = h.notifier.sendUserMessage('api');
-      await gate.entered.future;
-      expect(f.inspection, isNotNull);
-      final r = (await f.controller.prepareReview())!;
-      await f.controller.setGrant(r, SupportPermission.readSafeSettings, false);
-      expect(f.inspection, isNull);
-      gate.release.complete();
+      final send = diagnose();
+      await _reachGate(gate, send);
+      try {
+        expect(f.inspection, isNotNull);
+        await revoke();
+        expect(f.inspection, isNull);
+      } finally {
+        gate.release.complete();
+      }
       expect(await send, isTrue);
-      expect(
-        (h.state.activeMessages.last.cards.single as SetupActionCard)
-            .credentialMetadata,
-        isNull,
-      );
+      _expectPublicDiagnostic(h.store.messages[NativeFixture.id]!.single);
+      _expectPublicDiagnostic(h.state.activeMessages.single);
     },
   );
 
@@ -336,22 +377,13 @@ void main() {
         if (!rotated) {
           rotated = true;
           f.redactor = SecretRedactor(
-            knownSecrets: [
-              NativeFixture.canary,
-              'Synthetic selected connection',
-            ],
+            knownSecrets: [NativeFixture.canary, _selectedLabel],
           );
         }
       };
-      expect(
-        await h.notifier.triggerQuickAction('connection_diagnostics'),
-        isTrue,
-      );
+      expect(await diagnose(), isTrue);
       expect(f.inspection, isNotNull);
-      expect(
-        f.inspection!.connectionLabel,
-        isNot(contains('Synthetic selected connection')),
-      );
+      expect(f.inspection!.connectionLabel, isNot(contains(_selectedLabel)));
       expect(f.selectedLoads, 1);
       expect(f.api.bulkReads, 0);
     },
@@ -377,7 +409,7 @@ void main() {
       };
       final settings = h.notifier.selectModel('changed-model');
       expect(f.runtime.recipientConfirmed, isFalse);
-      await gate.entered.future;
+      await _reachGate(gate, settings);
       expect(f.runtime.settingsPending, 1);
       expect(
         await f.runtime.inspectSelectedConnection(NativeFixture.id, () => true),
@@ -405,22 +437,22 @@ void main() {
         if (f.settingsReads == 3) await gate.wait();
         return selected;
       };
-      final send = h.notifier.sendUserMessage('api');
-      await gate.entered.future;
-      expect(f.api.ids, [
-        'synthetic-connection',
-      ]); // Resolver row, not the metadata row.
-      f.runtime.invalidateLease();
-      await f.database.b.setGrantFromNative(
-        NativeFixture.id,
-        SupportPermission.readSafeSettings,
-        false,
-        isCurrent: () => true,
-      );
-      gate.release.complete();
+      final send = diagnose();
+      await _reachGate(gate, send);
+      try {
+        expect(f.selectedLoads, 1);
+        // Only the resolver's read; the metadata row read is still ahead.
+        expect(f.api.ids, ['synthetic-connection']);
+        await revoke();
+      } finally {
+        gate.release.complete();
+      }
       expect(await send, isTrue);
       expect(f.api.ids, ['synthetic-connection']);
+      expect(f.settingsReads, 3);
+      expect(f.api.bulkReads, 0);
       expect(f.inspection, isNull);
+      _expectPublicDiagnostic(h.state.activeMessages.single);
     },
   );
 }

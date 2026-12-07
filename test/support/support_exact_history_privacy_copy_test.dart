@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   for (final language in ['en', 'ru']) {
     test(
-      '$language privacy copy describes exact history and text approval boundaries',
+      '$language privacy copy describes inspection, Send, and approval boundaries',
       () async {
         final m =
             jsonDecode(
@@ -23,38 +23,34 @@ void main() {
         for (final phrase
             in russian
                 ? [
-                    'только явно выбранные сообщения игровой истории и чата Астории',
-                    'безопасные метаданные выбранного подключения',
-                    'не разрешает передачу модели или включение в отчёт',
-                    'карточки персонажей, память, лор, канон, переменные, вложения и диагностика пока недоступны',
-                    'Переключатель не загружает содержимое',
+                    'может проверять выбранные данные локально',
+                    'модель, она получает результат инструмента',
+                    'Это не нулевая передача данных',
+                    'требуют отдельного права передачи модели',
+                    'Переключатель сам ничего не читает и не отправляет',
                   ]
                 : [
-                    'Only explicitly selected game-history and Astoria chat-history messages',
-                    'safe selected-connection metadata',
-                    'does not permit model sharing or report inclusion',
-                    'character cards, memory, lore, canon, variables, attachments and diagnostics remain unavailable',
-                    'A toggle does not load content',
+                    'can inspect selected data locally',
+                    'the model calls an inspection tool, it receives the tool result',
+                    'This is not zero data sharing',
+                    'require a separate model-sharing right',
+                    'A toggle itself reads and sends nothing',
                   ]) {
           expect(local, contains(phrase));
         }
         for (final phrase
             in russian
                 ? [
-                    'только текстовый запрос явно выбранной модели',
-                    'явного одобрения полного точного предварительного просмотра',
-                    'История игровой сессии и история чата Астории имеют отдельные переключатели передачи',
-                    'локальное чтение и включение в отчёт независимы',
-                    'Ключи не включаются в текст запроса и не раскрываются Астории',
-                    'инструменты и DCP пока недоступны',
+                    'Send передаёт текущий чат выбранной модели без дополнительного подтверждения каждого промпта',
+                    'отдельно управляют включением выбранной игровой истории и других источников',
+                    'Ключи не входят в промпт или результаты инструментов',
+                    'недоступные загрузчики отдельных категорий не включаются разрешением',
                   ]
                 : [
-                    'Only text requests to the explicitly selected model',
-                    'explicitly approving the complete exact preview',
-                    'Game-session history and Astoria chat history have separate sharing toggles',
-                    'local reading and report inclusion remain independent',
-                    'Keys are not included in prompt text or exposed to Astoria',
-                    'tools and DCP remain unavailable',
+                    'Send shares the current chat with the selected model without an extra approval for each prompt',
+                    'separately control including selected game history and other sources',
+                    'Keys do not enter prompts or tool results',
+                    'permissions cannot enable unavailable category loaders',
                   ]) {
           expect(model, contains(phrase));
         }
@@ -132,24 +128,24 @@ void main() {
           m['support_privacy_section_changes_notice'],
           contains(
             russian
-                ? 'Только выбор установленной темы поддерживает точное нативное применение и отдельно проверенный условный Undo'
-                : 'Installed-theme selection alone supports exact native Apply and separately reviewed conditional Undo',
+                ? 'удаление, восстановление и другие разрушительные операции сохраняют отдельное точное подтверждение'
+                : 'deletion, restoration and other destructive operations retain separate exact approval',
           ),
         );
         expect(
           m['support_privacy_section_changes_notice'],
           contains(
             russian
-                ? 'Это предварительное право не подтверждает действие'
-                : 'This prerequisite is not action approval',
+                ? 'Это общее предварительное право, а не сохранённое подтверждение любого действия'
+                : 'This is a shared prerequisite, not saved approval for every action',
           ),
         );
         expect(
           m['support_privacy_section_changes_notice'],
           contains(
             russian
-                ? 'Режим темы, провайдер, Memory и все остальные изменения пока недоступны'
-                : 'Theme mode, provider, Memory and all other changes remain unavailable',
+                ? 'Перегенерация ответа меняет только текст и не повторяет выполненные действия'
+                : 'Regeneration changes answer text only and does not replay completed actions',
           ),
         );
         expect(

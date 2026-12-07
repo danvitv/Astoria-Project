@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/core/models/support_consent_selection.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_application_data_consent.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_guidance_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_permission_help_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_session_scope_sheet.dart';
@@ -11,101 +14,96 @@ import 'package:glaze_flutter/shared/widgets/glaze_switch.dart';
 
 import 'support_guidance_screen_fixture.dart';
 
-Finder _right(String name) => find.byKey(ValueKey('support_privacy_$name'));
-Finder _knob(String name) =>
-    find.descendant(of: _right(name), matching: find.byType(GlazeSwitch));
-Finder _knobHit(String name) {
-  final blockedHitArea = find.descendant(
-    of: _right(name),
-    matching: find.byWidgetPredicate(
-      (widget) => widget is InkWell && widget.child is IgnorePointer,
-    ),
-  );
-  return blockedHitArea.evaluate().isEmpty ? _knob(name) : blockedHitArea;
-}
+final _access = find.byKey(const ValueKey('support_application_data_switch'));
+final _knob = find.descendant(of: _access, matching: find.byType(GlazeSwitch));
+final _consent = find.byType(SupportApplicationDataConsentSheet);
+const _acceptKey = 'support_application_data_consent_accept';
+const _declineKey = 'support_application_data_consent_decline';
 
-Future<void> _open(
+Future<void> _openGuidance(
   WidgetTester tester,
   GuidanceScreenFixture f,
-  String right,
+  SupportPermission right,
 ) async {
-  await f.tapKey(tester, 'support_guidance_$right');
-  await f.tapKey(tester, 'support_privacy_group');
+  f.observe();
+  await f.tapKey(tester, 'support_guidance_${right.name}');
   await f.idle(tester);
+  expect(find.byType(SupportGuidanceSheet), findsOneWidget);
+  expect(tester.widget<GlazeSwitch>(_knob).value, isFalse);
+  expect(_consent, findsNothing);
+  expect(find.byType(SupportSessionScopeSheet), findsNothing);
+  _expectNoWork(f);
 }
 
-Future<void> _scopeReady(WidgetTester tester, GuidanceScreenFixture f) =>
+Future<void> _consentReady(WidgetTester tester, GuidanceScreenFixture f) =>
     f.turns.until(
       tester,
-      () =>
-          find
-              .byKey(const ValueKey('support_session_scope_confirm'))
-              .evaluate()
-              .isNotEmpty &&
-          find.byType(LinearProgressIndicator).evaluate().isEmpty,
-      label: 'actual prerequisite session proposal',
+      () => _consent.evaluate().isNotEmpty,
+      label: 'application-data consent confirmation',
     );
 
-Future<void> _helpReady(WidgetTester tester, GuidanceScreenFixture f) =>
-    f.turns.until(
-      tester,
-      () => find.byType(SupportPermissionHelpSheet).evaluate().isNotEmpty,
-      label: 'original local review and prerequisite help sheet',
-    );
+void _expectNoWork(GuidanceScreenFixture f) {
+  expect(f.sql.reads, isEmpty);
+  expect(f.sql.writes, 0);
+  expect(f.crypto, isEmpty);
+  f.noRecipientResolver();
+}
+
+void _expectNoGrant(SupportPermissionPreferences policy) {
+  expect(policy.grants, isEmpty);
+  expect(policy.recipient, isNull);
+}
+
+Future<SupportNativeReview> _review(
+  SupportNativeConsentController controller,
+) async => (await controller.prepareReview(resolveRecipient: false))!;
 
 void main() {
   for (final hitKnob in [false, true]) {
     guidanceScreenTest(
-      'blocked readGameData ${hitKnob ? 'knob' : 'row'} selects exact scope; only a second gesture grants that right',
+      'global data ${hitKnob ? 'knob' : 'row'} needs a second gesture to grant',
       (tester, f) async {
-        await _open(tester, f, 'readGameData');
-        final toggle = tester.widget<GlazeSwitch>(_knob('readGameData'));
-        expect(toggle.value, isFalse);
-        expect(toggle.onChanged, isNull);
+        await _openGuidance(tester, f, SupportPermission.readGameData);
+        final before = await f.saved(tester);
         f.observe();
         await f.tap(
           tester,
-          hitKnob ? _knobHit('readGameData') : _right('readGameData'),
+          hitKnob
+              ? _knob
+              : find.descendant(
+                  of: _access,
+                  matching: find.text('Доступ к данным приложения'),
+                ),
         );
-        await _scopeReady(tester, f);
-        expect(find.byType(SupportSessionScopeSheet), findsOneWidget);
+        await _consentReady(tester, f);
         expect(f.sql.writes, 0);
+        expect(find.byType(SupportSessionScopeSheet), findsNothing);
+        expect(f.controller.view.rights.every((right) => !right.enabled), true);
+        final pending = await f.saved(tester);
+        expect(pending.revision, before.revision);
+        expect(pending.scope, isNull);
+        _expectNoGrant(pending);
         f.noRecipientResolver();
-        await f.tapKey(
-          tester,
-          'support_session_scope_option_${GuidanceScreenFixture.older}',
-        );
-        await _scopeReady(tester, f);
-        await f.tapKey(tester, 'support_session_scope_confirm');
-        await f.idle(tester);
-        final scopeOnly = await f.saved(tester);
-        expect(scopeOnly.scope!.gameSessionId, GuidanceScreenFixture.older);
-        expect(
-          scopeOnly.scope!.gameHistoryExtent,
-          SupportHistoryExtent.wholeSession,
-        );
-        expect(scopeOnly.scope!.selectedData, isEmpty);
-        expect(scopeOnly.grants, isEmpty);
-        expect(scopeOnly.recipient, isNull);
-        expect(
-          tester.widget<GlazeSwitch>(_knob('readGameData')).value,
-          isFalse,
-        );
-        expect(
-          f.controller.view.rights.every((right) => !right.enabled),
-          isTrue,
-        );
-        // A new native gesture, not a continuation/autogrant from the scope sheet.
-        await f.tap(tester, _knob('readGameData'));
+
+        await f.tapKey(tester, _acceptKey);
         await f.turns.until(
           tester,
-          () => tester.widget<GlazeSwitch>(_knob('readGameData')).value,
-          label: 'original grant review and durable switch publication',
+          () =>
+              _knob.evaluate().isNotEmpty &&
+              tester.widget<GlazeSwitch>(_knob).value,
+          label: 'durable global switch publication',
         );
         await f.idle(tester);
-        expect((await f.saved(tester)).grants, {
-          SupportPermission.readGameData,
-        });
+        for (final id in [
+          GuidanceScreenFixture.session,
+          GuidanceScreenFixture.other,
+        ]) {
+          final saved = await f.saved(tester, id);
+          expect(saved.isGlobal, isTrue);
+          expect(saved.grants, {SupportPermission.readApplicationData});
+          expect(saved.scope, isNull);
+          expect(saved.recipient, isNull);
+        }
         f.noRecipientResolver();
         await f.closeTop(tester);
       },
@@ -113,40 +111,102 @@ void main() {
     );
   }
 
+  // The retired per-right controls do not exist on a guidance route. Exercise
+  // their still-supported exact prerequisites through the native controller.
   for (final right in [
-    'reportGameHistory',
-    'reportSupportHistory',
-    'modelSupportHistory',
-    'modelGameHistory',
+    SupportPermission.readGameData,
+    SupportPermission.reportGameHistory,
+    SupportPermission.reportSupportHistory,
+    SupportPermission.modelSupportHistory,
+    SupportPermission.modelGameHistory,
   ]) {
     guidanceScreenTest(
-      'blocked $right opens its own native history prerequisite without recipient resolution or grants',
+      'legacy ${right.name} scopes exactly without autogrant or resolution',
       (tester, f) async {
-        await _open(tester, f, right);
-        f.observe();
-        await f.tap(tester, _knobHit(right));
-        await _scopeReady(tester, f);
-        await f.tapKey(tester, 'support_session_scope_confirm');
-        await f.idle(tester);
-        final saved = await f.saved(tester);
-        expect(saved.grants, isEmpty);
-        expect(saved.recipient, isNull);
-        if (right == 'reportGameHistory' || right == 'modelGameHistory') {
-          expect(saved.scope!.gameSessionId, GuidanceScreenFixture.newest);
-          expect(saved.scope!.hasSupportHistory, isFalse);
-        } else {
-          expect(saved.scope!.hasSupportHistory, isTrue);
-          expect(saved.scope!.gameSessionId, isNull);
-          if (right == 'modelSupportHistory') {
-            expect(
-              SupportPermissionHelp.forRight(
-                SupportPermission.modelSupportHistory,
-                saved,
-                needsRecipientConfirmation: true,
-              ),
-              SupportPermissionHelp.recipient,
-            );
-          }
+        await _openGuidance(tester, f, right);
+        final supportHistory =
+            right == SupportPermission.reportSupportHistory ||
+            right == SupportPermission.modelSupportHistory;
+        final source = supportHistory
+            ? SupportConsentSelectionSource.support
+            : SupportConsentSelectionSource.roleplay;
+        expect(
+          SupportPermissionHelp.forRight(
+            right,
+            await f.saved(tester),
+            needsRecipientConfirmation: true,
+          ),
+          supportHistory
+              ? SupportPermissionHelp.supportHistory
+              : SupportPermissionHelp.gameHistory,
+        );
+        final id = supportHistory
+            ? GuidanceScreenFixture.session
+            : right == SupportPermission.readGameData
+            ? GuidanceScreenFixture.older
+            : GuidanceScreenFixture.newest;
+        final controller = f.controller;
+        await f.action(tester, () async {
+          final review = await _review(controller);
+          expect(await controller.setGrant(review, right, true), isFalse);
+          final choice = (await controller.prepareSessionHistory(
+            review,
+            source,
+            id,
+          ))!;
+          expect(choice.source, source);
+          expect(choice.sessionId, id);
+          expect(
+            f.sql.reads.where((read) => read.exactSessionMetadata).single.args,
+            contains(id),
+          );
+          expect(f.sql.writes, 0);
+          f.noRecipientResolver();
+          expect(await controller.selectSessionHistory(choice), isTrue);
+          expect(await controller.setGrant(review, right, true), isFalse);
+        });
+        final scoped = await f.saved(tester);
+        final scope = scoped.scope!;
+        expect(scope.gameSessionId, supportHistory ? null : id);
+        expect(scope.hasSupportHistory, supportHistory);
+        expect(scope.hasGameHistory, !supportHistory);
+        expect(
+          supportHistory ? scope.supportHistoryExtent : scope.gameHistoryExtent,
+          SupportHistoryExtent.wholeSession,
+        );
+        expect(scope.selectedData, isEmpty);
+        _expectNoGrant(scoped);
+        expect(controller.view.rights.every((right) => !right.enabled), true);
+        if (right == SupportPermission.readGameData) {
+          // A separate fresh review and grant, never a continuation of selection.
+          expect(
+            await f.action(
+              tester,
+              () async =>
+                  controller.setGrant(await _review(controller), right, true),
+            ),
+            isTrue,
+          );
+          expect((await f.saved(tester)).grants, {right});
+        } else if (right == SupportPermission.modelSupportHistory ||
+            right == SupportPermission.modelGameHistory) {
+          expect(
+            SupportPermissionHelp.forRight(
+              right,
+              scoped,
+              needsRecipientConfirmation: true,
+            ),
+            SupportPermissionHelp.recipient,
+          );
+          expect(
+            await f.action(
+              tester,
+              () async =>
+                  controller.setGrant(await _review(controller), right, true),
+            ),
+            isFalse,
+          );
+          _expectNoGrant(await f.saved(tester));
         }
         f.noRecipientResolver();
         await f.closeTop(tester);
@@ -156,57 +216,83 @@ void main() {
   }
 
   guidanceScreenTest(
-    'safe-settings help explicitly selects only theme; model help offers only implemented connections',
+    'legacy safe settings selects theme; model settings requires connections',
     (tester, f) async {
-      await _open(tester, f, 'readSafeSettings');
-      f.observe();
-      await f.tap(tester, _knobHit('readSafeSettings'));
-      await _helpReady(tester, f);
-      expect(find.byType(SupportPermissionHelpSheet), findsOneWidget);
+      await _openGuidance(tester, f, SupportPermission.readSafeSettings);
+      final controller = f.controller;
+      final before = await f.saved(tester);
       expect(
-        find.byKey(const ValueKey('support_permission_help_theme')),
-        findsOneWidget,
+        SupportPermissionHelp.forRight(
+          SupportPermission.readSafeSettings,
+          before,
+          needsRecipientConfirmation: true,
+        ),
+        SupportPermissionHelp.safeSettings,
       );
-      expect(
-        find.byKey(const ValueKey('support_permission_help_connections')),
-        findsOneWidget,
-      );
+      final cancelled = await f.action(tester, () => _review(controller));
       expect(f.sql.writes, 0);
-      await f.tapKey(tester, 'support_permission_help_theme');
-      await f.idle(tester);
-      var saved = await f.saved(tester);
-      expect(saved.scope!.safeCategories, {SupportSafeCategory.theme});
-      expect(saved.grants, isEmpty);
-      await f.tap(tester, _knob('readSafeSettings'));
-      await f.turns.until(
-        tester,
-        () => tester.widget<GlazeSwitch>(_knob('readSafeSettings')).value,
-        label: 'original safe-settings grant publication',
-      );
-      await f.idle(tester);
-      expect((await f.saved(tester)).grants, {
-        SupportPermission.readSafeSettings,
-      });
       f.noRecipientResolver();
-      await f.closeTop(tester);
-      await _open(tester, f, 'modelSafeSettingsDiagnostics');
+      await f.action(tester, () async => controller.cancelReview());
       f.observe();
-      await f.tap(tester, _knobHit('modelSafeSettingsDiagnostics'));
-      await _helpReady(tester, f);
+      await f.action(tester, () async {
+        expect(await controller.selectTheme(cancelled, true), isFalse);
+        expect(await controller.selectTheme(cancelled, true), isFalse);
+      });
+      _expectNoWork(f);
       expect(
-        find.byKey(const ValueKey('support_permission_help_theme')),
-        findsNothing,
+        await f.action(
+          tester,
+          () async => controller.selectTheme(await _review(controller), true),
+        ),
+        isTrue,
       );
-      expect(f.sql.writes, 0);
-      await f.tapKey(tester, 'support_permission_help_connections');
-      await f.idle(tester);
-      saved = await f.saved(tester);
+      final themeOnly = await f.saved(tester);
+      expect(themeOnly.scope!.safeCategories, {SupportSafeCategory.theme});
+      _expectNoGrant(themeOnly);
+      expect(
+        await f.action(
+          tester,
+          () async => controller.setGrant(
+            await _review(controller),
+            SupportPermission.readSafeSettings,
+            true,
+          ),
+        ),
+        isTrue,
+      );
+      final themeGranted = await f.saved(tester);
+      expect(themeGranted.grants, {SupportPermission.readSafeSettings});
+      f.noRecipientResolver();
+
+      await f.closeTop(tester);
+      // The global switch remains off after the native legacy grant.
+      await _openGuidance(
+        tester,
+        f,
+        SupportPermission.modelSafeSettingsDiagnostics,
+      );
+      expect(
+        SupportPermissionHelp.forRight(
+          SupportPermission.modelSafeSettingsDiagnostics,
+          themeGranted,
+          needsRecipientConfirmation: true,
+        ),
+        SupportPermissionHelp.connections,
+      );
+      expect(
+        await f.action(
+          tester,
+          () async =>
+              controller.selectConnections(await _review(controller), true),
+        ),
+        isTrue,
+      );
+      final saved = await f.saved(tester);
       expect(saved.scope!.safeCategories, {
         SupportSafeCategory.theme,
         SupportSafeCategory.connections,
       });
-      expect(saved.grants, isEmpty);
-      expect(saved.recipient, isNull);
+      _expectNoGrant(saved);
       f.noRecipientResolver();
       await f.closeTop(tester);
     },
@@ -214,77 +300,78 @@ void main() {
   );
 
   guidanceScreenTest(
-    'diagnostics knob shows a fixed unimplemented note with no SQL, bodies, grants, API or wire',
+    'legacy structured diagnostics denies native grant before SQL or crypto',
     (tester, f) async {
-      await _open(tester, f, 'readDiagnostics');
+      const right = SupportPermission.readDiagnostics;
+      await _openGuidance(tester, f, right);
       final before = await f.saved(tester);
-      f.observe();
-      await f.tap(tester, _knobHit('readDiagnostics'));
-      expect(
-        find.descendant(
-          of: find.byType(SupportPermissionHelpSheet),
-          matching: find.text(
-            'Сбор структурированной диагностики пока не подключён. Разрешение не включено.',
-          ),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('support_permission_help_theme')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey('support_permission_help_connections')),
-        findsNothing,
-      );
-      expect(f.sql.reads, isEmpty);
+      final controller = f.controller;
+      final review = await f.action(tester, () => _review(controller));
       expect(f.sql.writes, 0);
-      expect(f.crypto, isEmpty);
       f.noRecipientResolver();
-      await f.tapKey(tester, 'support_permission_help_close');
-      expect(f.sql.reads, isEmpty);
-      expect(f.sql.writes, 0);
+      final help = SupportPermissionHelp.forRight(
+        right,
+        before,
+        needsRecipientConfirmation: true,
+      );
+      expect(help, SupportPermissionHelp.diagnosticsUnavailable);
+      expect(
+        help.description,
+        'Сбор структурированной диагностики пока не подключён. Разрешение не включено.',
+      );
+      f.observe();
+      expect(
+        await f.action(tester, () => controller.setGrant(review, right, true)),
+        isFalse,
+      );
+      _expectNoWork(f);
       final after = await f.saved(tester);
       expect(after.revision, before.revision);
       expect(after.scope, isNull);
-      expect(after.grants, isEmpty);
+      _expectNoGrant(after);
       await f.closeTop(tester);
     },
     screen: false,
   );
 
   guidanceScreenTest(
-    'closed safe-category confirm is once-only and cannot select a scope or grant',
+    'closed global consent rejects both replays of the original confirm',
     (tester, f) async {
-      await _open(tester, f, 'readSafeSettings');
-      await f.tap(tester, _knobHit('readSafeSettings'));
-      await _helpReady(tester, f);
-      final retained = tester
-          .widget<GlazeActionButton>(
-            find.byKey(const ValueKey('support_permission_help_theme')),
-          )
-          .onTap!;
-      await f.tapKey(tester, 'support_permission_help_close');
-      await f.idle(tester);
+      await _openGuidance(tester, f, SupportPermission.readSafeSettings);
+      final before = await f.saved(tester);
       f.observe();
+      await f.tap(tester, _knob);
+      await _consentReady(tester, f);
+      expect(f.sql.writes, 0);
+      f.noRecipientResolver();
+      final retained = tester
+          .widget<GlazeActionButton>(find.byKey(const ValueKey(_acceptKey)))
+          .onTap!;
+      f.observe();
+      await f.tapKey(tester, _declineKey);
+      await f.idle(tester);
       await f.turns.real(tester, () async {
         retained();
         retained();
       });
       await tester.pump();
-      expect(f.sql.reads, isEmpty);
-      expect(f.sql.writes, 0);
-      expect(find.byType(SupportPermissionHelpSheet), findsNothing);
+      await f.idle(tester);
+      _expectNoWork(f);
+      expect(_consent, findsNothing);
+      expect(tester.widget<GlazeSwitch>(_knob).value, isFalse);
       final saved = await f.saved(tester);
+      expect(saved.revision, before.revision);
       expect(saved.scope, isNull);
-      expect(saved.grants, isEmpty);
-      f.noRecipientResolver();
+      _expectNoGrant(saved);
       await f.closeTop(tester);
     },
     screen: false,
   );
 
-  for (final right in ['readGameData', 'readDiagnostics']) {
+  for (final right in [
+    SupportPermission.readGameData,
+    SupportPermission.readDiagnostics,
+  ]) {
     for (final retirement in [
       'session-aba',
       'controller',
@@ -292,21 +379,21 @@ void main() {
       'busy',
     ]) {
       guidanceScreenTest(
-        'retained blocked $right callbacks deny $retirement without minting fresh intents',
+        '${right.name} guidance: retained global row and knob deny $retirement',
         (tester, f) async {
-          await _open(tester, f, right);
+          await _openGuidance(tester, f, right);
           final before = await f.saved(tester);
-          final callbacks = find
-              .descendant(of: _right(right), matching: find.byType(InkWell))
-              .evaluate()
-              .map((element) => (element.widget as InkWell).onTap)
-              .whereType<VoidCallback>()
-              .toList();
-          expect(
-            callbacks,
-            hasLength(2),
-          ); // Actual emitted row AND knob owners.
-          void Function()? settle;
+          final rowTap = tester
+              .widget<InkWell>(
+                find.descendant(of: _access, matching: find.byType(InkWell)),
+              )
+              .onTap!;
+          final knobChange = tester
+              .widget<Switch>(
+                find.descendant(of: _knob, matching: find.byType(Switch)),
+              )
+              .onChanged!;
+          VoidCallback? settle;
           switch (retirement) {
             case 'session-aba':
               await f.action(tester, () async {
@@ -326,30 +413,27 @@ void main() {
             case 'busy':
               settle = f.runtime.beginSettingsChange();
           }
-          await tester.pump();
-          if (retirement != 'busy') await f.idle(tester);
-          f.observe();
           try {
+            await tester.pump();
+            if (retirement != 'busy') await f.idle(tester);
+            f.observe();
             await f.turns.real(tester, () async {
-              for (final callback in callbacks) {
-                callback();
-              }
+              rowTap();
+              knobChange(true);
             });
             await tester.pump();
+            expect(_consent, findsNothing);
             expect(find.byType(SupportSessionScopeSheet), findsNothing);
-            expect(find.byType(SupportPermissionHelpSheet), findsNothing);
-            expect(f.sql.reads, isEmpty);
-            expect(f.sql.writes, 0);
-            expect(f.crypto, isEmpty);
-            f.noRecipientResolver();
+            _expectNoWork(f);
           } finally {
             settle?.call();
           }
           await f.idle(tester);
+          _expectNoWork(f);
           final after = await f.saved(tester);
           expect(after.revision, before.revision);
           expect(after.scope, isNull);
-          expect(after.grants, isEmpty);
+          _expectNoGrant(after);
           if (find.byType(SupportGuidanceSheet).evaluate().isNotEmpty) {
             await f.closeTop(tester);
           }

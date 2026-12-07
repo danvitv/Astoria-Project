@@ -36,7 +36,14 @@ loadedGlobalRegex(
   final origin = container ?? core.container;
   core.isolation.extraAllowed.add(globalRegexProvider);
   core.isolation.extraAllowed.add(nativeGlobalRegexOwnerRegistryProvider);
-  return configurationAction(tester, () async {
+  Future<
+    ({
+      TrackedSharedPreferences prefs,
+      String raw,
+      GlobalRegexNotifier controller,
+    })
+  >
+  load() async {
     final producer = await origin.read(sharedPreferencesProvider.future);
     expect(producer, same(core.prefs));
     SavedPreferencesOwner.process.attach(producer, trustedPlugin: true);
@@ -64,5 +71,8 @@ loadedGlobalRegex(
     // original private document on that SAME loaded plugin before graph capture.
     await prefs.setString(NativeGlobalRegexPort.key, raw);
     return (prefs: prefs, raw: raw, controller: controller);
-  });
+  }
+
+  final setup = await configurationAction(tester, () => (future: load()));
+  return f.screen.join(tester, setup.future);
 }

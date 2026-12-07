@@ -1,73 +1,15 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_provenance.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_recipient_resolution.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/widgets/support_privacy_group.dart';
-import 'package:glaze_flutter/features/support_assistant/widgets/support_privacy_review_sheet.dart';
-import 'package:glaze_flutter/shared/widgets/glaze_action_button.dart';
 
 import 'helpers/support_native_fixture.dart';
-import 'helpers/support_native_widget_fixture.dart';
+import 'helpers/support_native_recipient_review_fixture.dart';
 import 'helpers/support_permission_database_fixture.dart';
-
-// Completion-only controls. Real memory AEAD/fake vault, actual selected resolver
-// and same-scope widget overrides. No default App, storage, loader or network.
-Future<void> _settle(WidgetTester tester) => tester.runAsync(() async {
-  for (var i = 0; i < 100; i++) {
-    await Future<void>.delayed(Duration.zero);
-  }
-});
-
-Future<ProviderContainer> _openReview(
-  WidgetTester tester,
-  NativeFixture f,
-) async {
-  await tester.pumpWidget(
-    ProviderScope(
-      overrides: [
-        ...nativeWidgetOverrides(f),
-        appSettingsProvider.overrideWith(NativeWidgetAppSettings.new),
-      ],
-      child: localizedNativeWidget(
-        ListView(children: const [SupportPrivacyGroup()]),
-      ),
-    ),
-  );
-  await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('support_privacy_group')));
-  await tester.pumpAndSettle();
-  final container = ProviderScope.containerOf(
-    tester.element(find.byType(SupportPrivacyGroup)),
-  );
-  await tester.runAsync(() async {
-    tester
-        .widget<GlazeActionButton>(
-          find.byKey(const ValueKey('support_privacy_recipient')),
-        )
-        .onTap!();
-  });
-  await _settle(tester);
-  await tester.pumpAndSettle();
-  expect(find.byType(SupportPrivacyReviewSheet), findsOneWidget);
-  await tester.scrollUntilVisible(
-    find.byKey(const ValueKey('support_privacy_review_confirm')),
-    200,
-    scrollable: find
-        .byWidgetPredicate(
-          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
-        )
-        .last,
-  );
-  await tester.pumpAndSettle();
-  return container;
-}
 
 SupportPermissionSource _historySource(NativeFixture f) =>
     SupportPermissionSource.supportHistory(
@@ -76,10 +18,6 @@ SupportPermissionSource _historySource(NativeFixture f) =>
     );
 
 void main() {
-  setUpAll(() async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    await initializeNativeWidgetLocalization();
-  });
   late NativeFixture f;
   setUp(() async {
     f = NativeFixture();
@@ -103,20 +41,24 @@ void main() {
   }
 
   for (final replace in [false, true]) {
-    testWidgets(
+    test(
       replace
           ? 'issuer retired during finally refresh denies before starting final resolver'
           : 'live issuer during finally refresh proceeds to final resolver and fresh model lease',
-      (tester) async {
-        await tester.runAsync(establishModelPrerequisite);
-        final container = await _openReview(tester, f);
-        final before = await tester.runAsync(f.database.row);
-        final preserved = await tester.runAsync(f.database.preserved);
-        late Completer<void> entered, release;
-        await tester.runAsync(() async {
-          entered = Completer<void>();
-          release = Completer<void>();
-        });
+      () async {
+        await establishModelPrerequisite();
+        final container = nativeRecipientReviewContainer(f);
+        addTearDown(container.dispose);
+        final original = container.read(supportNativeConsentControllerProvider);
+        final displayed = container
+            .read(supportNativeViewProvider)
+            .displayedIntent;
+        final review = (await original.prepareReview(
+          displayedIntent: displayed,
+        ))!;
+        final before = await f.database.row();
+        final preserved = await f.database.preserved();
+        final entered = Completer<void>(), release = Completer<void>();
         var checkpointReads = 0;
         f.api.afterRead = () async => checkpointReads++;
         final policyId = PermissionDatabaseFixture.codec.idFor(
@@ -136,94 +78,68 @@ void main() {
             await release.future;
           }
         };
-        addTearDown(() {
+        final completion = original.confirmRecipient(review);
+        addTearDown(() async {
           f.database.primitive.beforeDecrypt = null;
           f.api.afterRead = null;
           if (!release.isCompleted) release.complete();
+          await completion;
         });
-        tester
-            .widget<GlazeActionButton>(
-              find.byKey(const ValueKey('support_privacy_review_confirm')),
-            )
-            .onTap!();
-        for (var i = 0; i < 100 && !entered.isCompleted; i++) {
-          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-          await tester.pump(const Duration(milliseconds: 10));
-        }
-        expect(entered.isCompleted, true);
+        expect(
+          await Future.any([
+            entered.future.then((_) => true),
+            completion.then((_) => false),
+          ]),
+          true,
+          reason: 'Confirmation must pause at the post-write refresh',
+        );
         expect(checkpointReads, 1);
         expect(f.runtime.pending, 0);
         expect(f.runtime.recipientConfirmed, false);
-        final committed = await tester.runAsync(f.database.row);
+        final committed = await f.database.row();
         expect(committed, isNot(before));
         final owner = f.runtime.writeOwner, lifetime = f.runtime.lifetime;
-        final anchor = f.controller.view.displayedIntent;
-        expect(f.controller.isDisplayedIntentCurrent(anchor), true);
+        expect(original.ownsDisplayedIssuer(displayed), true);
         final source = _historySource(f);
         expect(
-          await tester.runAsync(
-            () => f.runtime.authorization.prepare(
-              supportSessionId: NativeFixture.id,
-              use: SupportPermissionUse.modelContext,
-              sources: [source],
-            ),
+          await f.runtime.authorization.prepare(
+            supportSessionId: NativeFixture.id,
+            use: SupportPermissionUse.modelContext,
+            sources: [source],
           ),
           isNull,
         );
-        final replacement = SupportNativeConsentController(
-          runtime: f.runtime,
-          readMessages: f.controller.readMessages,
-        );
         if (replace) {
-          container.updateOverrides([
-            ...nativeWidgetOverrides(f, controller: replacement),
-            appSettingsProvider.overrideWith(NativeWidgetAppSettings.new),
-          ]);
-          expect(
-            container.read(supportNativeConsentControllerProvider),
-            same(replacement),
+          container.invalidate(supportNativeConsentControllerProvider);
+          final replacement = container.read(
+            supportNativeConsentControllerProvider,
           );
-          expect(f.controller.isDisplayedIntentCurrent(anchor), false);
-          expect(
-            replacement.isDisplayedIntentCurrent(
-              replacement.view.displayedIntent,
-            ),
-            true,
-          );
+          expect(replacement, isNot(same(original)));
+          expect(replacement.runtime, same(f.runtime));
+          expect(original.ownsDisplayedIssuer(displayed), false);
         }
         expect(f.runtime.writeOwner, owner);
         expect(f.runtime.lifetime, lifetime);
         release.complete();
-        await _settle(tester);
-        await tester.pumpAndSettle();
-        expect(await tester.runAsync(f.database.row), committed);
-        expect(await tester.runAsync(f.database.preserved), preserved);
+        expect(await completion, !replace);
+        expect(await f.database.row(), committed);
+        expect(await f.database.preserved(), preserved);
         expect(f.runtime.writeOwner, owner);
         expect(f.runtime.lifetime, lifetime);
         expect(f.runtime.pending, 0);
         expect(f.runtime.error, isNull);
         expect(f.selectedLoads, 0);
         expect(f.api.bulkReads, 0);
-        expect(tester.takeException(), isNull);
+        final current = container.read(supportNativeConsentControllerProvider);
         expect(
-          find.textContaining('Не удалось применить нативный выбор'),
-          findsNothing,
+          current.isDisplayedIntentCurrent(current.view.displayedIntent),
+          true,
         );
-        if (replace) {
-          expect(
-            replacement.isDisplayedIntentCurrent(
-              replacement.view.displayedIntent,
-            ),
-            true,
-          );
-        }
         expect(
-          await tester.runAsync(
-            () => f.runtime.authorization.prepare(
-              supportSessionId: NativeFixture.id,
-              use: SupportPermissionUse.modelContext,
-              sources: [source],
-            ),
+          await f.runtime.authorization.prepare(
+            supportSessionId: NativeFixture.id,
+            use: SupportPermissionUse.modelContext,
+            sources: [source],
           ),
           replace ? isNull : isNotNull,
         );

@@ -96,7 +96,8 @@ void main() {
       expect(tester.widget<TextField>(_input()).controller!.text, '1');
       expect(
         _settings(await _saved(tester, f, GuidanceScreenFixture.other)),
-        other,
+        {...other, 'maxTokens': 1},
+        reason: 'The other session reads the same global output limit.',
       );
       expect((await f.saved(tester)).grants, isEmpty);
       expect(f.runtime.recipientConfirmed, isFalse);

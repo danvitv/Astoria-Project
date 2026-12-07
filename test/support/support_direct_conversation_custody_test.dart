@@ -23,10 +23,11 @@ void main() {
         () => f.adapterCreated.future,
         label: 'original quiet direct adapter',
       );
-      await f.action(tester, () async {
+      await f.action(tester, () {
         directDraft(tester).text = 'Quiet direct question';
-        await tester.tap(find.byKey(directSend));
       });
+      await tester.pump();
+      await f.action(tester, () => tester.tap(find.byKey(directSend)));
       final adapter = await f.finish(tester, created);
       final listening = await f.signal(
         tester,
@@ -69,10 +70,11 @@ void main() {
             }
           };
         });
-        await f.action(tester, () async {
+        await f.action(tester, () {
           directDraft(tester).text = 'Original exact direct USER';
-          await tester.tap(find.byKey(directSend));
         });
+        await tester.pump();
+        await f.action(tester, () => tester.tap(find.byKey(directSend)));
         await f.finish(tester, entered);
         await tester.pump();
         final finished = await f.signal(tester, () {

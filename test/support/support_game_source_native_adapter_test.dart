@@ -29,9 +29,12 @@ void main() {
         );
         final review = (await controller.prepareReview())!;
         final displayed = controller.view.displayedIntent;
+        final hold = m.holdBeforeWire();
         final emitter = m.emitter();
         final send = m.send(from: emitter);
         final preview = await m.preview(send);
+        await m.waitForWireHold(send, hold);
+        expect(preview.gameMessages, 1);
         final epoch = runtime.epoch, owner = runtime.writeOwner;
         final context = runtime.recipientContext;
         final recipient = runtime.recipient;
@@ -71,11 +74,16 @@ void main() {
           ),
           isFalse,
         );
+        hold.release();
         expect((await send.finished).saved, isTrue);
+        await m.workspace.refresh();
+        final freshHold = m.holdBeforeWire();
         final fresh = m.send();
         final next = await m.preview(fresh);
+        await m.waitForWireHold(fresh, freshHold);
         expect(next.isCurrent, isTrue);
         fresh.stop();
+        freshHold.release();
         await fresh.finished;
         expect(m.adapters, isEmpty);
       });
@@ -86,8 +94,11 @@ void main() {
     test('unrelated $kind leaves same emitted request usable', () async {
       await GameSourceNativeFixture().run((f) async {
         await f.seedGame();
+        final hold = f.model.holdBeforeWire();
         final send = f.model.send();
         final preview = await f.model.preview(send);
+        await f.model.waitForWireHold(send, hold);
+        expect(preview.gameMessages, 1);
         final epoch = f.runtime.epoch;
         final settle = f.begin(
           sessionId: kind == 'session'
@@ -98,8 +109,8 @@ void main() {
         expect(f.runtime.pending, 0);
         expect(f.runtime.epoch, epoch);
         expect(preview.isCurrent, isTrue);
-        final approval = send.approve(preview)!;
-        final result = await send.dispatch(approval);
+        hold.release();
+        final result = await send.finished;
         expect(result.saved, isTrue);
         expect(f.model.adapters.single.fetches, 1);
         settle();
@@ -150,7 +161,7 @@ void main() {
         final send = f.model.send();
         final preview = await f.model.preview(send);
         expect(preview.gameMessages, 0);
-        expect((await send.dispatch(send.approve(preview)!)).saved, isTrue);
+        expect((await send.finished).saved, isTrue);
         settle();
         expect(f.runtime.pending, 0);
         expect(f.model.adapters.single.fetches, 1);
@@ -174,6 +185,13 @@ void main() {
         );
         // Policy exists before the runtime: no native/model owner was evaluated.
         final permissions = m.container.read(supportPermissionStoreProvider);
+        expect(
+          await permissions.initializeGlobalFromNative(
+            ModelProviderFixture.session,
+            isCurrent: () => true,
+          ),
+          isNotNull,
+        );
         await permissions.selectScopeFromNative(
           ModelProviderFixture.session,
           SupportPermissionScope(
@@ -243,8 +261,10 @@ void main() {
           await f.seedGame();
           final m = f.model;
           final oldRuntime = f.runtime, oldRegistry = f.registry;
+          final hold = m.holdBeforeWire();
           final send = m.send();
           final preview = await m.preview(send);
+          await m.waitForWireHold(send, hold);
           final settle = f.begin();
           switch (replacement) {
             case 'registry':
@@ -262,6 +282,7 @@ void main() {
           expect(preview.isCurrent, isFalse);
           expect(send.approve(preview), isNull);
           settle();
+          hold.release();
           expect((await send.finished).saved, isTrue);
           if (replacement == 'registry' || replacement == 'runtime') {
             expect(oldRuntime.alive, isFalse);
@@ -404,7 +425,13 @@ void main() {
           SupportPermission.readGameData,
           false,
         );
-        await barrier.entered.future;
+        await Future.any([
+          barrier.entered.future,
+          first.then<void>(
+            (saved) =>
+                fail('Grant finished before permission encryption: $saved'),
+          ),
+        ]);
         final settle = f.begin(messageIds: {'source-excluded'});
         final second = controller.setGrant(
           review,

@@ -6,7 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 String _methodBody(String source, String signature) {
   final start = source.indexOf(signature);
   expect(start, greaterThan(-1), reason: 'missing $signature');
-  final open = source.indexOf('{', start);
+  final asyncStart = source.indexOf('async {', start);
+  expect(asyncStart, greaterThanOrEqualTo(start), reason: 'missing body');
+  final open = asyncStart + 'async '.length;
   var depth = 0;
   for (var i = open; i < source.length; i++) {
     if (source[i] == '{') depth++;
@@ -33,31 +35,36 @@ void main() {
   test('a sync pull drops both in-memory chat layers', () {
     final refresh = _methodBody(
       controller(),
-      'Future<void> refreshDataProvidersAfterPull()',
+      'Future<void> refreshDataProvidersAfterPull(',
     );
     expect(refresh, contains('ChatSessionService.clearCache()'));
     expect(refresh, contains('invalidate(chatProvider, asReload: true)'));
   });
 
   test('every manual sync that pulls runs the refresh', () {
-    // A pull the reader triggered by hand is the path the report came from, so
-    // 'pull' and 'full' both have to reach it; 'push' sends and changes
-    // nothing locally.
+    // Both pull-capable modes share the same post-operation publication. A
+    // push can reach it only when its preflight detects a conflict.
     final doSync = _methodBody(
       controller(),
       "Future<String?> doSync(String mode)",
     );
-    for (final mode in ["case 'pull':", "case 'full':"]) {
-      final start = doSync.indexOf(mode);
-      expect(start, greaterThan(-1), reason: 'missing $mode');
-      final next = doSync.indexOf("case '", start + mode.length);
-      final branch = doSync.substring(start, next == -1 ? doSync.length : next);
-      expect(
-        branch,
-        contains('refreshDataProvidersAfterPull()'),
-        reason: '$mode pulls but never refreshes',
-      );
-    }
+    expect(
+      doSync,
+      matches(RegExp(r"case 'pull':\s*pending = owned\.fullPull\(")),
+    );
+    expect(
+      doSync,
+      matches(RegExp(r"case 'full':\s*pending = owned\.fullSync\(")),
+    );
+    expect(
+      doSync,
+      matches(
+        RegExp(
+          r"await pending;[\s\S]*?if \(mode != 'push' \|\| owned\.status == SyncStatus\.conflict\)\s*\{\s*"
+          r'await refreshDataProvidersAfterPull\(isCurrent: current\);',
+        ),
+      ),
+    );
   });
 
   test('the pull still writes chat sessions behind those layers', () {
@@ -66,6 +73,7 @@ void main() {
     final engine = File(
       'lib/features/cloud_sync/services/sync_engine.dart',
     ).readAsStringSync();
-    expect(engine, contains('_chatRepo.put(ChatSession.fromJson('));
+    expect(engine, contains('final session = ChatSession.fromJson(data);'));
+    expect(engine, contains('_chatRepo.put(session)'));
   });
 }

@@ -70,10 +70,9 @@ void main() {
         () => directTerminal(f),
         label: 'direct origin refusal',
       );
-      await f.action(tester, () async {
-        directDraft(tester).text = 'Next direct question';
-        await tester.tap(find.byKey(directSend));
-      });
+      directDraft(tester).text = 'Next direct question';
+      await tester.pump();
+      await f.action(tester, () => tester.tap(find.byKey(directSend)));
       final result = await f.finish(tester, terminal);
       expect(result.accepted, isTrue);
       expect(result.reason, SupportModelRefusal.lineageUnavailable);

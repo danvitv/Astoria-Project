@@ -25,13 +25,17 @@ void sessionModelTest(
       attempts.add(boundary);
       throw StateError('Outside synthetic session-model boundary');
     }
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final previous = messenger.allMessagesHandler;
-    messenger.allMessagesHandler = (channel, handler, message) => block('native $channel');
+    messenger.allMessagesHandler = (channel, handler, message) =>
+        block('native $channel');
     try {
       await HttpOverrides.runZoned(
         () => IOOverrides.runZoned(
-          () => ModelProviderFixture().run(body),
+          // Explicit history extents belong to the legacy scoped policy.
+          () => ModelProviderFixture(legacyPermissions: true).run(body),
           createFile: (_) => block('file/default database'),
           createDirectory: (_) => block('directory/default database'),
           createLink: (_) => block('link'),
@@ -52,9 +56,23 @@ const sessionModelFutureBody = 'SYNTHETIC_WHOLE_GAME_FUTURE_642';
 const sessionModelHiddenBody = 'SYNTHETIC_WHOLE_GAME_HIDDEN_199';
 
 extension SessionModelSourceFixture on ModelProviderFixture {
-  /// The base fixture intentionally seeds a legacy unknown assistant. Each test
-  /// explicitly decides whether to retain it; no production backfill is made.
+  /// Remove the shared fixture's excluded SYSTEM row for an empty source.
   Future<void> readableOwnHistory() => repo.deleteMessage('old-excluded');
+
+  Future<void> seedReplyWithoutProvenance() async {
+    await readableOwnHistory();
+    await repo.putMessage(
+      const SupportMessage(
+        id: 'old-excluded',
+        sessionId: ModelProviderFixture.session,
+        role: 'assistant',
+        body: ModelProviderFixture.excluded,
+        runId: 'legacy-model-run',
+        createdAt: 2,
+      ),
+    );
+    await workspace.refresh();
+  }
 
   Future<void> wholeScope({
     bool own = false,
@@ -81,34 +99,60 @@ extension SessionModelSourceFixture on ModelProviderFixture {
   );
 
   Future<void> seedWholeGame() async {
-    await db.into(db.characters).insert(CharactersCompanion.insert(
-      charId: 'session-model-character', name: 'Synthetic',
-    ));
-    await db.into(db.chatSessions).insert(ChatSessionsCompanion.insert(
-      sessionId: sessionModelGame,
-      characterId: 'session-model-character',
-      sessionIndex: 0,
-      messagesJson: jsonEncode([
-        {'id': 'game-old', 'role': 'user', 'content': sessionModelGameBody,
-         'timestamp': 1, 'reasoning': sessionModelHiddenBody},
-        {'id': 'game-hidden', 'role': 'assistant', 'content': sessionModelHiddenBody,
-         'timestamp': 2, 'isHidden': true},
-      ]),
-    ));
+    await db
+        .into(db.characters)
+        .insert(
+          CharactersCompanion.insert(
+            charId: 'session-model-character',
+            name: 'Synthetic',
+          ),
+        );
+    await db
+        .into(db.chatSessions)
+        .insert(
+          ChatSessionsCompanion.insert(
+            sessionId: sessionModelGame,
+            characterId: 'session-model-character',
+            sessionIndex: 0,
+            messagesJson: jsonEncode([
+              {
+                'id': 'game-old',
+                'role': 'user',
+                'content': sessionModelGameBody,
+                'timestamp': 1,
+                'reasoning': sessionModelHiddenBody,
+              },
+              {
+                'id': 'game-hidden',
+                'role': 'assistant',
+                'content': sessionModelHiddenBody,
+                'timestamp': 2,
+                'isHidden': true,
+              },
+            ]),
+          ),
+        );
   }
 
   Future<void> replaceWholeGame(List<Object?> messages) =>
-    (db.update(db.chatSessions)..where((t) => t.sessionId.equals(sessionModelGame)))
-      .write(ChatSessionsCompanion(messagesJson: Value(jsonEncode(messages))));
+      (db.update(
+        db.chatSessions,
+      )..where((t) => t.sessionId.equals(sessionModelGame))).write(
+        ChatSessionsCompanion(messagesJson: Value(jsonEncode(messages))),
+      );
 
   Future<SupportModelProvenance> recipeFor(String reply) async {
-    final block = await repo.getContextBlockById('support.reply_provenance:$reply');
+    final block = await repo.getContextBlockById(
+      'support.reply_provenance:$reply',
+    );
     expect(block, isNotNull);
     expect(block!.isActive, isFalse);
     expect(block.startMessageId, reply);
     expect(block.endMessageId, reply);
     expect(block.summary, isEmpty);
-    final decoded = SupportModelProvenanceCodec.decodeFromEncryptedStorage(block.protectedFactsJson);
+    final decoded = SupportModelProvenanceCodec.decodeFromEncryptedStorage(
+      block.protectedFactsJson,
+    );
     expect(decoded.isValid, isTrue);
     return decoded.recipe!;
   }
@@ -116,33 +160,55 @@ extension SessionModelSourceFixture on ModelProviderFixture {
   Future<void> seedGameDerived({String originGame = sessionModelGame}) async {
     final user = await repo.appendCurrentUser(
       message: const SupportMessage(
-        id: 'derived-user', sessionId: ModelProviderFixture.session,
-        role: 'user', body: 'Synthetic earlier question', runId: 'derived-run',
+        id: 'derived-user',
+        sessionId: ModelProviderFixture.session,
+        role: 'user',
+        body: 'Synthetic earlier question',
+        runId: 'derived-run',
         createdAt: 3,
       ),
       isCurrent: () => true,
     );
     final recipe = SupportModelProvenance(
       supportSessionId: ModelProviderFixture.session,
-      replyMessageId: 'derived-reply', runId: 'derived-run',
+      replyMessageId: 'derived-reply',
+      runId: 'derived-run',
       currentUserMessageId: 'derived-user',
-      originalRanges: [SupportModelSourceRange(
-        domain: SupportModelSourceDomain.game, sessionId: originGame,
-        orderedMessageIds: ['game-old'],
-      )], directReplies: const [],
+      originalRanges: [
+        SupportModelSourceRange(
+          domain: SupportModelSourceDomain.game,
+          sessionId: originGame,
+          orderedMessageIds: ['game-old'],
+        ),
+      ],
+      directReplies: const [],
     );
     final reservation = await repo.reserveOrderedReply(
       message: const SupportMessage(
-        id: 'derived-reply', sessionId: ModelProviderFixture.session,
-        role: 'assistant', body: '', runId: 'derived-run', status: 'preparing',
+        id: 'derived-reply',
+        sessionId: ModelProviderFixture.session,
+        role: 'assistant',
+        body: '',
+        runId: 'derived-run',
+        status: 'preparing',
         createdAt: 4,
       ),
       originatingUser: user!,
-      provenanceJson: SupportModelProvenanceCodec.encodeForEncryptedStorage(recipe),
+      provenanceJson: SupportModelProvenanceCodec.encodeForEncryptedStorage(
+        recipe,
+      ),
       isCurrent: () => true,
     );
     expect(reservation, isNotNull);
-    expect(await repo.settleReply(expected: reservation!, status: 'complete',
-      body: 'Synthetic game-derived answer', isCurrent: () => true), isNotNull);
+    expect(
+      await repo.settleReply(
+        expected: reservation!,
+        status: 'complete',
+        body: 'Synthetic game-derived answer',
+        isCurrent: () => true,
+      ),
+      isNotNull,
+    );
+    await workspace.refresh();
   }
 }

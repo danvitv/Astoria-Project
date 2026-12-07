@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_native_view.dart';
@@ -56,12 +55,20 @@ void main() {
     SupportPermission.confirmedSettingsChanges,
   ]) {
     themeProviderTest('actual native denial of ${right.name}', (f) async {
+      final retained = f.emit()!;
+      final observed = (await retained.observe())!;
+      final choice = retained.installed(observed)!.choices.last;
+      final approvalReview = (await retained.prepareApply(choice))!;
       final review = (await f.controller.prepareReview(
         resolveRecipient: false,
       ))!;
       expect(await f.controller.setGrant(review, right, false), isTrue);
+      expect(retained.confirm(approvalReview), isNull);
       if (right == SupportPermission.readSafeSettings) {
         final reads = f.harness.store.freshReads;
+        expect(choice.value, isNull);
+        expect(retained.installed(observed), isNull);
+        expect(retained.preview(approvalReview), isNull);
         expect(f.emit(), isNull);
         expect(f.harness.store.freshReads, reads);
       } else {
@@ -134,7 +141,7 @@ void main() {
     },
   );
   themeProviderTest(
-    'retained labels reproject coordinator change; approval not renewed',
+    'coordinator change retires original displayed labels and final review',
     (f) async {
       const label = 'SYNTHETIC_PROVIDER_THEME_LABEL';
       await f.harness.notifier.importPreset(
@@ -148,26 +155,20 @@ void main() {
           .singleWhere((c) => c.value!.id == 'b');
       final review = (await intent.prepareApply(choice))!;
       expect(choice.value!.name, label);
+      expect(intent.preview(review)!.after.name, label);
       final signals = f.presentations.length;
       f.redaction.registerSecret(label);
-      expect(choice.value!.name, SecretRedactor.removed);
-      expect(intent.preview(review)!.after.name, SecretRedactor.removed);
+      await f.container.pump();
+      final statements = f.sql.statements.length;
+      final reads = f.harness.store.freshReads;
       expect(f.presentations.length, greaterThan(signals));
-      expect(intent.confirm(review), isNull);
-      final revoke = (await f.controller.prepareReview(
-        resolveRecipient: false,
-      ))!;
-      expect(
-        await f.controller.setGrant(
-          revoke,
-          SupportPermission.readSafeSettings,
-          false,
-        ),
-        isTrue,
-      );
       expect(choice.value, isNull);
       expect(intent.installed(observation), isNull);
       expect(intent.preview(review), isNull);
+      expect(intent.confirm(review), isNull);
+      expect(f.sql.statements.length, statements);
+      expect(f.harness.store.freshReads, reads);
+      expect(f.harness.store.checkedWrites, isEmpty);
     },
   );
   themeProviderTest(

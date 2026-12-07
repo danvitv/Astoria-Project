@@ -23,6 +23,7 @@ void toolLoopWidgetTest(
   String name,
   Future<void> Function(WidgetTester, ToolLoopScreenFixture) body, {
   bool nativeSourceFile = false,
+  bool pumpNativeTeardown = false,
 }) {
   testWidgets(name, (tester) async {
     final isolation = ModelProviderIsolation();
@@ -113,9 +114,9 @@ void toolLoopWidgetTest(
         // Create only this fixture's synthetic file BEFORE the original DB/ROOT
         // and before the IO tripwire zone. It is never replacement authority.
         await _real(tester, () async {
-          ownedDirectory = await Directory(
-            r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-          ).createTemp('rewrite-native-original-');
+          ownedDirectory = await Directory.systemTemp.createTemp(
+            'rewrite-native-original-',
+          );
           originalFile = File('${ownedDirectory!.path}/original.db').absolute;
           originalConnection = sqlite.sqlite3.open(originalFile!.path);
           originalConnection!.execute('PRAGMA busy_timeout = 0');
@@ -152,14 +153,20 @@ void toolLoopWidgetTest(
               await tester.pump();
               final original = fixture;
               if (original != null) {
-                if (nativeSourceFile) {
+                if (nativeSourceFile || pumpNativeTeardown) {
                   // Issue the SAME original close in real async, then pump its
                   // original fake-zone continuations with the existing join.
+                  // Drift can wait for zero-delay stream cleanup timers that
+                  // were armed by the widget-zone unmount above.
                   final closing = await _real(
                     tester,
                     () async => (future: original.core.close()),
                   );
-                  await original.join(tester, closing.future);
+                  await original.join(
+                    tester,
+                    closing.future,
+                    pumpDuration: pumpNativeTeardown ? Duration.zero : null,
+                  );
                 } else {
                   await _real(tester, original.core.close);
                 }
@@ -269,7 +276,12 @@ final class ToolLoopScreenFixture {
   );
 
   /// Bounded join of ORIGINAL signals. The fake clock never fabricates an answer.
-  Future<T> join<T>(WidgetTester tester, Future<T> original) async {
+  /// A zero pump duration also runs due fake timers without advancing time.
+  Future<T> join<T>(
+    WidgetTester tester,
+    Future<T> original, {
+    Duration? pumpDuration,
+  }) async {
     var done = false;
     late T value;
     Object? failure;
@@ -288,7 +300,7 @@ final class ToolLoopScreenFixture {
       ),
     );
     for (var turn = 0; turn < 1024 && !done; turn++) {
-      await tester.pump();
+      await tester.pump(pumpDuration);
       await _real(tester, () => Future<void>.delayed(Duration.zero));
     }
     if (!done) {

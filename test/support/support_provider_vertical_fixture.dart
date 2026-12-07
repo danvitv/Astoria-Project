@@ -40,18 +40,21 @@ final class ProviderVerticalFixture {
   SupportNativeConsentController get controller =>
       container.read(supportNativeConsentControllerProvider);
 
-  Future<void> initialize({bool permissions = true}) async {
+  Future<void> initialize({
+    bool permissions = true,
+    bool legacyScoped = false,
+  }) async {
     await backing.seed();
-    final store = SupportPermissionStore(backing.support);
-    await store.selectScopeFromNative(
-      ProviderActionFixture.sessionId,
-      SupportPermissionScope(
-        selectionRevision: 1,
-        safeCategories: const [SupportSafeCategory.connections],
-      ),
-      isCurrent: () => true,
-    );
     if (permissions) {
+      final store = SupportPermissionStore(backing.support);
+      await store.selectScopeFromNative(
+        ProviderActionFixture.sessionId,
+        SupportPermissionScope(
+          selectionRevision: 1,
+          safeCategories: const [SupportSafeCategory.connections],
+        ),
+        isCurrent: () => true,
+      );
       for (final right in [
         SupportPermission.readSafeSettings,
         SupportPermission.confirmedSettingsChanges,
@@ -72,6 +75,12 @@ final class ProviderVerticalFixture {
         credentialVaultProvider.overrideWithValue(backing.vault),
         secretRedactionCoordinatorProvider.overrideWithValue(backing.redaction),
         sharedPreferencesProvider.overrideWith((ref) async => prefs),
+        // Keep real persisted policy checks, but skip global migration in tests
+        // specifically exercising the legacy native provider sheet.
+        if (legacyScoped)
+          supportPermissionStoreProvider.overrideWith(
+            (ref) => SupportPermissionStore(ref.watch(supportRepoProvider)),
+          ),
         nativeProviderAdapterFactoryProvider.overrideWithValue(
           () => ProviderVerticalAdapter(requests),
         ),

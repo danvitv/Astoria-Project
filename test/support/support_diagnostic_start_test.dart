@@ -62,12 +62,14 @@ void main() {
         final draft = tester
             .widget<SupportComposerBar>(find.byType(SupportComposerBar))
             .controller;
-        await f.action(tester, () async {
-          draft.text = question;
-          await tester.tap(
+        draft.text = question;
+        await tester.pump();
+        await f.action(
+          tester,
+          () => tester.tap(
             find.byKey(const ValueKey('support_composer_send_btn')),
-          );
-        });
+          ),
+        );
         final result = await f.finish(tester, finished);
         await tester.pumpAndSettle();
         expect(result.accepted, isTrue);

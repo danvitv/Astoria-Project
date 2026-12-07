@@ -1,14 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/support_assistant_screen.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_action_strip.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_guidance_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_entry.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_sheet.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_report_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_settings_panel.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_theme_entry.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_theme_sheet.dart';
+import 'package:glaze_flutter/shared/shell/desktop/desktop_shell.dart';
 import 'package:glaze_flutter/shared/widgets/sheet_view.dart';
 
 import 'helpers/support_desktop_shell_fixture.dart';
@@ -46,6 +50,64 @@ Future<void> reveal(WidgetTester tester, String target, String list) async {
   await tester.pumpAndSettle();
 }
 
+// Real support screen and GoRouter pushes. The two settings destinations are
+// observation points so this test can isolate the passive handoff from the
+// destination screens' own startup work.
+GoRouter _mobileRouter() => GoRouter(
+  initialLocation: '/support',
+  routes: [
+    ShellRoute(
+      builder: (_, _, child) => DesktopShell(child: child),
+      routes: [
+        GoRoute(
+          path: '/support',
+          builder: (_, _) => const SupportAssistantScreen(),
+        ),
+      ],
+    ),
+    for (final path in ['/menu/themes', '/tools/api'])
+      GoRoute(
+        path: path,
+        builder: (_, _) => Scaffold(
+          key: ValueKey(path),
+          appBar: AppBar(leading: const BackButton()),
+        ),
+      ),
+  ],
+);
+
+Future<void> _visitSettingsRoute(
+  WidgetTester tester, {
+  required String action,
+  required String path,
+}) async {
+  await reveal(tester, action, 'support_bottom_actions');
+  final tile = key(action);
+  contained(tester, tile, tester.getRect(key('support_action_drawer')));
+  await tester.tap(tile);
+  await tester.pumpAndSettle();
+  final destination = key(path);
+  expect(destination, findsOneWidget);
+  final context = tester.element(destination);
+  expect(GoRouterState.of(context).uri.path, path);
+  expect(ModalRoute.of(context)!.isCurrent, isTrue);
+  expect(find.byType(SupportThemeSheet), findsNothing);
+  expect(find.byType(SupportProviderSheet), findsNothing);
+  expect(
+    tester.widget<SupportActionTile>(key(action, skipOffstage: false)).selected,
+    isTrue,
+  );
+  final back = find.descendant(
+    of: destination,
+    matching: find.byType(BackButton),
+  );
+  expect(back.hitTestable(), findsOneWidget);
+  await tester.tap(back);
+  await tester.pumpAndSettle();
+  expect(destination, findsNothing);
+  expect(tester.widget<SupportActionTile>(tile).selected, isFalse);
+}
+
 void main() {
   setUpAll(initializeNativeWidgetLocalization);
   for (final width in [320.0, 390.0]) {
@@ -62,7 +124,7 @@ void main() {
           final fixture = SupportDesktopShellFixture();
           await fixture.initialize(const {});
           addTearDown(fixture.dispose);
-          final router = testGoRouterShellRoute();
+          final router = _mobileRouter();
           addTearDown(router.dispose);
           await tester.pumpWidget(
             fixture.app(router, textScale: 1.6, brightness: brightness),
@@ -104,46 +166,30 @@ void main() {
             ),
             findsNothing,
           );
-          contained(
+          // With no legacy pregrants, both drawer entries hand off passively.
+          await _visitSettingsRoute(
             tester,
-            key('support_theme_open'),
-            tester.getRect(key('support_action_drawer')),
+            action: 'support_theme_open',
+            path: '/menu/themes',
           );
-          await tester.tap(key('support_theme_open'));
-          await tester.pumpAndSettle();
-          // The actual default-OFF entry opens only its passive prerequisite sheet.
-          expect(find.byType(SheetView), findsOneWidget);
-          expect(
-            tester
-                .widget<SupportActionTile>(
-                  key('support_theme_open', skipOffstage: false),
-                )
-                .selected,
-            isTrue,
+          await _visitSettingsRoute(
+            tester,
+            action: 'support_provider_open',
+            path: '/tools/api',
           );
-          await tester.tap(find.byIcon(Icons.arrow_back));
-          await tester.pumpAndSettle();
-          await tester.tap(key('support_provider_open'));
-          await tester.pumpAndSettle();
-          expect(
-            tester
-                .widget<SupportProviderSheet>(find.byType(SupportProviderSheet))
-                .controller,
-            isNull,
-          );
-          await tester.tap(key('support_provider_cancel'));
-          await tester.pumpAndSettle();
           await reveal(
             tester,
             'support_panel_report_action',
             'support_bottom_actions',
           );
-          expect(
-            tester
-                .widget<SupportActionTile>(key('support_panel_report_action'))
-                .onTap,
-            isNull,
+          final report = key('support_panel_report_action');
+          contained(
+            tester,
+            report,
+            tester.getRect(key('support_action_drawer')),
           );
+          expect(tester.widget<SupportActionTile>(report).onTap, isNotNull);
+          expect(find.byType(SupportReportSheet), findsNothing);
           await tester.tap(key('support_drawer_close'));
           await tester.pumpAndSettle();
           await tester.tap(key('support_drawer_toggle'));
@@ -204,15 +250,22 @@ void main() {
           expect(find.byType(SupportSettingsPanel), findsOneWidget);
           await reveal(
             tester,
-            'support_privacy_group',
+            'support_application_data_switch',
             'support_settings_scroll',
           );
           contained(
             tester,
-            key('support_privacy_group'),
+            key('support_application_data_switch'),
             tester.getRect(find.byType(SheetView)),
+            // This passive shell fixture does not load a consent policy.
+            hit: false,
           );
-          await tester.tap(find.byIcon(Icons.arrow_back));
+          await tester.tap(
+            find.descendant(
+              of: find.byType(SheetView),
+              matching: find.byIcon(Icons.arrow_back),
+            ),
+          );
           await tester.pumpAndSettle();
           expect(tester.state(screen), same(original));
           expect(router.routeInformationProvider.value.uri.path, '/support');

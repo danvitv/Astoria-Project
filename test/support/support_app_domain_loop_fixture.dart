@@ -41,6 +41,7 @@ void domainLoopTest(
   String name,
   Future<void> Function(WidgetTester, DomainLoopFixture) body, {
   bool nativeSourceFile = false,
+  bool pumpNativeTeardown = false,
 }) {
   toolLoopWidgetTest(name, (tester, screen) async {
     final f = DomainLoopFixture(screen);
@@ -59,16 +60,27 @@ void domainLoopTest(
       screen.core.native.primitive.afterEncrypt = null;
       screen.core.native.storage.beforeRead = null;
       screen.core.native.storage.beforeWrite = null;
-      await configurationAction(tester, () async {
+      Future<void> settleQueues() async {
         final owners = screen.core.container.read(
           chatNativeOwnerRegistryProvider,
         );
         for (final owner in owners.loaded) {
           await owner.queue.settle();
         }
-      });
+      }
+
+      if (pumpNativeTeardown) {
+        // A queue can finish via continuations registered by the mounted UI.
+        final (settlement,) = await configurationAction(
+          tester,
+          () => (settleQueues(),),
+        );
+        await screen.join(tester, settlement, pumpDuration: Duration.zero);
+      } else {
+        await configurationAction(tester, settleQueues);
+      }
     }
-  }, nativeSourceFile: nativeSourceFile);
+  }, nativeSourceFile: nativeSourceFile, pumpNativeTeardown: pumpNativeTeardown);
 }
 
 final class DomainLoopFixture {

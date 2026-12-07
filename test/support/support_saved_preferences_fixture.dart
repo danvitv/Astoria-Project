@@ -32,6 +32,45 @@ const preferenceNeedles = {
   'savedGlobalVariables': 'global variable needle',
 };
 
+const savedMemoryLabel = 'Saved global Memory preferences and prompts';
+const savedPipelineLabel = 'Saved global pipeline settings';
+
+Map<String, Object?> preferencesCatalogPage(
+  AutomaticSourcesFixture f, {
+  String? after,
+}) {
+  final cursor = after == null ? null : f.result(after)['data']['nextCursor'];
+  if (after != null) {
+    expect(cursor, isA<String>().having((s) => s, 'cursor', isNotEmpty));
+  }
+  return AutomaticSourcesFixture.calls([
+    (
+      after == null ? 'list' : 'next',
+      'astoria_sources_list',
+      {'domain': 'applicationData', if (after != null) 'cursor': cursor},
+    ),
+  ]);
+}
+
+String issuedPreferencesSource(
+  AutomaticSourcesFixture f,
+  String catalog,
+  String label,
+) {
+  final result = f.result(catalog);
+  expect(result['ok'], isTrue, reason: jsonEncode(result));
+  final pieces = result['data']['pieces'] as List;
+  final matches = pieces.where((piece) => piece['label'] == label);
+  expect(
+    matches,
+    hasLength(1),
+    reason: 'Expected one catalog entry for $label',
+  );
+  final source = matches.single['source'];
+  expect(source, isA<String>().having((s) => s, 'source', isNotEmpty));
+  return source as String;
+}
+
 Map<String, Object> syntheticSavedPreferences() => {
   'memorySettings': jsonEncode({
     'enabled': false,

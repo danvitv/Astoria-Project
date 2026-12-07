@@ -29,9 +29,12 @@ void main() {
       final tools = (f.wire.single['tools'] as List)
           .cast<Map<dynamic, dynamic>>();
       expect(
-        tools.length,
-        45,
-      ); // Original actions plus two consent-bound sources.
+        tools.map((t) => (t['function'] as Map)['name']),
+        unorderedEquals([
+          SupportBackupNativeFileHost.action,
+          ...SupportSourceToolNames.all,
+        ]),
+      ); // Overflow publishes only the requested backup family plus Source4.
       final definition =
           tools.singleWhere(
                 (t) =>

@@ -472,6 +472,7 @@ void main() {
           ),
         );
         await f.action(tester, () {
+          f.sql.statements.clear();
           f.db.afterCommit = checkpoint.afterCommit;
           f.sql.event = checkpoint.sqlEvent;
         });
@@ -483,6 +484,10 @@ void main() {
         await _decide(tester, f, confirmed: true);
         await f.finish(tester, entered);
         expect(checkpoint.committed, isTrue);
+        expect(checkpoint.commits, 1);
+        // The global settings lookup in each later refresh also opens a
+        // transaction. The post-commit hook here belongs to the original delete.
+        await f.action(tester, () => f.db.afterCommit = null);
         await f.action(
           tester,
           () => originalWorkspace.selectSession(ThemeScreenFixture.other),
@@ -500,7 +505,12 @@ void main() {
         expect(find.text('support_theme_delete_done'), findsNothing);
         expect(find.text('support_theme_delete_blocked'), findsNothing);
         expect(find.text('support_theme_delete_unavailable'), findsNothing);
-        expect(checkpoint.commits, 1);
+        expect(
+          f.sql.statements.where(
+            (s) => RegExp(r'^DELETE FROM "?support_sessions"?\b').hasMatch(s),
+          ),
+          hasLength(1),
+        );
         expect(checkpoint.failures, 1);
         expect(
           checkpoint.reloadQueries,
@@ -508,10 +518,7 @@ void main() {
           reason:
               'One failed delete reload, selectSession refresh, and ONE explicit FIFO join read.',
         );
-        await f.action(tester, () {
-          f.db.afterCommit = null;
-          f.sql.event = null;
-        });
+        await f.action(tester, () => f.sql.event = null);
         expect(
           await f.action(
             tester,

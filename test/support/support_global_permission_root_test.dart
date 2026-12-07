@@ -136,6 +136,7 @@ void main() {
           find.byType(TextField).first,
           'Use current Astoria settings.',
         );
+        await tester.pump();
         await configurationAction(
           tester,
           () => tester.tap(

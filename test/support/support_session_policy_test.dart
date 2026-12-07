@@ -41,7 +41,10 @@ void main() {
       'session': p.supportSessionId,
       'identity': p.policyIdentity,
       'revision': p.revision,
-      'grants': {for (final r in SupportPermission.values) r.name: false},
+      'grants': {
+        for (final r in SupportPermission.values)
+          if (r != SupportPermission.readApplicationData) r.name: false,
+      },
       'scope': {
         'revision': 1,
         'gameSession': SessionConsentFixture.game,

@@ -8,6 +8,7 @@ import 'package:glaze_flutter/core/state/connection_revision_provider.dart';
 import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
+import 'package:glaze_flutter/features/support_assistant/state/support_data_consent_admission.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_dependencies.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_catalog_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
@@ -53,6 +54,7 @@ final class GuidanceScreenIsolation extends ProviderObserver {
       supportModelWorkspaceBindingProvider,
       supportWorkspaceProvider,
       supportConnectionsProvider,
+      supportDataConsentAdmissionProvider,
       appSettingsProvider,
       themeProvider,
       themeProvider.notifier,
@@ -158,6 +160,17 @@ final class GuidanceScreenIsolation extends ProviderObserver {
       // The fixture drives the two event queues and drains original jobs BEFORE
       // returning here. Never await an empty fake-zone Future.wait after REAL.
       try {
+        // A send's response and the messenger's bookkeeping can settle on
+        // different queues after the final frame. Keep the guard installed
+        // while allowing those original continuations to complete.
+        for (
+          var turn = 0;
+          turn < 16 && messenger.pendingMessageCount != 0;
+          turn++
+        ) {
+          await tester.pump();
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }
         expect(messenger.pendingMessageCount, 0);
         expect(
           attempts,

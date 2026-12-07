@@ -99,6 +99,10 @@ final class NativeObserverFixture {
     );
     await api.put(original);
     final permissions = container.read(supportPermissionStoreProvider);
+    expectSeed(
+      await permissions.initializeGlobalFromNative(id, isCurrent: () => true) !=
+          null,
+    );
     await permissions.selectScopeFromNative(
       id,
       SupportPermissionScope(

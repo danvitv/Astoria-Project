@@ -275,10 +275,21 @@ final class ThemeConsentSql extends QueryInterceptor {
       final lower = statement.toLowerCase();
       final history =
           lower.contains('chat_sessions') || lower.contains('support_messages');
+      // The exact-target storage CTE expands its internal metadata, while the
+      // outer SELECT and returned rows must still pass the metadata-only guard.
+      final projection =
+          args.length == 1 &&
+              args.single == 'synthetic-game' &&
+              lower.contains('where session.session_id = ?') &&
+              (lower.contains('end as stored_message_count') ||
+                  lower.contains('as source_status') ||
+                  lower.contains('from entries order by native_order asc'))
+          ? lower.replaceFirst('select metadata.*,', '')
+          : lower;
       if (lower.contains('api_configs') ||
           (history && metadataAllowed?.call() != true) ||
           (history &&
-              (RegExp(r'\bselect\s+(?:\w+\.)?\*').hasMatch(lower) ||
+              (RegExp(r'\bselect\s+(?:\w+\.)?\*').hasMatch(projection) ||
                   RegExp(
                     r'\b(body|body_ciphertext|cards_json|cards_ciphertext|description|extensions_json|session_vars_json|authors_note_json)\b',
                   ).hasMatch(lower)))) {
@@ -287,11 +298,22 @@ final class ThemeConsentSql extends QueryInterceptor {
       if (lower.contains('support_context_blocks') &&
           !args.contains(
             ThemeConsentFixture.codec.idFor(ThemeConsentFixture.id),
-          )) {
+          ) &&
+          !(args.length == 1 &&
+              args.single == SupportPermissionCodec.globalId)) {
         _block!('unselected/settings context SQL read');
       }
     }
     final result = await super.runSelect(executor, statement, args);
+    // The real store checks the fixed global row before a legacy operation.
+    // This compatibility fixture permits the exact absence check only.
+    if (_block != null &&
+        statement.toLowerCase().contains('support_context_blocks') &&
+        args.length == 1 &&
+        args.single == SupportPermissionCodec.globalId &&
+        result.isNotEmpty) {
+      _block!('unexpected global policy in local consent fixture');
+    }
     if (_block != null &&
         result.any(
           (row) => row.keys.any(

@@ -1,31 +1,42 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
+import 'package:glaze_flutter/features/support_assistant/state/support_data_consent_admission.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_application_data_consent.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_privacy_group.dart';
 import 'package:glaze_flutter/shared/widgets/glaze_switch.dart';
 
 import 'helpers/support_native_fixture.dart';
 import 'helpers/support_native_widget_fixture.dart';
 
-// Oracle-only regression: actual native callback + real encrypted memory policy.
-// No source/settled-fixture changes, App, platform vault, catalog or network.
+// Current native UI and legacy controller admission use real encrypted policies.
 const _replacement = 'synthetic-replacement-support';
 const _newMessage = 'synthetic-replacement-message';
+const _access = SupportPermission.readApplicationData;
+const _changes = ['session', 'scope', 'lifetime ABA'];
 
-GlazeSwitch _switch(WidgetTester tester, SupportPermission right) =>
-    tester.widget<GlazeSwitch>(
-      find.descendant(
-        of: find.byKey(ValueKey('support_privacy_${right.name}')),
-        matching: find.byType(GlazeSwitch),
-      ),
-    );
+GlazeSwitch _switch(WidgetTester tester) => tester.widget<GlazeSwitch>(
+  find.descendant(
+    of: find.byKey(const ValueKey('support_application_data_switch')),
+    matching: find.byType(GlazeSwitch),
+  ),
+);
 
 Future<void> _pump(WidgetTester tester, NativeFixture fixture) async {
+  await tester.runAsync(() async {
+    expect(
+      await fixture.database.a.initializeGlobalFromNative(
+        NativeFixture.id,
+        isCurrent: () => true,
+      ),
+      isNotNull,
+    );
+    expect(await fixture.runtime.refresh(), true);
+  });
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -38,35 +49,90 @@ Future<void> _pump(WidgetTester tester, NativeFixture fixture) async {
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('support_privacy_group')));
-  await tester.pumpAndSettle();
 }
 
-Future<SupportPermissionPreferences> _policy(
-  WidgetTester tester,
-  NativeFixture fixture,
-  String id,
-) async => (await tester.runAsync(
-  () => fixture.database.b.readForNative(id).then((s) => s.preferences!),
-))!;
+Future<SupportPermissionPreferences> _policy(NativeFixture fixture) async =>
+    (await fixture.database.b.readForNative(
+      fixture.runtime.sessionId,
+    )).preferences!;
 
-Future<Map<String, List<Object>>> _preserved(
-  WidgetTester tester,
-  NativeFixture fixture,
-) async {
-  final rows = (await tester.runAsync(fixture.database.preserved))!;
-  // The settled helper excludes only its original session's permission row.
-  // This test adds a second session; both policy rows are observed separately.
-  return {
-    ...rows,
-    'others': rows['others']!
-        .where(
-          (row) =>
-              row is! SupportContextBlockRow ||
-              !row.id.startsWith('workspace-permissions-v1:'),
-        )
-        .toList(),
-  };
+// Include the original legacy row, the replacement/global row, and all other
+// data. A stale intent must not rewrite a policy even if grants remain empty.
+Future<Map<String, List<Object?>>> _rows(NativeFixture fixture) async => {
+  ...await fixture.database.preserved(),
+  'original policy': [await fixture.database.row()],
+};
+
+bool _available(NativeFixture fixture, SupportPermission right) => fixture
+    .controller
+    .view
+    .rights
+    .firstWhere((r) => r.right == right)
+    .available;
+
+void _expectNoRecipientAccess(NativeFixture fixture) {
+  expect(fixture.runtime.pending, 0);
+  expect(fixture.runtime.recipientConfirmed, false);
+  expect(fixture.settingsReads, 0);
+  expect(fixture.api.ids, isEmpty);
+  expect(fixture.selectedLoads, 0);
+  expect(fixture.api.bulkReads, 0);
+}
+
+Future<void> _change(NativeFixture fixture, String change) async {
+  final originalOwner = fixture.runtime.writeOwner;
+  final originalLifetime = fixture.runtime.lifetime;
+  final original = await _policy(fixture);
+  switch (change) {
+    case 'session':
+      fixture.runtime.selectSession(_replacement);
+    case 'scope':
+      await fixture.database.repoB.appendMessage(
+        const SupportMessage(
+          id: 'synthetic-new-range-message',
+          sessionId: NativeFixture.id,
+          role: 'user',
+          body: 'STATIC_GATE_NEW_RANGE_BODY',
+          cardsJson: '[]',
+          createdAt: 5,
+        ),
+      );
+      expect(
+        await fixture.database.b.selectScopeFromNative(
+          NativeFixture.id,
+          SupportPermissionScope(
+            selectionRevision: original.scope!.selectionRevision + 1,
+            supportHistory: SupportMessageSelection([
+              'synthetic-new-range-message',
+            ]),
+            safeCategories: [SupportSafeCategory.connections],
+          ),
+          isCurrent: () => true,
+        ),
+        isNotNull,
+      );
+    case 'lifetime ABA':
+      fixture.runtime.selectSession(_replacement);
+      fixture.runtime.selectSession(NativeFixture.id);
+  }
+  expect(await fixture.runtime.refresh(), true);
+  expect(fixture.runtime.writeOwner, isNot(originalOwner));
+  expect(
+    fixture.runtime.sessionId,
+    change == 'session' ? _replacement : NativeFixture.id,
+  );
+  if (change == 'scope') {
+    expect(fixture.runtime.lifetime, originalLifetime);
+    expect((await _policy(fixture)).scope!.sameAs(original.scope), false);
+  } else {
+    expect(fixture.runtime.lifetime, isNot(originalLifetime));
+  }
+  if (change == 'lifetime ABA') {
+    final restored = await _policy(fixture);
+    expect(restored.policyIdentity, original.policyIdentity);
+    expect(restored.revision, original.revision);
+    expect(restored.scope!.sameAs(original.scope), true);
+  }
 }
 
 Future<void> _seedReplacement(NativeFixture fixture) async {
@@ -112,134 +178,95 @@ void main() {
   });
   tearDown(() => fixture.close());
 
+  for (final change in _changes) {
+    testWidgets('displayed global switch rejects pre-admission $change', (
+      tester,
+    ) async {
+      await _pump(tester, fixture);
+      final displayed = _switch(tester);
+      final oldHandler = displayed.onChanged;
+      expect(oldHandler, isNotNull);
+      expect(displayed.value, false);
+      expect(_available(fixture, _access), true);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SupportPrivacyGroup)),
+        listen: false,
+      );
+      expect(container.read(supportDataConsentAdmissionProvider), false);
+
+      // The old switch must still be displayed when the new target is ready.
+      // Do not pump a frame between changing the target and invoking it.
+      await tester.runAsync(() => _change(fixture, change));
+      expect(identical(_switch(tester), displayed), true);
+      expect(_available(fixture, _access), true);
+      final before = await tester.runAsync(() => _rows(fixture));
+      expect((await tester.runAsync(() => _policy(fixture)))!.grants, isEmpty);
+
+      oldHandler!(true);
+      expect(identical(_switch(tester), displayed), true);
+      expect(container.read(supportDataConsentAdmissionProvider), false);
+      await tester.pumpAndSettle();
+      expect(find.byType(SupportApplicationDataConsentSheet), findsNothing);
+      expect((await tester.runAsync(() => _policy(fixture)))!.grants, isEmpty);
+      expect(await tester.runAsync(() => _rows(fixture)), before);
+      _expectNoRecipientAccess(fixture);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  // The fine-grained rights no longer have switches in global settings. Drive
+  // their existing public admission API with the actual emitted view intent.
   for (final right in [
     SupportPermission.readSafeSettings,
     SupportPermission.reportSupportHistory,
   ]) {
-    testWidgets(
-      'gate control: current ${right.name} grants without model consent',
-      (tester) async {
-        await _pump(tester, fixture);
-        final handler = _switch(tester, right).onChanged;
-        expect(handler, isNotNull);
-        await tester.runAsync(() async {
-          handler!(true);
-          for (var i = 0; i < 100; i++) {
-            await Future<void>.delayed(Duration.zero);
-          }
-        });
-        expect((await _policy(tester, fixture, NativeFixture.id)).grants, {
-          right,
-        });
-        expect(fixture.runtime.pending, 0);
-        expect(fixture.runtime.recipientConfirmed, false);
-        expect(fixture.selectedLoads, 0);
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
+    test(
+      'gate control: current legacy ${right.name} grants without model consent',
+      () async {
+        final view = fixture.controller.view;
+        expect(_available(fixture, right), true);
+        expect((await _policy(fixture)).grants, isEmpty);
+        final review = await fixture.controller.prepareReview(
+          displayedIntent: view.displayedIntent,
+          resolveRecipient: false,
+        );
+        expect(review, isNotNull);
+        expect(await fixture.controller.setGrant(review!, right, true), true);
+        expect((await _policy(fixture)).grants, {right});
+        _expectNoRecipientAccess(fixture);
       },
     );
 
-    for (final change in ['session', 'scope', 'lifetime ABA']) {
-      testWidgets(
-        'gate: displayed ${right.name} handler must reject pre-admission $change',
-        (tester) async {
-          await _pump(tester, fixture);
-          final displayed = _switch(tester, right);
-          final oldHandler = displayed.onChanged;
-          expect(oldHandler, isNotNull);
-          expect(displayed.value, false);
-          expect(fixture.runtime.recipientConfirmed, false);
-          final originalOwner = fixture.runtime.writeOwner;
-          final originalLifetime = fixture.runtime.lifetime;
-          final originalPolicy = await _policy(
-            tester,
-            fixture,
-            NativeFixture.id,
+    for (final change in _changes) {
+      test(
+        'legacy ${right.name} rejects displayed intent after $change',
+        () async {
+          final view = fixture.controller.view;
+          final displayedRight = view.rights.firstWhere(
+            (r) => r.right == right,
           );
-          final originalRow = await tester.runAsync(fixture.database.row);
-
-          // Do NOT pump between change and invocation: the user-facing old
-          // widget/closure is still displayed when the replacement is admitted.
-          await tester.runAsync(() async {
-            switch (change) {
-              case 'session':
-                fixture.runtime.selectSession(_replacement);
-                expect(await fixture.runtime.refresh(), true);
-              case 'scope':
-                await fixture.database.repoB.appendMessage(
-                  const SupportMessage(
-                    id: 'synthetic-new-range-message',
-                    sessionId: NativeFixture.id,
-                    role: 'user',
-                    body: 'STATIC_GATE_NEW_RANGE_BODY',
-                    cardsJson: '[]',
-                    createdAt: 5,
-                  ),
-                );
-                await fixture.database.b.selectScopeFromNative(
-                  NativeFixture.id,
-                  SupportPermissionScope(
-                    selectionRevision:
-                        originalPolicy.scope!.selectionRevision + 1,
-                    supportHistory: SupportMessageSelection([
-                      'synthetic-new-range-message',
-                    ]),
-                    safeCategories: [SupportSafeCategory.connections],
-                  ),
-                  isCurrent: () => true,
-                );
-                expect(await fixture.runtime.refresh(), true);
-              case 'lifetime ABA':
-                fixture.runtime.selectSession(_replacement);
-                fixture.runtime.selectSession(NativeFixture.id);
-                expect(await fixture.runtime.refresh(), true);
-            }
-          });
-          expect(identical(_switch(tester, right), displayed), true);
-          expect(fixture.runtime.writeOwner, isNot(originalOwner));
-          if (change != 'scope') {
-            expect(fixture.runtime.lifetime, isNot(originalLifetime));
-          }
-          // Fresh current controls really WOULD allow these independent rights.
-          // Model reconfirmation must not make a stale grant rejection vacuous.
-          expect(
-            fixture.controller.view.rights
-                .firstWhere((r) => r.right == right)
-                .available,
-            true,
-          );
-          final currentId = fixture.runtime.sessionId;
-          final before = await _policy(tester, fixture, currentId);
-          final preserved = await _preserved(tester, fixture);
-          expect(before.grants, isEmpty);
-
-          await tester.runAsync(() async {
-            oldHandler!(true);
-            // The callback has a void UI type. Drive only real SQLite/AEAD
-            // callbacks, without rebuilding the old visible element.
-            for (var i = 0; i < 100; i++) {
-              await Future<void>.delayed(Duration.zero);
-            }
-          });
-          expect(identical(_switch(tester, right), displayed), true);
-          expect(fixture.runtime.pending, 0);
-          final after = await _policy(tester, fixture, currentId);
-          expect(await _preserved(tester, fixture), preserved);
-          if (change == 'session') {
-            expect(await tester.runAsync(fixture.database.row), originalRow);
-          }
-          expect(fixture.selectedLoads, 0);
-          expect(fixture.api.bulkReads, 0);
+          expect(view.displayedIntent, isNotNull);
+          expect(displayedRight.enabled, false);
+          expect(displayedRight.available, true);
           expect(fixture.runtime.recipientConfirmed, false);
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull);
+          await _change(fixture, change);
+          expect(_available(fixture, right), true);
+          expect((await _policy(fixture)).grants, isEmpty);
+          final before = await _rows(fixture);
+
+          final review = await fixture.controller.prepareReview(
+            displayedIntent: view.displayedIntent,
+            resolveRecipient: false,
+          );
           expect(
-            after.grants,
-            before.grants,
+            review,
+            isNull,
             reason:
-                'Old displayed intent must not authorize the fresh $change '
-                'target; current encrypted policy is ${after.grants}',
+                'Old displayed intent must not admit the fresh $change target',
           );
+          expect((await _policy(fixture)).grants, isEmpty);
+          expect(await _rows(fixture), before);
+          _expectNoRecipientAccess(fixture);
         },
       );
     }

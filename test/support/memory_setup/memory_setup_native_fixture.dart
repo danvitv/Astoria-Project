@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +35,35 @@ final class MemorySetupNativeFixture {
   SharedPreferencesStorePlatform? previousBackend;
   bool alive = true;
   final secret = 'WIZARD_PRIVATE_CREDENTIAL_CANARY';
+
+  /// Start the original native action in real async, then join it while
+  /// allowing widget-zone provider and stream continuations to run too.
+  /// Waiting for the action inside runAsync would stop Flutter from pumping
+  /// any of those continuations that it depends on.
+  /// Keep widget assertions outside the callback; use expectSync only for
+  /// native checks that need to observe an intermediate state.
+  Future<T> runNative<T>(
+    WidgetTester tester,
+    Future<T> Function() action,
+  ) async {
+    late T result;
+    AsyncError? failure;
+    Future<void> start() async {
+      try {
+        result = await action();
+      } catch (error, stack) {
+        failure = AsyncError(error, stack);
+      }
+    }
+
+    // Box the future so configurationAction starts it without awaiting it.
+    final (completion,) = await configurationAction(tester, () => (start(),));
+    await domain.screen.join(tester, completion, pumpDuration: Duration.zero);
+    if (failure case final error?) {
+      Error.throwWithStackTrace(error.error, error.stackTrace);
+    }
+    return result;
+  }
 
   Future<void> initialize({bool grant = true, bool selectTarget = true}) async {
     final core = domain.screen.core, c = core.container, native = core.native;
@@ -117,9 +147,9 @@ final class MemorySetupNativeFixture {
     );
     _hasService = true;
     if (grant) {
-      expect(service.start(controller.view.displayedIntent), isTrue);
+      expectSync(service.start(controller.view.displayedIntent), isTrue);
       if (selectTarget) {
-        expect(
+        expectSync(
           service.selectTarget(
             service.targets.singleWhere(
               (t) => t.sessionId == DomainLoopFixture.session,
@@ -150,7 +180,7 @@ void memorySetupTest(
   domainLoopTest(name, (tester, domain) async {
     final f = MemorySetupNativeFixture(domain);
     try {
-      await configurationAction(tester, () async {
+      await f.runNative(tester, () async {
         if (beforeInitialize != null) await beforeInitialize(f);
         await f.initialize(selectTarget: selectTarget);
       });
@@ -158,5 +188,5 @@ void memorySetupTest(
     } finally {
       f.close();
     }
-  });
+  }, pumpNativeTeardown: true);
 }

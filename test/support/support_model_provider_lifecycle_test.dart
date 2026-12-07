@@ -9,7 +9,6 @@ import 'package:glaze_flutter/features/support_assistant/state/support_model_pro
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
 
-import '../llm/transport/_private_text_fixture.dart';
 import 'helpers/support_model_provider_fixture.dart';
 
 void main() {
@@ -117,12 +116,14 @@ void main() {
     'same-turn duplicate claim starts one actual append, not two concurrent emissions',
     () async {
       await ModelProviderFixture().run((f) async {
+        final wireHold = f.holdBeforeWire();
         final emitter = f.emitter();
         final first = f.send(from: emitter);
         final duplicate = f.send(from: emitter);
         expect((await duplicate.finished).reason, SupportModelRefusal.busy);
-        final preview = await f.preview(first);
-        first.cancelPreview(preview);
+        await f.preview(first);
+        first.stop();
+        wireHold.release();
         expect((await first.finished).saved, isTrue);
         expect(
           f.state.activeMessages.where(
@@ -148,7 +149,7 @@ void main() {
         revision += 2; // New typing/ABA after acceptance is independent.
         final preview = await f.preview(send);
         expect(preview.messages.last.text, 'Original approved text');
-        final result = await send.dispatch(send.approve(preview)!);
+        final result = await send.finished;
         expect(result.saved, isTrue);
         expect(f.adapters.single.upload, contains('Original approved text'));
       });
@@ -199,6 +200,7 @@ void main() {
           ),
           [SupportPermission.modelSupportHistory],
         );
+        await f.workspace.refresh();
         final barrier = f.barrier();
         var paused = false;
         f.primitive.beforeDecrypt = (aad) async {
@@ -228,16 +230,15 @@ void main() {
   );
 
   test(
-    'quiet native SSE is outside FIFO; Stop cancels exact adapter and preserves accepted user',
+    'quiet native JSON response is outside FIFO; Stop cancels exact adapter and preserves accepted user',
     () async {
       final f = ModelProviderFixture()..quiet = true;
-      f.response = () => chatDelta('WITHHELD_SAFE_PARTIAL');
+      f.response = () =>
+          ModelProviderFixture.nativeChatAnswer('WITHHELD_SAFE_PARTIAL');
       await f.run((f) async {
         final send = f.send();
-        final preview = await f.preview(send);
-        final dispatched = send.dispatch(send.approve(preview)!);
-        final adapter = await f.adapterCreated.future;
-        await adapter.fetched.future;
+        final adapter = await f.waitForFetch(send);
+        await adapter.responseListening;
         expect(
           await f.workspace.renameSession(
             ModelProviderFixture.session,
@@ -254,8 +255,7 @@ void main() {
           isFalse,
         );
         send.stop();
-        final result = await dispatched;
-        await send.finished;
+        final result = await send.finished;
         await adapter.cancelObserved.future;
         expect(adapter.closed, isTrue);
         expect(result.accepted, isTrue);
@@ -272,26 +272,21 @@ void main() {
     () async {
       final f = ModelProviderFixture()..quiet = true;
       await f.run((f) async {
+        final wireHold = f.holdBeforeWire();
         final emitter = f.emitter();
         final old = f.send(from: emitter);
         final oldPreview = await f.preview(old);
-        old.cancelPreview(oldPreview);
+        old.stop();
+        wireHold.release();
         await old.finished;
-        final next = f.send(
-          from: emitter,
-          text: 'Next exact question',
-          revision: 2,
-        );
-        final preview = await f.preview(next);
-        final dispatched = next.dispatch(next.approve(preview)!);
-        final adapter = await f.adapterCreated.future;
-        await adapter.fetched.future;
+        // A new native binding captures the conversation committed by old Send.
+        final next = f.send(text: 'Next exact question', revision: 2);
+        final adapter = await f.waitForFetch(next);
         old.stop();
         old.cancelPreview(oldPreview);
         expect(next.isCurrent, isTrue);
         expect(adapter.cancelObserved.isCompleted, isFalse);
         next.stop();
-        await dispatched;
         await next.finished;
         await adapter.cancelObserved.future;
       });
@@ -312,6 +307,7 @@ void main() {
       '$invalidate retires captured preview but original valid DB settlement survives',
       () async {
         await ModelProviderFixture().run((f) async {
+          final wireHold = f.holdBeforeWire();
           final send = f.send();
           final preview = await f.preview(send);
           final originalOrder = f.state.activeMessages
@@ -349,6 +345,7 @@ void main() {
           }
           expect(preview.isCurrent, isFalse);
           expect(send.approve(preview), isNull);
+          wireHold.release();
           final result = await send.finished;
           expect(result.accepted, isTrue);
           expect(
@@ -373,6 +370,7 @@ void main() {
     'key rotation retires original preview, fresh confirmed receiver uses ONLY current row key',
     () async {
       await ModelProviderFixture().run((f) async {
+        final wireHold = f.holdBeforeWire();
         final old = f.send();
         final oldPreview = await f.preview(old);
         final originalReply = (await f.repo.getMessageById(
@@ -395,6 +393,7 @@ void main() {
         await f.container.read(apiConfigRepoProvider).put(f.api);
         expect(oldPreview.isCurrent, isFalse);
         expect(old.approve(oldPreview), isNull);
+        wireHold.release();
         final stopped = await old.finished;
         expect(stopped.accepted, isTrue);
         expect(stopped.saved, isTrue);
@@ -416,18 +415,24 @@ void main() {
           originalProvenance,
         );
         expect(f.adapters, isEmpty, reason: 'Old preview never reached fetch.');
+        // Rotation retired the old display issuer, so its stopped settlement
+        // reaches the workspace through reload, not the old run's publication.
+        expect(await f.workspace.refresh(), isTrue);
+        expect(
+          f.state.activeMessages
+              .singleWhere((message) => message.id == oldPreview.replyMessageId)
+              .status,
+          'stopped',
+        );
         await f.confirmRecipient();
         await f.container.pump();
         final fresh = f.send();
-        final preview = await f.preview(fresh);
-        final result = await fresh.dispatch(fresh.approve(preview)!);
-        expect(result.saved, isTrue);
+        final result = await fresh.finished;
+        expect(result.accepted, isTrue, reason: result.reason.name);
+        expect(result.saved, isTrue, reason: result.reason.name);
         expect(f.adapters, hasLength(1));
         expect(f.adapters.single.fetches, 1);
-        expect(
-          f.adapters.single.options!.headers['Authorization'],
-          'Bearer $rotated',
-        );
+        expect(f.authorizationAtFetch, ['Bearer $rotated']);
         expect(f.adapters.single.options!.uri.host, 'rotated.invalid');
         expect(f.adapters.single.options!.uri.toString(), f.api.endpoint);
         expect(
@@ -474,6 +479,7 @@ void main() {
             );
             await f.workspace.refresh();
           }
+          final wireHold = f.holdBeforeWire();
           final send = f.send();
           final preview = await f.preview(send);
           final barrier = f.barrier();
@@ -495,6 +501,7 @@ void main() {
             reason: 'Must fence synchronously BEFORE deletion can enter FIFO.',
           );
           expect(send.approve(preview), isNull);
+          wireHold.release();
           barrier.release();
           await hold;
           expect(await deletion, isTrue);
@@ -520,6 +527,7 @@ void main() {
     'provider disposal during queued terminal write keeps original custody and suppresses replacement publication',
     () async {
       await ModelProviderFixture().run((f) async {
+        final wireHold = f.holdBeforeWire();
         final send = f.send();
         final preview = await f.preview(send);
         final barrier = f.barrier();
@@ -531,6 +539,7 @@ void main() {
         f.container.invalidate(supportModelUiBridgeProvider);
         final fresh = f.bridge;
         expect(fresh.view.preview, isNull);
+        wireHold.release();
         barrier.release();
         await hold;
         final result = await send.finished;
@@ -553,10 +562,12 @@ void main() {
     'real original data-owner retirement revokes terminal settlement, unlike selection/service replacement',
     () async {
       await ModelProviderFixture().run((f) async {
+        final wireHold = f.holdBeforeWire();
         final send = f.send();
         final preview = await f.preview(send);
         final custody = f.container.read(supportModelDatabaseCustodyProvider);
         custody.revoke(); // Explicit ORIGINAL data-owner destruction boundary.
+        wireHold.release();
         expect((await send.finished).saved, isFalse);
         expect(
           (await f.repo.getMessageById(preview.replyMessageId))!.status,
@@ -571,6 +582,7 @@ void main() {
     'actual appDb replacement revokes original settlement before queued terminal write and never paints new workspace',
     () async {
       await ModelProviderFixture().run((f) async {
+        final wireHold = f.holdBeforeWire();
         final send = f.send();
         final preview = await f.preview(send);
         final barrier = f.barrier();
@@ -581,6 +593,7 @@ void main() {
         send.stop();
         await f.replaceDatabase();
         expect(preview.isCurrent, isFalse);
+        wireHold.release();
         barrier.release();
         await hold;
         expect((await send.finished).saved, isFalse);
@@ -604,7 +617,9 @@ void main() {
         await ModelProviderFixture().run((f) async {
           SupportModelUiSend send;
           SupportModelPreview? preview;
+          ModelProviderBarrier? wireHold;
           if (failure == 'terminal') {
+            wireHold = f.holdBeforeWire();
             send = f.send();
             preview = await f.preview(send);
           } else {
@@ -615,7 +630,7 @@ void main() {
               throw StateError('RAW_SYNTHETIC_CIPHER_ERROR_9281');
             }
           };
-          if (preview != null) await send.dispatch(send.approve(preview)!);
+          wireHold?.release();
           final result = await send.finished;
           expect(await send.accepted, failure == 'terminal');
           expect(result.accepted, failure == 'terminal');
@@ -656,9 +671,7 @@ void main() {
       await f.run((f) async {
         final send = f.send();
         final preview = await f.preview(send);
-        final dispatched = send.dispatch(send.approve(preview)!);
-        final adapter = await f.adapterCreated.future;
-        await adapter.fetched.future;
+        await f.waitForFetch(send);
         final reply = await f.repo.getMessageById(preview.replyMessageId);
         await f.repo.appendMessage(
           SupportMessage(
@@ -673,8 +686,7 @@ void main() {
         final before = f.state.activeMessages.map((m) => m.id).toList();
         expect(before.last, 'later-local-row');
         send.stop();
-        expect((await dispatched).saved, isTrue);
-        await send.finished;
+        expect((await send.finished).saved, isTrue);
         expect(f.state.activeMessages.map((m) => m.id), before);
         expect(
           f.state.activeMessages
@@ -700,14 +712,11 @@ void main() {
         final emitter = f.emitter();
         final send = f.send(from: emitter);
         final preview = await f.preview(send);
-        final dispatched = send.dispatch(send.approve(preview)!);
-        final adapter = await f.adapterCreated.future;
-        await adapter.fetched.future;
+        final adapter = await f.waitForFetch(send);
         await adapter.responseListening;
         expect(adapter.native.responseListens, 1);
         emitter.retire();
-        expect((await dispatched).saved, isTrue);
-        await send.finished;
+        expect((await send.finished).saved, isTrue);
         await adapter.cancelObserved.future;
         expect(adapter.closed, isTrue);
         expect(f.adapters, hasLength(1));
@@ -723,33 +732,31 @@ void main() {
   );
 
   test(
-    'owning UI retirement at actual fetch-start retains conservative early-admission failure, not quiet SSE evidence',
+    'owning UI retirement at actual fetch-start preserves evidence of attempted dispatch',
     () async {
       final f = ModelProviderFixture()..quiet = true;
       await f.run((f) async {
         final emitter = f.emitter();
         final send = f.send(from: emitter);
+        // Retire synchronously after the adapter starts, before headers or an
+        // actual subscription can arrive.
+        f.onFetchStarted = emitter.retire;
         final preview = await f.preview(send);
-        final dispatched = send.dispatch(send.approve(preview)!);
-        final adapter = await f.adapterCreated.future;
-        await adapter.fetched.future;
-        // Original early schedule: actual fetch invocation is established, but
-        // no release/header/subscription barrier has been awaited here.
-        emitter.retire();
-        final result = await dispatched;
-        expect(await send.finished, same(result));
+        final result = await send.finished;
+        final adapter = f.adapters.single;
         expect(result.accepted, isTrue);
         expect(result.saved, isTrue);
         expect(result.outcome!.dispatch, PrivateTextDispatch.admittedFailed);
-        expect(result.outcome!.status, PrivateTextStatus.error);
-        expect(result.message!.status, 'error');
+        expect(result.outcome!.status, PrivateTextStatus.stopped);
+        expect(result.message!.status, 'stopped');
         expect(result.message!.text, isEmpty);
         expect(
           (await f.repo.getMessageById(preview.replyMessageId))!.status,
-          'error',
+          'stopped',
         );
         await adapter.cancelObserved.future;
         expect(adapter.closed, isTrue);
+        expect(adapter.native.responseListens, 0);
         expect(f.adapters, hasLength(1));
         expect(adapter.fetches, 1, reason: 'Actual dispatch was nonzero.');
         expect(f.bridge.view.preview, isNull);
@@ -762,6 +769,7 @@ void main() {
     'original terminal settlement is not queued behind a retired broad workspace display read',
     () async {
       await ModelProviderFixture().run((f) async {
+        final wireHold = f.holdBeforeWire();
         final send = f.send();
         final preview = await f.preview(send);
         final barrier = f.barrier();
@@ -775,6 +783,7 @@ void main() {
         final reload = f.workspace.refresh();
         await barrier.entered.future;
         f.workspace.selectSession(ModelProviderFixture.otherSession);
+        wireHold.release();
         final result =
             await send.finished; // MUST finish while display remains gated.
         expect(result.saved, isTrue);
@@ -814,13 +823,9 @@ void main() {
         await f.container.pump();
         await f.confirmRecipient();
         final fresh = f.send();
-        final preview = await f.preview(fresh);
-        expect((await fresh.dispatch(fresh.approve(preview)!)).saved, isTrue);
+        expect((await fresh.finished).saved, isTrue);
         expect(f.adapters.single.fetches, 1);
-        expect(
-          f.adapters.single.options!.headers['Authorization'],
-          'Bearer $newKey',
-        );
+        expect(f.authorizationAtFetch, ['Bearer $newKey']);
         expect(f.adapters.single.upload, isNot(contains(newKey)));
       });
     },

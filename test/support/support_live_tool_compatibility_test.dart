@@ -13,7 +13,7 @@ void main() {
     'MODEL legacy saved connection changes actual theme without migrating its key',
     (tester, f) async {
       const key = 'SYNTHETIC_LEGACY_ASTORIA_KEY';
-      final storageBefore = await configurationAction(tester, () async {
+      Future<Map<String, String>> installLegacyConnection() async {
         final native = f.screen.core.native;
         // Only this fixture's declared fake slot. No OS or production key access.
         native.storage.values.remove(native.nativeStorageKey);
@@ -24,7 +24,17 @@ void main() {
             .read(supportWorkspaceProvider.notifier)
             .refresh();
         return Map<String, String>.of(native.storage.values);
-      });
+      }
+
+      final (setup,) = await configurationAction(
+        tester,
+        () => (installLegacyConnection(),),
+      );
+      final storageBefore = await f.screen.join(
+        tester,
+        setup,
+        pumpDuration: Duration.zero,
+      );
       await tester.pumpAndSettle();
       f.script(
         f.screen.core.call('astoria_theme_mode_set', {'mode': 'light'}),
@@ -63,6 +73,7 @@ void main() {
       expect(jsonEncode(f.screen.core.wire), isNot(contains(key)));
       f.noEgress(reply.body);
     },
+    pumpNativeTeardown: true,
   );
 
   domainLoopTest(

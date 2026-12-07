@@ -17,7 +17,6 @@ import 'support_text_context_fixture.dart';
 /// retains this exact handle; fake storage and AEAD never read a runtime vault.
 /// SQL observation uses db.runWithInterceptor, not a replacement AppDatabase.
 final class SupportSourceTextNativeFixture {
-  static const approvedRoot = r'C:\Users\Даниил\AppData\Local\Temp\opencode';
   final spy = TextContextSqlSpy();
   final primitive = TextContextControlledCipher();
   final storage = FakeCredentialStorage();
@@ -39,7 +38,7 @@ final class SupportSourceTextNativeFixture {
   bool _closed = false;
 
   Future<void> initialize() async {
-    directory = await Directory(approvedRoot).createTemp('source-text-repo-');
+    directory = await Directory.systemTemp.createTemp('source-text-repo-');
     _created = true;
     sourcePath = p.join(directory.path, 'original.db');
     handle = sqlite.sqlite3.open(sourcePath);

@@ -52,7 +52,11 @@ void main() {
           );
         },
       );
-      await f.start(tester, confirmation: false);
+      await f.start(
+        tester,
+        confirmation: false,
+        instruction: 'Переименуй игровую сессию.',
+      );
       final reply = await f.finish(tester);
       expect(owners.loaded.single, same(original));
       expect(original.sessionId(), DomainLoopFixture.session);

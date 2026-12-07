@@ -228,7 +228,7 @@ void main() {
         expect(bootstrapCalls, 0);
         expect(process.target!.parent.existsSync(), false);
         expect(process.target!.existsSync(), false);
-        _expectBusy(anchor, process.target!);
+        _expectStartupLockHeld(anchor);
         final continueButton = find.byKey(const ValueKey('recovery-continue'));
         await tester.ensureVisible(continueButton);
         await tester.runAsync(() async {
@@ -243,9 +243,9 @@ void main() {
         expect(bootstrapCalls, 1);
         expect(publications, 1);
         expect(prefs.getString('activePresetId'), defaultPresetId);
-        _expectBusy(anchor, process.target!);
+        _expectStartupLockHeld(anchor);
         await tester.pumpWidget(const SizedBox.shrink());
-        _expectBusy(anchor, process.target!);
+        _expectStartupLockHeld(anchor);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
@@ -274,6 +274,23 @@ void _expectBusy(Directory anchor, File target) => expect(
     ),
   ),
 );
+
+void _expectStartupLockHeld(Directory anchor) {
+  final lock = File('${anchor.path}\\.astoria-restore-startup.lock');
+  const sharingViolation = 32; // Win32 ERROR_SHARING_VIOLATION.
+  // Probe the kernel lock directly. dart:io captures the OS error in the same
+  // native call, avoiding the separate FFI GetLastError call in acquire().
+  expect(
+    () => lock.openSync().closeSync(),
+    throwsA(
+      isA<FileSystemException>().having(
+        (error) => error.osError?.errorCode,
+        'Windows sharing violation',
+        sharingViolation,
+      ),
+    ),
+  );
+}
 
 /// Bounded descendants of this newly created fixture only, after genuine close.
 void _removeBoundedFixture(Directory root) {

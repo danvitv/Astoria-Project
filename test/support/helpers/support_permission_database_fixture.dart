@@ -70,20 +70,36 @@ final class PermissionPausedRepo extends SupportRepo {
     release = Completer<void>();
   }
 
-  @override
-  Future<SupportContextBlock?> mutateContextBlock({
-    required String blockId,
-    required String sessionId,
-    required SupportContextBlock? Function(SupportContextBlock? latest) mutate,
-    bool Function()? isCurrent,
-  }) async {
+  Future<void> _holdAdmission() async {
     if (entered != null && !entered!.isCompleted) {
       entered!.complete();
       await release!.future;
     }
-    return super.mutateContextBlock(
-      blockId: blockId,
-      sessionId: sessionId,
+  }
+
+  @override
+  Future<SupportContextBlock?> mutateLegacyAssistantPermissions({
+    required String currentSessionId,
+    required SupportContextBlock? Function(SupportContextBlock? latest) mutate,
+    required bool Function() isCurrent,
+  }) async {
+    await _holdAdmission();
+    return super.mutateLegacyAssistantPermissions(
+      currentSessionId: currentSessionId,
+      mutate: mutate,
+      isCurrent: isCurrent,
+    );
+  }
+
+  @override
+  Future<SupportContextBlock?> mutateAssistantPermissions({
+    required String currentSessionId,
+    required SupportContextBlock? Function(SupportContextBlock latest) mutate,
+    required bool Function() isCurrent,
+  }) async {
+    await _holdAdmission();
+    return super.mutateAssistantPermissions(
+      currentSessionId: currentSessionId,
       mutate: mutate,
       isCurrent: isCurrent,
     );

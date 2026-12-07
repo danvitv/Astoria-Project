@@ -130,10 +130,11 @@ void main() {
         () => f.adapterCreated.future,
         label: 'original quiet reply adapter',
       );
-      await f.action(tester, () async {
-        directDraft(tester).text = 'USER_REMAINS_AFTER_REPLY_DELETE';
-        await tester.tap(find.byKey(directSend));
-      });
+      directDraft(tester).text = 'USER_REMAINS_AFTER_REPLY_DELETE';
+      await tester.pump();
+      final send = find.byKey(directSend).hitTestable();
+      expect(tester.widget<IconButton>(send).onPressed, isNotNull);
+      await f.action(tester, () => tester.tap(send));
       final adapter = await f.finish(tester, created);
       final listening = await f.signal(
         tester,

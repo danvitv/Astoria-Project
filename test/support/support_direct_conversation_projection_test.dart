@@ -77,10 +77,9 @@ void main() {
         () => directTerminal(f),
         label: 'original projected-history direct Send terminal',
       );
-      await f.action(tester, () async {
-        directDraft(tester).text = 'Safe unrelated current question';
-        await tester.tap(find.byKey(directSend));
-      });
+      directDraft(tester).text = 'Safe unrelated current question';
+      await tester.pump();
+      await f.action(tester, () => tester.tap(find.byKey(directSend)));
       final result = await f.finish(tester, terminal);
       await tester.pumpAndSettle();
       expect(result.accepted, isTrue);

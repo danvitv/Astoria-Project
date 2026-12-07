@@ -56,6 +56,7 @@ final class ModelScreenFixture {
     this.topic,
     this.enterToSend = true,
     this.oldBody = excluded,
+    this.offerApplicationDataConsent = false,
   }) {
     db = _ScreenDatabase(NativeDatabase.memory().interceptWith(sql));
     vault = CredentialVault(storage: storage, buildChannel: 'synthetic_screen');
@@ -85,6 +86,7 @@ final class ModelScreenFixture {
   final bool enterToSend;
   final String? topic;
   final String oldBody;
+  final bool offerApplicationDataConsent;
   final isolation = ModelProviderIsolation();
   final primitive = NativeInputCipher();
   final sql = NativeInputSql();
@@ -201,7 +203,7 @@ final class ModelScreenFixture {
 
   // Called only at the start of guarded real-async initialization. The cipher's
   // original key FIFO must not capture the constructor's widget-test fake zone.
-  void _composeOnce() {
+  void _composeOnce(SharedPreferences preferences) {
     if (_compositionStarted) {
       throw StateError('Screen fixture composition is one-shot.');
     }
@@ -261,9 +263,7 @@ final class ModelScreenFixture {
           () => _ScreenSettings(isolation.block, enterToSend),
         ),
         themeProvider.overrideWith((_) => _ScreenTheme(isolation.block)),
-        sharedPreferencesProvider.overrideWith(
-          (_) => isolation.block('visual preferences default'),
-        ),
+        sharedPreferencesProvider.overrideWithValue(AsyncData(preferences)),
         effectiveBgImageBytesProvider.overrideWithValue(null),
         bgImageBytesProvider.overrideWith(
           (_) => isolation.block('background resource'),
@@ -281,7 +281,14 @@ final class ModelScreenFixture {
   }
 
   Future<void> initialize() async {
-    _composeOnce();
+    // The test runner installed the in-memory plugin before entering isolation.
+    _composeOnce(await TrackedSharedPreferences.getInstance());
+    if (!offerApplicationDataConsent) {
+      // These scenarios start after the optional sheet was declined. No grant.
+      container
+          .read(supportDataConsentAdmissionProvider.notifier)
+          .markOffered();
+    }
     await db.customSelect('SELECT 1').getSingle();
     await db.customStatement('PRAGMA busy_timeout = 0');
     redaction.registerSecret(secret);

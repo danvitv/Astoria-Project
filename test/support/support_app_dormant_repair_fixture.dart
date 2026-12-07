@@ -13,6 +13,10 @@ import 'support_app_domain_loop_fixture.dart';
 
 export 'support_app_domain_loop_fixture.dart';
 
+// Whole composer commands recognized by SupportNativeDefinitionSelection.
+const dormantRepairInstruction = 'Почини сессию.';
+const dormantUndoInstruction = 'Отмени исправление сессии.';
+
 /// Same actual model-loop/root/native-footer, memory SQLite/FakeVault/AEAD and
 /// retained redactor fixture. Only NEW fixtures seed a dormant target; the old
 /// loaded-owner seed and passing fixtures are untouched. Target provider reads
@@ -152,7 +156,12 @@ void scriptDormantRepair(DomainLoopFixture f, {bool collector = false}) {
         }, id: 'dormant_apply');
       }
       // Finite refusal case only; never substitute unavailable for a positive Apply.
-      expect(f.results.last['effect'], 'none');
+      final result = f.lastResult();
+      expect(
+        result['effect'],
+        'none',
+        reason: 'Repair outcome: ${result['code']}',
+      );
       return core.answer('Native repair was not admitted.');
     },
   );

@@ -835,71 +835,67 @@ void main() {
     skip: !Platform.isWindows,
   );
 
-  test(
-    'correction malformed duplicate scalar wrong-container and shared JSON-string depth node raw budgets fail closed',
-    () async {
-      Object nested(Object value, int depth) {
-        for (var i = 0; i < depth; i++) {
-          value = {'text': value};
-        }
-        return value;
+  group('correction saved-field projection fails closed', () {
+    Object nested(Object value, int depth) {
+      for (var i = 0; i < depth; i++) {
+        value = {'text': value};
       }
+      return value;
+    }
 
-      final cases = <(String, String, String)>[
-        ('malformed-string', 'description', '{"owner":"$_projectionCanary"'),
-        (
-          'duplicate-string',
-          'description',
-          '{"text":"$_projectionCanary","text":"duplicate"}',
-        ),
-        (
-          'duplicate-column',
-          'extensions_json',
-          '{"text":"$_projectionCanary","text":"duplicate"}',
-        ),
-        ('scalar-column', 'extensions_json', jsonEncode(_projectionCanary)),
-        (
-          'wrong-map-column',
-          'extensions_json',
-          jsonEncode([_projectionCanary]),
-        ),
-        (
-          'wrong-array-column',
-          'tags_json',
-          jsonEncode({'text': _projectionCanary}),
-        ),
-        (
-          'deep-column',
-          'extensions_json',
-          jsonEncode(nested(_projectionCanary, 25)),
-        ),
-        (
-          'shared-depth',
-          'description',
-          jsonEncode(nested(jsonEncode(nested(_projectionCanary, 14)), 12)),
-        ),
-        (
-          'shared-nodes',
-          'description',
-          jsonEncode({
-            'text': jsonEncode(List.generate(160, (_) => List.filled(32, 0))),
-          }),
-        ),
-        (
-          'shared-raw',
-          'description',
-          jsonEncode({
-            'text': jsonEncode({'text': 'x' * 25000}),
-          }),
-        ),
-        (
-          'oversized-string',
-          'description',
-          jsonEncode({'owner': _projectionCanary, 'text': 'x' * 70000}),
-        ),
-      ];
-      for (final (name, field, raw) in cases) {
-        await automaticSourcesTest((f) async {
+    final cases = <(String, String, String)>[
+      ('malformed-string', 'description', '{"owner":"$_projectionCanary"'),
+      (
+        'duplicate-string',
+        'description',
+        '{"text":"$_projectionCanary","text":"duplicate"}',
+      ),
+      (
+        'duplicate-column',
+        'extensions_json',
+        '{"text":"$_projectionCanary","text":"duplicate"}',
+      ),
+      ('scalar-column', 'extensions_json', jsonEncode(_projectionCanary)),
+      ('wrong-map-column', 'extensions_json', jsonEncode([_projectionCanary])),
+      (
+        'wrong-array-column',
+        'tags_json',
+        jsonEncode({'text': _projectionCanary}),
+      ),
+      (
+        'deep-column',
+        'extensions_json',
+        jsonEncode(nested(_projectionCanary, 25)),
+      ),
+      (
+        'shared-depth',
+        'description',
+        jsonEncode(nested(jsonEncode(nested(_projectionCanary, 14)), 12)),
+      ),
+      (
+        'shared-nodes',
+        'description',
+        jsonEncode({
+          'text': jsonEncode(List.generate(160, (_) => List.filled(32, 0))),
+        }),
+      ),
+      (
+        'shared-raw',
+        'description',
+        jsonEncode({
+          'text': jsonEncode({'text': 'x' * 25000}),
+        }),
+      ),
+      (
+        'oversized-string',
+        'description',
+        jsonEncode({'owner': _projectionCanary, 'text': 'x' * 70000}),
+      ),
+    ];
+    for (final (name, field, raw) in cases) {
+      test(
+        name,
+        () => automaticSourcesTest((f) async {
           // Fixed fixture columns only, never model-supplied SQL.
           await f.native.db.customStatement(
             'INSERT INTO characters(char_id,name,"$field") VALUES(?,?,?)',
@@ -963,11 +959,11 @@ void main() {
           } finally {
             reader.retire();
           }
-        });
-      }
-    },
-    skip: !Platform.isWindows,
-  );
+        }),
+        skip: !Platform.isWindows,
+      );
+    }
+  });
 
   test(
     'correction hidden unresolved rewrite descendants and nullable direct-character canon owners issue no selectors bodies or outward POST',

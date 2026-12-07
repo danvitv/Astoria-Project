@@ -6,6 +6,7 @@ import 'package:glaze_flutter/core/llm/transport/native_tool_types.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/db/repositories/character_repo.dart';
 import 'package:glaze_flutter/core/state/global_regex_provider.dart';
+import 'package:glaze_flutter/core/state/native_global_regex_port.dart';
 import 'package:glaze_flutter/core/models/preset.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_app_control_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_ui_bridge.dart';
@@ -96,6 +97,7 @@ void main() {
       expect(reply.status, 'complete');
       f.noEgress(reply.body);
     },
+    pumpNativeTeardown: true,
   );
 
   domainLoopTest(
@@ -536,7 +538,10 @@ void main() {
     'MODEL profile metadata uses already-loaded original regex count, never activation or private configuration',
     (tester, f) async {
       final core = f.screen.core, c = core.container;
-      core.isolation.extraAllowed.add(globalRegexProvider);
+      core.isolation.extraAllowed.addAll({
+        globalRegexProvider,
+        nativeGlobalRegexOwnerRegistryProvider,
+      });
       await configurationAction(tester, () async {
         await c.read(globalRegexProvider.future);
         await c

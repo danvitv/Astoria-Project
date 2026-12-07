@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
 import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_provider.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_action_strip.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_composer_bar.dart';
 
 import 'helpers/support_model_screen_fixture.dart';
@@ -112,16 +113,27 @@ Future<SupportModelUiBridge> compactReadyButton(
   ModelScreenFixture f,
   Key key,
 ) async {
+  if (key == compactButton && find.byKey(key).evaluate().isEmpty) {
+    final toggle = find.byKey(const ValueKey('support_drawer_toggle'));
+    if (toggle.hitTestable().evaluate().length == 1) {
+      await f.action(tester, () => tester.tap(toggle));
+      await tester.pumpAndSettle();
+    }
+  }
   for (var frame = 0; frame < 8; frame++) {
     await tester.pump();
     await f.action(tester, () => Future<void>.delayed(Duration.zero));
     final finder = find.byKey(key);
     if (finder.evaluate().length != 1) continue;
+    if (key == compactButton && finder.hitTestable().evaluate().isEmpty) {
+      await tester.ensureVisible(finder);
+      await tester.pump();
+    }
     final composer = tester.widget<SupportComposerBar>(
       find.byType(SupportComposerBar),
     );
     final owner = composer.nativeOwner;
-    if (tester.widget<IconButton>(finder).onPressed != null &&
+    if (_enabled(tester, finder) &&
         finder.hitTestable().evaluate().length == 1 &&
         composer.available &&
         !composer.busy &&
@@ -136,6 +148,13 @@ Future<SupportModelUiBridge> compactReadyButton(
   );
 }
 
+bool _enabled(WidgetTester tester, Finder finder) =>
+    switch (tester.widget(finder)) {
+      SupportActionTile(:final busy, :final onTap) => !busy && onTap != null,
+      IconButton(:final onPressed) => onPressed != null,
+      _ => false,
+    };
+
 /// Gestures must originate in ModelScreenFixture.action's guarded REAL async
 /// zone, just like the already-passing Send/Enter screen tests. A widget-test
 /// fake-zone tap captures native SQL/AEAD/Future continuations on the wrong
@@ -149,7 +168,7 @@ Future<void> compactGesture(
   final finder = find.byKey(key);
   expect(finder, findsOneWidget);
   expect(finder.hitTestable(), findsOneWidget);
-  expect(tester.widget<IconButton>(finder).onPressed, isNotNull);
+  expect(_enabled(tester, finder), isTrue);
   final composer = tester.widget<SupportComposerBar>(
     find.byType(SupportComposerBar),
   );

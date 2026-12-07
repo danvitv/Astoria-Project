@@ -128,23 +128,27 @@ void main() {
       'actual roleplay metadata edits preserve theme and exact support history; theme=$theme',
       (f) async {
         f.allowMetadata = true;
-        final choice = (await f.controller.prepareMessages(
+        final prepared = await f.controller.prepareMessages(
           await f.review(),
           SupportConsentSelectionSource.roleplay,
           'synthetic-game',
-        ))!;
+        );
+        expect(prepared, isNotNull, reason: 'Exact roleplay source metadata');
+        final choice = prepared!;
         expect(choice.page.items.map((m) => m.messageId), [
           'game-a',
           'game-b',
           'game-c',
         ]);
+        expect(choice.page.roleplaySession!.sessionId, 'synthetic-game');
         expect(choice.page.bodiesRead, false);
+        expect(choice.page.attachmentsIncluded, false);
         expect(
-          await f.controller.selectMessages(choice, ['game-c', 'game-a']),
+          await f.controller.selectMessages(choice, ['game-c', 'game-b']),
           true,
         );
         var policy = await f.policy();
-        expect(policy.scope!.gameHistory!.messageIds, ['game-a', 'game-c']);
+        expect(policy.scope!.gameHistory!.messageIds, ['game-b', 'game-c']);
         expect(policy.scope!.supportHistory!.messageIds, ['support-a']);
         expect(policy.scope!.safeCategories, {
           SupportSafeCategory.connections,

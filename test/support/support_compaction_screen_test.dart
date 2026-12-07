@@ -114,11 +114,8 @@ void main() {
       'measured near-limit input triggers auto compact iff DCP $enabled',
       (tester, f) async {
         await f.action(tester, () async {
-          await f.store.changeSettings(
-            ModelScreenFixture.session,
-            (s) => s.copyWith(dcpCompressionEnabled: enabled),
-          );
-          await f.workspace.refresh();
+          expect(await f.workspace.setDcpCompression(enabled), isTrue);
+          expect(f.state.settings.dcpCompressionEnabled, enabled);
         });
         await tester.pumpAndSettle();
         f.response = compactResponse(

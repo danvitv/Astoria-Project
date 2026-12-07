@@ -111,25 +111,15 @@ extension _ModelToolActivity on _ModelRun {
   }
 }
 
-/// Presentation-only forwarding of the original native request and exact lease.
-/// It cannot accept, replace, revive, or serialize a confirmation.
-final class _ModelToolConfirmation implements SupportAppConfirmationPort {
-  _ModelToolConfirmation(this.run, this.native);
-  final _ModelRun run;
-  final SupportAppConfirmationPort native;
-
-  @override
-  Future<SupportAppConfirmationLease?> confirm(
-    SupportAppConfirmationRequest request,
-  ) {
-    run.toolActivity(
+extension on _ModelRun {
+  void reportToolConfirmation(SupportAppConfirmationRequest request) {
+    toolActivity(
       SupportModelToolStage.confirmation,
       detail: SupportSourceToolNames.body.contains(request.action)
-          ? run.toolSourcePart == null
+          ? toolSourcePart == null
                 ? 'Ожидание твоего согласия на чтение и передачу выбранной модели'
-                : 'Ожидание твоего согласия на часть ${run.toolSourcePart} и её передачу выбранной модели'
+                : 'Ожидание твоего согласия на часть $toolSourcePart и её передачу выбранной модели'
           : 'Ожидание твоего подтверждения действия',
     );
-    return native.confirm(request);
   }
 }

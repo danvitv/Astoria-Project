@@ -73,17 +73,6 @@ final class _WindowsApi {
         Int32 Function(Pointer<Void>, Int32, Pointer<Void>, Uint32),
         int Function(Pointer<Void>, int, Pointer<Void>, int)
       >('SetFileInformationByHandle');
-  late final _attributes = library
-      .lookupFunction<
-        Uint32 Function(Pointer<Uint16>),
-        int Function(Pointer<Uint16>)
-      >('GetFileAttributesW');
-  // Pure thread-local DWORD getter: no filesystem work, blocking or callbacks.
-  // Only this error consumer is leaf; the filesystem producer remains non-leaf.
-  late final _error = library.lookupFunction<Uint32 Function(), int Function()>(
-    'GetLastError',
-    isLeaf: true,
-  );
   late final _drive = library
       .lookupFunction<
         Uint32 Function(Pointer<Uint16>),
@@ -206,16 +195,15 @@ final class _WindowsApi {
     String path, {
     DatabaseSnapshotIdentityRole role = DatabaseSnapshotIdentityRole.ownedStage,
   }) => _withText(path, (pointer) {
-    // Symbol resolution is not the first FFI invocation. Resolve both bindings
-    // and invoke the pure error getter BEFORE producing the error to capture,
-    // so its cold call setup is outside the capture interval as well.
-    final getAttributes = _attributes;
-    final getLastError = _error;
-    getLastError();
-    final attributes = getAttributes(pointer);
-    final error = getLastError(); // Before Dart branching can enter the VM.
-    if (attributes != 0xffffffff) return true;
-    if (error == 2 || error == 3) return false;
+    int presence;
+    try {
+      presence = snapshotWindowsEntryPresence(pointer);
+    } on ArgumentError {
+      // Older or incompatible native assets cannot prove entry identity.
+      presence = -1;
+    }
+    if (presence == 1) return true;
+    if (presence == 0) return false;
     throw _identityFailure(
       role,
       DatabaseSnapshotIdentityBoundary.entryAttributes,

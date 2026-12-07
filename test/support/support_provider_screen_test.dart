@@ -2,21 +2,37 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_native_runtime.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_key_sheet.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_sheet.dart';
+import 'package:go_router/go_router.dart';
 
 import 'support_provider_action_fixture.dart' show ProviderActionFixture;
 import 'support_provider_screen_fixture.dart';
 
 void main() {
   providerScreenTest(
-    'default-OFF provider sheet is passive and never reads saved keys',
+    'default-OFF provider entry pushes API settings without reading saved keys',
     (tester, f) async {
       await f.mount(tester);
-      final before = List.of(f.root.backing.storage.operations);
+      final runtime = f.root.controller.runtime;
+      final policy = runtime.localPermissionSnapshot.preferences!;
+      expect(policy.isGlobal, isTrue);
+      expect(policy.grants, isEmpty);
+      final vault = List.of(f.root.backing.storage.operations);
+      final database = List.of(f.root.backing.events);
       await f.tap(tester, 'support_provider_open');
-      expect(f.controller(tester), isNull);
+      final destination = find.byKey(providerApiSettingsKey);
+      expect(destination, findsOneWidget);
+      expect(GoRouter.of(tester.element(destination)).canPop(), isTrue);
+      expect(
+        find.byType(SupportProviderSheet, skipOffstage: false),
+        findsNothing,
+      );
       expect(find.byKey(const ValueKey('support_provider_form')), findsNothing);
-      expect(f.root.backing.storage.operations, before);
+      expect(runtime.localPermissionSnapshot.preferences, same(policy));
+      expect(f.root.backing.storage.operations, vault);
+      expect(f.root.backing.events, database);
       expect(f.root.requests, isEmpty);
     },
     permissions: false,
@@ -30,7 +46,11 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
-        await f.mount(tester);
+        await f.mount(tester, legacyScoped: true);
+        // Keep the original consent owner alive through a write of an
+        // already-redacted synthetic key, as in the manual provider flow.
+        f.root.backing.redaction.registerSecret(ProviderActionFixture.secret);
+        await tester.pump();
         await f.tap(tester, 'support_provider_open');
         final c = f.controller(tester)!;
         await f.idle(tester, c);
@@ -186,7 +206,7 @@ void main() {
   providerScreenTest(
     'review cancellation and route close make retained final gesture inert',
     (tester, f) async {
-      await f.mount(tester);
+      await f.mount(tester, legacyScoped: true);
       await f.tap(tester, 'support_provider_open');
       final c = f.controller(tester)!;
       await f.idle(tester, c);
@@ -205,6 +225,8 @@ void main() {
       expect(c.originalJob, isNull);
       await f.tap(tester, 'support_provider_cancel', waits: false);
       expect(c.current, isFalse);
+      c.confirm(retained);
+      expect(c.originalJob, isNull);
       expect(
         await f.join(
           tester,

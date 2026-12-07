@@ -57,8 +57,14 @@ void main() {
           final preview = preparation.preview!;
           expect(preview.supportMessages, 1);
           expect(preview.gameMessages, 0);
-          expect(preview.messages.length, 3);
-          expect(preview.messages[1].text, 'Selected native history');
+          expect(preview.messages.map((message) => message.role), [
+            'system',
+            'user',
+          ]);
+          expect(
+            preview.messages.last.text,
+            startsWith('Selected native history\n\nQuestion '),
+          );
           expect(
             preview.messages.last.text,
             isNot(contains(SupportProviderModelFixture.key)),
@@ -120,7 +126,7 @@ void main() {
           final body =
               jsonDecode(wire.delegate.upload!) as Map<String, dynamic>;
           for (final message in preview.messages) {
-            expect(wire.delegate.upload, contains(message.text));
+            expect(wire.delegate.upload, contains(jsonEncode(message.text)));
           }
           if (protocol == 'gemini') {
             final generation = body['generationConfig'] as Map<String, dynamic>;

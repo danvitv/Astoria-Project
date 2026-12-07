@@ -89,12 +89,19 @@ void main() {
           () => core.native.native.isCurrent,
         );
         try {
-          final result = await configurationAction(
+          final (write,) = await configurationAction(
             tester,
-            () => port.disable(
-              port.observe(syntheticGlobalRegexId)!,
-              () => core.native.native.isCurrent,
+            () => (
+              port.disable(
+                port.observe(syntheticGlobalRegexId)!,
+                () => core.native.native.isCurrent,
+              ),
             ),
+          );
+          final result = await f.screen.join(
+            tester,
+            write,
+            pumpDuration: Duration.zero,
           );
           expect(
             core.prefs.getString(NativeGlobalRegexPort.key),
@@ -114,6 +121,7 @@ void main() {
           port.dispose();
         }
       },
+      pumpNativeTeardown: true,
     );
   }
 

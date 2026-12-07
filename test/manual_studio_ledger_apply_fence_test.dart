@@ -159,7 +159,7 @@ void main() {
       switch (operation) {
         _Operation.rerun => service.rerun(
           sessionId: 'session',
-          target: endpoint,
+          target: messages.last,
         ),
         _Operation.reconcile => service.reconcile('session'),
         _Operation.regenerate => service.regenerateLatest(
@@ -198,6 +198,7 @@ void main() {
       expectApplyAvailable('session');
     });
 
+    if (operation == _Operation.recoverMissing) continue;
     test(
       '${operation.name} holds lease through preparation, executor and diagnostics',
       () async {
@@ -236,6 +237,37 @@ void main() {
       },
     );
   }
+
+  test(
+    'recoverMissing holds lease while checking the historical endpoint',
+    () async {
+      final readStarted = Completer<void>();
+      final releaseRead = Completer<void>();
+      chatRepo.beforeRead = () async {
+        if (!readStarted.isCompleted) readStarted.complete();
+        await releaseRead.future;
+      };
+      var diagnostics = 0;
+      trackerRepo.beforeDiagnostic = () async {
+        diagnostics++;
+      };
+
+      final future = invoke(_Operation.recoverMissing);
+      expect(gate.tryApply('session'), isNull);
+      await readStarted.future;
+      expect(gate.tryApply('session'), isNull);
+      expectApplyAvailable('other');
+      releaseRead.complete();
+
+      // The due endpoint precedes the trigger: a historical turn cannot replay.
+      final result = await future;
+      expect(result.target.id, endpoint.id);
+      expect(result.result, LedgerRunResult.historicalTurnUnavailable);
+      expect(executor.calls, 0);
+      expect(diagnostics, 0);
+      expectApplyAvailable('session');
+    },
+  );
 
   test(
     'executor failure retains lease until its async cleanup settles',

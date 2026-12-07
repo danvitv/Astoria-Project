@@ -93,7 +93,7 @@ void main() {
     test('unknown marker/version/type never defaults to a clean recipe', () {
       for (final value in [
         0,
-        2,
+        5,
         '1',
         1.0,
         null,
@@ -107,6 +107,11 @@ void main() {
           SupportModelProvenanceFailure.unsupportedFormat,
         );
       }
+      // v2 is known, but a v1 payload lacks its required conversation IDs.
+      expect(
+        _decode(jsonEncode(_wire(_recipe())..['version'] = 2)).failure,
+        SupportModelProvenanceFailure.invalidEncoding,
+      );
       for (final value in ['', 'legacy', null, 1, false]) {
         final wire = _wire(_recipe())..['marker'] = value;
         expect(

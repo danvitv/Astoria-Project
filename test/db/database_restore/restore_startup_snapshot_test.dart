@@ -135,7 +135,9 @@ void main() {
               snapshot.then<void>((result) {
                 if (!reached.isCompleted) {
                   throw TestFailure(
-                    'Snapshot stopped before backup boundary (${result.status.name})',
+                    'Snapshot stopped before backup boundary '
+                    '(${result.status.name}); native identity boundary: '
+                    '${native.identityFailure ?? 'none'}',
                   );
                 }
               }),

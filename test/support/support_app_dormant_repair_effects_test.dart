@@ -23,7 +23,7 @@ void main() {
     (tester, f) async {
       final core = f.screen.core, c = core.container, db = core.native.db;
       scriptDormantRepair(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await f.apply(tester);
       final applied = await f.finish(tester);
       expect(applied.body, contains('изменение сохранено'));
@@ -37,7 +37,7 @@ void main() {
         );
       });
       scriptDormantUndo(f);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantUndoInstruction);
       await f.apply(tester);
       final undone = await f.finish(tester);
       final rows = await configurationAction(
@@ -71,7 +71,7 @@ void main() {
           .existing(DomainLoopFixture.session)!;
       await configurationAction(tester, () => seedDomainCollector(f));
       scriptDormantRepair(f, collector: true);
-      await f.start(tester);
+      await f.start(tester, instruction: dormantRepairInstruction);
       await f.apply(tester);
       final reply = await f.finish(tester);
       expect(reply.body, contains('изменение сохранено'));
@@ -107,20 +107,28 @@ Future<void> _roundTrip(
 }) async {
   final core = f.screen.core, c = core.container, db = core.native.db;
   if (collector) {
-    await configurationAction(tester, () => seedDomainCollector(f));
+    final (seed,) = await configurationAction(
+      tester,
+      () => (seedDomainCollector(f),),
+    );
+    await f.screen.join(tester, seed);
   }
   final original = await configurationAction(
     tester,
     () => c.read(chatRepoProvider).getById(DomainLoopFixture.session),
   );
   final definitions = c.read(supportAppActionRegistryProvider).definitions;
-  expect(definitions.length, inInclusiveRange(41, 42));
+  expect(definitions.map((definition) => definition.name), containsAll([
+    'astoria_session_integrity',
+    'astoria_session_repair',
+    'astoria_session_repair_undo',
+  ]));
   expect(definitions.length, lessThanOrEqualTo(NativeToolLimits.definitions));
   expect(definitions.where((d) => d.name.contains('dormant')), isEmpty);
   expectStillDormant(f);
   var sawSynchronousFence = false;
   core.native.sql.afterSelect = (statement, _) async {
-    if (statement.startsWith('SELECT (coalesce(length(CAST(') &&
+    if (statement.startsWith('SELECT ((coalesce(length(CAST(') &&
         statement.contains('chat_sessions')) {
       sawSynchronousFence = c
           .read(chatSourceMutationRegistryProvider)
@@ -128,7 +136,7 @@ Future<void> _roundTrip(
     }
   };
   scriptDormantRepair(f, collector: collector);
-  await f.start(tester);
+  await f.start(tester, instruction: dormantRepairInstruction);
   expect(sawSynchronousFence, true);
   expect(
     c
@@ -186,7 +194,7 @@ Future<void> _roundTrip(
   }
   expectStillDormant(f);
   scriptDormantUndo(f);
-  await f.start(tester);
+  await f.start(tester, instruction: dormantUndoInstruction);
   await f.apply(tester);
   final undone = await f.finish(tester);
   expect(undone.body, contains('изменение сохранено'));

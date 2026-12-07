@@ -14,6 +14,24 @@ import 'helpers/support_text_context_fixture.dart';
 
 const _session = SupportTextContextFixture.roleplayId;
 const _bound = nav.WorkBound();
+const _ordinaryKey = nav.SourceKey(nav.SourceDomain.ordinaryPreset, 'same-id');
+const _studioKey = nav.SourceKey(nav.SourceDomain.studioPreset, 'same-id');
+const _ordinaryNeedle = 'ordinary needle';
+const _studioNeedle = 'studio needle';
+
+// These fixture-backed domains support lookup by native ID. Application data
+// uses a dataset catalog, and Astoria conversations are issued by discovery.
+const _nativeSources = [
+  (nav.SourceKey(nav.SourceDomain.game, _session), 'Synthetic'),
+  (_ordinaryKey, _ordinaryNeedle),
+  (_studioKey, _studioNeedle),
+  (nav.SourceKey(nav.SourceDomain.memory, _session), 'needle'),
+  (nav.SourceKey(nav.SourceDomain.savedSummary, _session), 'needle'),
+  (nav.SourceKey(nav.SourceDomain.ledgerState, _session), 'needle'),
+  (nav.SourceKey(nav.SourceDomain.ledgerSnapshot, _session), 'needle'),
+  (nav.SourceKey(nav.SourceDomain.reconciliation, _session), 'needle'),
+  (nav.SourceKey(nav.SourceDomain.characterKnowledge, _session), 'needle'),
+];
 
 SupportSourceNavigationRepo _repo(
   SupportSourceTextNativeFixture f, {
@@ -52,7 +70,7 @@ Future<void> _allDomains(SupportSourceTextNativeFixture f) async {
             'id': 'authored',
             'name': 'Ordinary block',
             'role': 'system',
-            'content': 'ordinary needle',
+            'content': _ordinaryNeedle,
             'enabled': true,
           },
         ],
@@ -72,7 +90,7 @@ Future<void> _allDomains(SupportSourceTextNativeFixture f) async {
           'id': 'seed',
           'name': 'Raw seed name',
           'kind': 'custom_text',
-          'content': 'studio needle',
+          'content': _studioNeedle,
           'enabled': true,
         },
       ]),
@@ -679,12 +697,13 @@ void main() {
     'missing stored domains are empty, not fabricated current sources',
     () async {
       final repo = _repo(f);
-      for (final domain in nav.SourceDomain.values.where(
-        (d) => d != nav.SourceDomain.game,
-      )) {
+      for (final (key, _) in _nativeSources) {
+        final domain = key.domain;
+        if (domain == nav.SourceDomain.game) continue;
         final page = await repo.discover(domain, null, null, _bound);
         expect(page.items, isEmpty, reason: domain.name);
-        expect(page.complete, isTrue);
+        expect(page.complete, isTrue, reason: domain.name);
+        expect(await repo.observe(key, _bound), isNull, reason: domain.name);
       }
     },
   );
@@ -698,33 +717,29 @@ void main() {
       expect(repo.usesDatabase(f.db), isTrue);
       await f.db.runWithInterceptor(() async {
         f.observe();
-        for (final domain in nav.SourceDomain.values) {
-          final id =
-              domain == nav.SourceDomain.ordinaryPreset ||
-                  domain == nav.SourceDomain.studioPreset
-              ? 'same-id'
-              : _session;
-          final source = (await repo.observe(
-            nav.SourceKey(domain, id),
-            _bound,
-          ))!;
-          final roots = await repo.contents(
-            source,
-            repo.approvalScope(source)!,
-            null,
-            null,
-            _bound,
-          );
-          expect(roots.items, isNotEmpty, reason: domain.name);
-          final hits = await _searchAll(
-            repo,
-            source,
-            domain == nav.SourceDomain.game ? 'Synthetic' : 'needle',
-          );
-          expect(hits, isNotEmpty, reason: domain.name);
+        for (final (key, literal) in _nativeSources) {
+          final observed = await repo.observe(key, _bound);
+          expect(observed, isNotNull, reason: key.domain.name);
+          final source = observed!;
+          expect(source.key, key);
+          final approved = repo.approvalScope(source);
+          expect(approved, isNotNull, reason: key.domain.name);
+          final scope = approved!;
+          final roots = await repo.contents(source, scope, null, null, _bound);
+          expect(roots.items, isNotEmpty, reason: key.domain.name);
+          final hits = await _searchAll(repo, source, literal);
+          expect(hits, isNotEmpty, reason: key.domain.name);
+          final otherPresetNeedle = switch (key.domain) {
+            nav.SourceDomain.ordinaryPreset => _studioNeedle,
+            nav.SourceDomain.studioPreset => _ordinaryNeedle,
+            _ => null,
+          };
+          if (otherPresetNeedle != null) {
+            expect(await _searchAll(repo, source, otherPresetNeedle), isEmpty);
+          }
           final read = await repo.read(
             source,
-            repo.approvalScope(source)!,
+            scope,
             nav.ReadQuery(hits.first.selection, 0, 0),
             _bound,
           );
@@ -837,19 +852,19 @@ void main() {
   test(
     'oversized >2000-message history is selected in SQLite with ACTIVE neighbours',
     () async {
-      final filler = List.filled(1200, 'x').join();
-      await f.replaceRoleplay(
-        List.generate(
-          2305,
-          (i) => {
-            ...SupportTextContextFixture.message(
-              'm-$i',
-              body: i == 2250 ? 'far needle' : '$i $filler',
-            ),
-            if (i == 2249) 'isHidden': true,
-          },
-        ),
+      final filler = 'x' * 400;
+      final messages = List.generate(
+        2305,
+        (i) => {
+          ...SupportTextContextFixture.message(
+            'm-$i',
+            body: i == 2250 ? 'far needle' : '$i $filler',
+          ),
+          if (i == 2249) 'isHidden': true,
+        },
       );
+      expect(jsonEncode(messages).length, greaterThan(2 * 1024 * 1024));
+      await f.replaceRoleplay(messages);
       await _index(f);
       final repo = _repo(f);
       await f.db.runWithInterceptor(() async {

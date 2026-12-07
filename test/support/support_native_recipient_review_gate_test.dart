@@ -39,25 +39,52 @@ Future<List<String>> _renderReview(
         appSettingsProvider.overrideWith(NativeWidgetAppSettings.new),
       ],
       child: localizedNativeWidget(
-        SupportPrivacyReviewSheet(
-          controller: f.controller,
-          review: review,
-          isCurrent: () => true,
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showModalBottomSheet<bool>(
+              context: context,
+              useRootNavigator: true,
+              isScrollControlled: true,
+              backgroundColor: Colors.transparent,
+              builder: (_) => SupportPrivacyReviewSheet(
+                controller: f.controller,
+                review: review,
+                isCurrent: () => true,
+              ),
+            ),
+            child: const Text('Open native recipient review'),
+          ),
         ),
       ),
     ),
   );
   await tester.pumpAndSettle();
+  await tester.tap(find.text('Open native recipient review'));
+  await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
+  final sheet = find.byType(SupportPrivacyReviewSheet);
+  expect(sheet, findsOneWidget);
+  expect(ModalRoute.of<bool>(tester.element(sheet))?.isCurrent, true);
   expect(find.text('Synthetic selected connection'), findsOneWidget);
   expect(find.text('synthetic-model'), findsOneWidget);
   expect(find.textContaining('https://'), findsNothing);
   expect(find.textContaining(NativeFixture.canary), findsNothing);
   expect(find.textContaining('/v1/'), findsNothing);
+  expect(f.runtime.recipientConfirmed, false);
+  expect(f.selectedLoads, 0);
+  expect(f.api.bulkReads, 0);
   return tester
-      .widgetList<Text>(find.byType(Text))
+      .widgetList<Text>(find.descendant(of: sheet, matching: find.byType(Text)))
       .map((text) => text.data ?? '')
       .toList();
+}
+
+Future<void> _dismissReview(WidgetTester tester) async {
+  final cancel = find.byKey(const ValueKey('support_privacy_review_cancel'));
+  expect(cancel.hitTestable(), findsOneWidget);
+  await tester.tap(cancel);
+  await tester.pumpAndSettle();
+  expect(find.byType(SupportPrivacyReviewSheet), findsNothing);
 }
 
 void main() {
@@ -80,11 +107,15 @@ void main() {
       f,
       'https://synthetic.invalid/v1/chat/completions',
     );
+    expect(find.text('HTTPS · synthetic.invalid'), findsOneWidget);
+    await _dismissReview(tester);
     final replacement = await _renderReview(
       tester,
       f,
       'https://replacement.invalid/v1/chat/completions',
     );
+    expect(find.text('HTTPS · replacement.invalid'), findsOneWidget);
+    expect(find.text('HTTPS · synthetic.invalid'), findsNothing);
     expect(
       replacement,
       isNot(equals(original)),
@@ -108,6 +139,7 @@ void main() {
         );
         expect(find.text('HTTPS · synthetic.invalid'), findsOneWidget);
         expect(find.text('Chat Completions'), findsOneWidget);
+        await _dismissReview(tester);
         await _renderReview(
           tester,
           f,
@@ -115,6 +147,7 @@ void main() {
         );
         expect(find.text('HTTP · synthetic.invalid:8080'), findsOneWidget);
         expect(find.text('HTTPS · synthetic.invalid'), findsNothing);
+        await _dismissReview(tester);
         await _renderReview(
           tester,
           f,
@@ -163,6 +196,7 @@ void main() {
           findsOneWidget,
         );
         expect(find.textContaining('/models/'), findsNothing);
+        await _dismissReview(tester);
       }
     },
   );

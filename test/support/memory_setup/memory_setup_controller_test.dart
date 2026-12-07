@@ -14,61 +14,67 @@ void main() {
       final beforeMemory = f.prefs.getString('memorySettings');
       final beforePipeline = f.prefs.getString('pipelineSettings');
       try {
-        await configurationAction(tester, () async {
-          expect(c.service.current, true);
+        expect(c.service.current, true);
+        await f.runNative(tester, () async {
           await c.selectTarget(
             f.service.targets.singleWhere(
               (t) => t.sessionId == DomainLoopFixture.session,
             ),
           );
-          expect(c.selected, true);
-          expect(c.busy, false);
-          expect(c.service.current, true);
-          expect(await books.getBySessionId(DomainLoopFixture.session), isNull);
+        });
+        expect(c.selected, true);
+        expect(c.busy, false);
+        expect(c.service.current, true);
+        final initial = await f.runNative(
+          tester,
+          () => books.getBySessionId(DomainLoopFixture.session),
+        );
+        expect(initial, isNull);
 
-          for (var question = 0; question < 5; question++) {
-            expect(c.question, question);
-            expect(c.finished, false);
-            c.next();
-          }
-          expect(c.finished, true);
-          c.back();
-          expect(c.question, 4);
+        for (var question = 0; question < 5; question++) {
+          expect(c.question, question);
           expect(c.finished, false);
           c.next();
-          expect(c.finished, true);
+        }
+        expect(c.finished, true);
+        c.back();
+        expect(c.question, 4);
+        expect(c.finished, false);
+        c.next();
+        expect(c.finished, true);
 
+        await f.runNative(tester, () async {
           await c.prepare(MemorySetupScope.session);
           final reviewed = c.review;
-          expect(reviewed, isNotNull);
-          expect(reviewed!.current, true);
-          expect(reviewed.scope, MemorySetupScope.session);
-          expect(jsonEncode(reviewed.after), contains('creationSettings'));
-          expect(
+          expectSync(reviewed, isNotNull);
+          expectSync(reviewed!.current, true);
+          expectSync(reviewed.scope, MemorySetupScope.session);
+          expectSync(jsonEncode(reviewed.after), contains('creationSettings'));
+          expectSync(
             jsonEncode([reviewed.before, reviewed.after]),
             isNot(contains(f.secret)),
           );
-          expect(await books.getBySessionId(DomainLoopFixture.session), isNull);
-          expect(c.receipts, isEmpty);
+          expectSync(await books.getBySessionId(DomainLoopFixture.session), isNull);
+          expectSync(c.receipts, isEmpty);
 
           await c.confirm(reviewed);
-          expect(c.review, isNull);
-          expect(c.busy, false);
-          expect(c.status, startsWith('Этот план сохранён.'));
+          expectSync(c.review, isNull);
+          expectSync(c.busy, false);
+          expectSync(c.status, startsWith('Этот план сохранён.'));
           final book = await books.getBySessionId(DomainLoopFixture.session);
-          expect(book, isNotNull);
-          expect(book!.settings.memoryMode, 'balanced');
-          expect(book.settings.maxInjectedTokens, 2048);
-          expect(c.receipts.keys, [MemorySetupScope.session]);
-          expect(f.prefs.getString('memorySettings'), beforeMemory);
-          expect(f.prefs.getString('pipelineSettings'), beforePipeline);
+          expectSync(book, isNotNull);
+          expectSync(book!.settings.memoryMode, 'balanced');
+          expectSync(book.settings.maxInjectedTokens, 2048);
+          expectSync(c.receipts.keys, [MemorySetupScope.session]);
+          expectSync(f.prefs.getString('memorySettings'), beforeMemory);
+          expectSync(f.prefs.getString('pipelineSettings'), beforePipeline);
 
           // A consumed review cannot replace the fresh native Undo gesture.
           await c.confirm(reviewed);
-          expect(await books.getBySessionId(DomainLoopFixture.session), book);
+          expectSync(await books.getBySessionId(DomainLoopFixture.session), book);
           await c.checkReadiness();
-          expect(c.readiness, isNotNull);
-          expect(
+          expectSync(c.readiness, isNotNull);
+          expectSync(
             c.readiness!.steps,
             contains(
               'Утверждение: 0 ожидают явного Approve. Генерация не активирует запись.',
@@ -76,18 +82,22 @@ void main() {
           );
           await c.prepareUndo(MemorySetupScope.session);
           final undo = c.review;
-          expect(undo, isNotNull);
-          expect(undo!.isUndo, true);
-          expect(undo.current, true);
+          expectSync(undo, isNotNull);
+          expectSync(undo!.isUndo, true);
+          expectSync(undo.current, true);
           // Preparing Undo alone never removes the created book.
-          expect(await books.getBySessionId(DomainLoopFixture.session), book);
+          expectSync(await books.getBySessionId(DomainLoopFixture.session), book);
           await c.confirm(undo);
-          expect(c.status, 'Изменения этого плана отменены.');
-          expect(c.receipts, isEmpty);
-          expect(await books.getBySessionId(DomainLoopFixture.session), isNull);
-          expect(f.prefs.getString('memorySettings'), beforeMemory);
-          expect(f.prefs.getString('pipelineSettings'), beforePipeline);
         });
+        expect(c.status, 'Изменения этого плана отменены.');
+        expect(c.receipts, isEmpty);
+        final restored = await f.runNative(
+          tester,
+          () => books.getBySessionId(DomainLoopFixture.session),
+        );
+        expect(restored, isNull);
+        expect(f.prefs.getString('memorySettings'), beforeMemory);
+        expect(f.prefs.getString('pipelineSettings'), beforePipeline);
       } finally {
         c.dispose();
       }

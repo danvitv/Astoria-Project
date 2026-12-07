@@ -12,7 +12,10 @@ void main() {
     test(
       'native invalidation port recognizes selected game $target before queued neutral deletion',
       () async {
-        await ModelProviderFixture().run((f) async {
+        await ModelProviderFixture(
+          nativeToolRuntime: false,
+          legacyPermissions: true,
+        ).run((f) async {
           await f.seedSelectedGame();
           final send = f.send();
           final preview = await f.preview(send);

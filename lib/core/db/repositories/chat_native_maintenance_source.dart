@@ -38,7 +38,10 @@ final class _ChatNativeMaintenanceReader {
     if (!current() || id.isEmpty || id.length > 96) return null;
     try {
       final rowSize = db.chatSessions.$columns
-          .map((column) => 'coalesce(length(CAST("${column.name}" AS BLOB)),0)')
+          .map(
+            (column) =>
+                'coalesce(length(CAST(session."${column.name}" AS BLOB)),0)',
+          )
           .join(' + ');
       const rowMessageBytes = '''CASE WHEN storage.session_id IS NULL THEN 0
         ELSE coalesce((SELECT sum(length(CAST(message.message_json AS BLOB)))

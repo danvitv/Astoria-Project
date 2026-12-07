@@ -82,7 +82,7 @@ final class _ModelSourceApproval implements nav.ApprovalPort {
         'origin': _safeText(redactor, owner._destination!.origin, 256),
       },
     );
-    final lease = await context.confirmation!.confirm(native);
+    final lease = await context.requestConfirmation(native);
     owner.check(context);
     owner.run.toolActivity(
       SupportModelToolStage.executing,

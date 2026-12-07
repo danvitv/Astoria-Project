@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
-import 'package:glaze_flutter/features/support_assistant/state/support_data_consent_admission.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_application_data_consent.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_composer_bar.dart';
@@ -79,8 +78,10 @@ void main() {
   testWidgets('consent never sends a draft changed while the sheet is open', (
     tester,
   ) async {
-    final fixture = ModelScreenFixture(confirm: false);
-    fixture.isolation.extraAllowed.add(supportDataConsentAdmissionProvider);
+    final fixture = ModelScreenFixture(
+      confirm: false,
+      offerApplicationDataConsent: true,
+    );
     await fixture.run(tester, () async {
       await _send(tester, fixture, 'сравни последние две сессии');
       await _drive(
@@ -129,8 +130,10 @@ void main() {
     testWidgets(
       'first Send ${accept ? 'grants once' : 'declines once'}; later sends and another chat have no read dialogs',
       (tester) async {
-        final fixture = ModelScreenFixture(confirm: false);
-        fixture.isolation.extraAllowed.add(supportDataConsentAdmissionProvider);
+        final fixture = ModelScreenFixture(
+          confirm: false,
+          offerApplicationDataConsent: true,
+        );
         await fixture.run(tester, () async {
           expect(find.byType(SupportApplicationDataConsentSheet), findsNothing);
           await _send(tester, fixture, 'сравни последние две сессии');

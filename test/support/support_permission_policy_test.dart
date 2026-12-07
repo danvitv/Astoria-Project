@@ -214,14 +214,14 @@ void main() {
   test(
     'synthetic all rights still never create a secret/SQL/file/prefs/HTTP capability',
     () {
-      expect(SupportPermission.values.length, 14);
+      expect(SupportPermission.values.length, 15);
       expect(
         SupportDataCategory.values.map((c) => c.name),
         isNot(contains('secret')),
       );
       expect(
         permissionPolicy(grants: SupportPermission.values).grants.length,
-        14,
+        15,
       );
     },
   );
@@ -353,7 +353,9 @@ void main() {
     'synthetic missing exact selection/recipient cannot grant dependent rights',
     () {
       for (final right in SupportPermission.values.where(
-        (r) => r != SupportPermission.confirmedSettingsChanges,
+        (r) =>
+            r != SupportPermission.confirmedSettingsChanges &&
+            r != SupportPermission.readApplicationData,
       )) {
         expect(
           () => SupportPermissionPreferences(
@@ -365,6 +367,15 @@ void main() {
           throwsStateError,
         );
       }
+      final applicationData = SupportPermissionPreferences(
+        supportSessionId: id,
+        policyIdentity: 'synthetic',
+        revision: 1,
+        grants: [SupportPermission.readApplicationData],
+      );
+      expect(applicationData.grants, {SupportPermission.readApplicationData});
+      expect(applicationData.scope, isNull);
+      expect(applicationData.recipient, isNull);
       expect(() => SupportMessageSelection([]), throwsStateError);
       expect(
         () => SupportPermissionScope(
@@ -406,6 +417,7 @@ void main() {
         permissionScope(revision: 2, gameMessages: ['game-2']),
       );
       expect(changed.grants, {
+        SupportPermission.readApplicationData,
         SupportPermission.confirmedSettingsChanges,
         SupportPermission.confirmedConnectionTests,
       });

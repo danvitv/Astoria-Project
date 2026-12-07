@@ -921,8 +921,13 @@ void main() {
         redaction.dispose();
       });
       final original = prefs.getString('gz_imggen_settings');
-      final loaded = await container.read(imageGenSettingsProvider.future);
+      final loaded = (await tester.runAsync(
+        () => container.read(imageGenSettingsProvider.future),
+      ))!;
       expect(loaded.novelai.apiKey, isEmpty);
+      await tester.runAsync(
+        () => container.read(imageNovelAiAuthProvider.future),
+      );
       var admissions = 0;
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -946,8 +951,7 @@ void main() {
       expect(find.byIcon(Icons.visibility_outlined), findsNothing);
       expect(find.text(legacy), findsNothing);
       await tester.enterText(find.byType(TextField), replacement);
-      await tester.tap(find.byTooltip('Replace key'));
-      await tester.pumpAndSettle();
+      await _submitProtectedKey(tester, 'Replace key');
       expect(field().controller.text, isEmpty);
       expect(admissions, 1);
       expect(
@@ -966,8 +970,7 @@ void main() {
         (jsonDecode(storage.values.values.single) as Map)['key'],
         replacement,
       );
-      await tester.tap(find.byTooltip('Clear protected key'));
-      await tester.pumpAndSettle();
+      await _submitProtectedKey(tester, 'Clear protected key');
       expect(admissions, 2);
       expect(field().controller.text, isEmpty);
       expect(
@@ -1007,14 +1010,16 @@ void main() {
             },
           }),
         });
-        final prefs = await TrackedSharedPreferences.getInstance();
+        final prefs = (await tester.runAsync(
+          TrackedSharedPreferences.getInstance,
+        ))!;
         final storage = FakeCredentialStorage();
         final redaction = SecretRedactionCoordinator();
         final current = SecretRedactionCoordinator();
         final previousSink = activeErrorRedactor;
         final container = ProviderContainer(
           overrides: [
-            sharedPreferencesProvider.overrideWith((ref) async => prefs),
+            sharedPreferencesProvider.overrideWithValue(AsyncData(prefs)),
             credentialVaultProvider.overrideWithValue(
               CredentialVault(storage: storage, buildChannel: 'dev'),
             ),
@@ -1027,7 +1032,9 @@ void main() {
           redaction.dispose();
           current.dispose();
         });
-        final loaded = await container.read(imageGenSettingsProvider.future);
+        final loaded = (await tester.runAsync(
+          () => container.read(imageGenSettingsProvider.future),
+        ))!;
         expect(loaded.novelai.model, model);
         expect(loaded.novelai.negativePrompt, negative);
         final original =
@@ -1058,8 +1065,14 @@ void main() {
           matching: find.byType(TextField),
         );
         expect(steps, findsOneWidget);
-        await tester.enterText(steps, '31');
-        await tester.pumpAndSettle();
+        await tester.runAsync(() => tester.enterText(steps, '31'));
+        for (var turn = 0; turn < 100; turn++) {
+          final values =
+              jsonDecode(prefs.getString('gz_imggen_settings')!) as Map;
+          if ((values['novelai'] as Map)['steps'] == 31) break;
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
         final saved = jsonDecode(prefs.getString('gz_imggen_settings')!) as Map;
         expect(saved['novelai'], {
           ...(original['novelai'] as Map),

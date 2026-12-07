@@ -19,7 +19,8 @@ void main() {
         f.core.answer('Saved the safe UI preference.'),
       ]);
       final field = find.byType(TextField).first;
-      await tester.enterText(field, 'Please hide tooltips.');
+      await tester.enterText(field, 'Change the preferences.');
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('support_composer_send_btn')));
       await f.join(tester, f.core.firstFetch.future);
       expect(find.byType(AlertDialog), findsNothing);
@@ -147,6 +148,7 @@ void main() {
         f.core.call('astoria_navigate', {'destination': 'settings'}),
       );
       await tester.enterText(find.byType(TextField).first, 'Open settings.');
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('support_composer_send_btn')));
       await f.join(tester, f.core.firstFetch.future);
       for (

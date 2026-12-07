@@ -13,13 +13,14 @@ import 'package:glaze_flutter/features/support_assistant/state/support_native_pr
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
 
 /// Finite explicit native/startup boundaries, not a universal FFI sandbox.
-/// No widgets are mounted; visuals/preferences/fonts must not evaluate at all.
+/// Each caller declares any additional providers it owns. Production storage,
+/// plugins, and network startup stay outside the synthetic graph.
 final class ModelProviderIsolation extends ProviderObserver {
   final attempts = <String>[];
   final extraAllowed = <Object>{};
   Never block(String boundary) {
     attempts.add(boundary);
-    throw StateError('Synthetic provider isolation boundary crossed.');
+    throw StateError('Synthetic provider isolation boundary crossed: $boundary');
   }
 
   @override

@@ -2,117 +2,104 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_theme_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_theme_controls.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_theme_sheet.dart';
-import 'package:glaze_flutter/features/support_assistant/widgets/support_settings_panel.dart';
 import 'package:glaze_flutter/shared/widgets/sheet_view.dart';
 
 import 'support_theme_screen_helpers.dart';
 
 void main() {
   testWidgets(
-    'actual local no model: default scope/read/change independence, no auto-grant',
+    'actual default global profile opens ordinary theme settings with no grant or observation',
     (tester) async {
-      final f = ThemeScreenFixture(permissions: false);
+      final f = ThemeScreenFixture(
+        permissions: false,
+        compatibilityPermissions: false,
+      );
       await f.run(tester, () async {
         expect(f.state.settings.hasConfiguredModel, isFalse);
         expect(f.runtime.recipientConfirmed, isFalse);
+        expect(f.runtime.snapshot.preferences?.isGlobal, isTrue);
         expect(f.controller.view.themeSelected, isFalse);
         expect(f.controller.view.rights.where((r) => r.enabled), isEmpty);
         final reads = f.theme.store.freshReads;
+        final before = await f.action(tester, f.baseline);
         final drawer = find.byKey(const ValueKey('support_drawer_toggle'));
-        if (drawer.evaluate().isNotEmpty) {
+        if (drawer.evaluate().isNotEmpty &&
+            !tester.widget<IconButton>(drawer).isSelected!) {
           await f.gesture(tester, () => tester.tap(drawer));
           await tester.pumpAndSettle();
         }
-        await f.gesture(
-          tester,
-          () => tester.tap(find.byKey(const ValueKey('support_theme_open'))),
-        );
-        await routeEndpoint(tester, find.byType(SheetView));
-        expect(find.text('support_theme_permissions'), findsOneWidget);
+        final entry = find.byKey(const ValueKey('support_theme_open'));
+        expect(entry.hitTestable(), findsOneWidget);
+        await f.gesture(tester, () => tester.tap(entry));
+        await tester.pumpAndSettle();
+        expect(find.text('ordinary-theme-escape'), findsOneWidget);
+        expect(find.byType(SupportThemeSheet), findsNothing);
+        expect(f.controller.view.themeSelected, isFalse);
+        expect(f.controller.view.rights.where((r) => r.enabled), isEmpty);
         expect(f.theme.store.freshReads, reads);
-        await f.action(
-          tester,
-          () => f.router.routerDelegate.navigatorKey.currentState!.pop(),
-        );
-        await tester.pumpAndSettle();
+        expect(f.theme.store.checkedWrites, isEmpty);
+        expect(await f.action(tester, f.baseline), before);
+      });
+    },
+  );
 
-        // Use ACTUAL privacy controls, not fixture auto-enable or fake permissions.
-        tester.view.physicalSize = const Size(390, 1100);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        await tester.pump();
-        await f.gesture(
-          tester,
-          () => tester.tap(
-            find.byKey(const ValueKey('mobile_open_settings_btn')),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final privacy = find.byKey(const ValueKey('support_privacy_group'));
-        // Its actual outer settings ListView has ONE Scrollable, no guessed owner.
-        final settingsList = find.descendant(
-          of: find.byType(SupportSettingsPanel),
-          matching: find.byType(ListView),
-        );
-        expect(settingsList, findsOneWidget);
-        await reveal(tester, f, privacy, settingsList);
-        await f.gesture(
-          tester,
-          () => tester.tap(find.text('support_privacy_title')),
-        );
-        await tester.pumpAndSettle();
-        for (final id in [
-          'support_privacy_theme_scope',
-          'support_privacy_readSafeSettings',
-        ]) {
-          final toggle = find.byKey(ValueKey(id));
-          await reveal(tester, f, toggle, settingsList);
-          final changed = await f.signal(
-            tester,
-            () => runtimeReached(
-              f,
-              () =>
-                  !f.controller.view.busy &&
-                  (id == 'support_privacy_theme_scope'
-                      ? f.controller.view.themeSelected
-                      : f.controller.view.rights
-                            .singleWhere(
-                              (r) =>
-                                  r.right == SupportPermission.readSafeSettings,
-                            )
-                            .enabled),
-            ),
-            label: 'original local privacy toggle $id',
-          );
-          await f.gesture(tester, () => tester.tap(toggle));
-          await f.finish(tester, changed);
-          await tester.pumpAndSettle();
+  testWidgets(
+    'actual local no model: scoped native read and change grants stay independent',
+    (tester) async {
+      final f = ThemeScreenFixture(permissions: false);
+      await f.run(tester, () async {
+        final controller = f.controller;
+        final reads = f.theme.store.freshReads;
+        Iterable<SupportPermission> enabled() =>
+            controller.view.rights.where((r) => r.enabled).map((r) => r.right);
+        expect(f.state.settings.hasConfiguredModel, isFalse);
+        expect(f.runtime.snapshot.preferences?.isGlobal, isFalse);
+        expect(controller.view.themeSelected, isFalse);
+        expect(enabled(), isEmpty);
+
+        // The current privacy UI offers only application-data consent. Exercise
+        // scoped compatibility grants through the real native review and store.
+        await f.action(tester, () async {
+          final review = (await controller.prepareReview(
+            displayedIntent: controller.view.displayedIntent,
+            resolveRecipient: false,
+          ))!;
           expect(
-            f.controller.view.rights
-                .singleWhere(
-                  (r) => r.right == SupportPermission.confirmedSettingsChanges,
-                )
-                .enabled,
+            await controller.setGrant(
+              review,
+              SupportPermission.readSafeSettings,
+              true,
+            ),
             isFalse,
           );
-          expect(f.theme.store.freshReads, reads);
-        }
+          expect(await controller.selectTheme(review, true), isTrue);
+        });
+        expect(controller.view.themeSelected, isTrue);
+        expect(enabled(), isEmpty);
+        expect(f.theme.store.freshReads, reads);
+
+        Future<void> grant(SupportPermission right) =>
+            f.action(tester, () async {
+              final review = (await controller.prepareReview(
+                displayedIntent: controller.view.displayedIntent,
+                resolveRecipient: false,
+              ))!;
+              expect(await controller.setGrant(review, right, true), isTrue);
+            });
+
+        await grant(SupportPermission.readSafeSettings);
+        expect(enabled(), [SupportPermission.readSafeSettings]);
         expect(f.runtime.recipientConfirmed, isFalse);
-        expect(
-          f.controller.view.rights.where((r) => r.enabled).map((r) => r.right),
-          [SupportPermission.readSafeSettings],
-        );
-        await f.action(
-          tester,
-          () => f.router.routerDelegate.navigatorKey.currentState!.pop(),
-        );
+        expect(f.theme.store.freshReads, reads);
         await tester.pumpAndSettle();
         final c = await openThemes(tester, f);
+        expect(find.text('support_theme_permissions'), findsOneWidget);
+        expect(f.theme.store.freshReads, reads);
         await readThemes(tester, f, c);
         final done = await f.signal(
           tester,
@@ -132,58 +119,15 @@ void main() {
         );
         await tapSheet(tester, f, 'support_theme_cancel');
         await tester.pumpAndSettle();
-        await f.gesture(
-          tester,
-          () => tester.tap(
-            find.byKey(const ValueKey('mobile_open_settings_btn')),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final changeList = find.descendant(
-          of: find.byType(SupportSettingsPanel),
-          matching: find.byType(ListView),
-        );
-        final changeGroup = find.byKey(const ValueKey('support_privacy_group'));
-        await reveal(tester, f, changeGroup, changeList);
-        await f.gesture(
-          tester,
-          () => tester.tap(find.text('support_privacy_title')),
-        );
-        await tester.pumpAndSettle();
-        final changeControl = find.byKey(
-          const ValueKey('support_privacy_confirmedSettingsChanges'),
-        );
-        await reveal(tester, f, changeControl, changeList);
-        final changed = await f.signal(
-          tester,
-          () => runtimeReached(
-            f,
-            () =>
-                !f.controller.view.busy &&
-                f.controller.view.rights
-                    .singleWhere(
-                      (r) =>
-                          r.right == SupportPermission.confirmedSettingsChanges,
-                    )
-                    .enabled,
-          ),
-          label: 'original local changes grant without recipient',
-        );
-        await f.gesture(tester, () => tester.tap(changeControl));
-        await f.finish(tester, changed);
+        final readCount = f.theme.store.freshReads;
+        await grant(SupportPermission.confirmedSettingsChanges);
         expect(f.runtime.recipientConfirmed, isFalse);
-        expect(
-          f.controller.view.rights.where((r) => r.enabled).map((r) => r.right),
-          [
-            SupportPermission.readSafeSettings,
-            SupportPermission.confirmedSettingsChanges,
-          ],
-        );
+        expect(enabled(), [
+          SupportPermission.readSafeSettings,
+          SupportPermission.confirmedSettingsChanges,
+        ]);
+        expect(f.theme.store.freshReads, readCount);
         expect(f.theme.store.checkedWrites, isEmpty);
-        await f.action(
-          tester,
-          () => f.router.routerDelegate.navigatorKey.currentState!.pop(),
-        );
         await tester.pumpAndSettle();
         final fresh = await openThemes(tester, f);
         await readThemes(tester, f, fresh);
@@ -194,6 +138,13 @@ void main() {
           isNull,
         ); // prerequisite + review are NOT approval
         expect(f.theme.store.checkedWrites, isEmpty);
+        expect(
+          await f.action(
+            tester,
+            () => f.db.select(f.db.supportMutationJournal).get(),
+          ),
+          isEmpty,
+        );
       });
     },
   );

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/application/chat_source_mutation_registry.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
@@ -18,7 +18,15 @@ import 'support_model_provider_fixture.dart';
 /// This adds a blanket native tripwire, including unknown channels, THROUGH all
 /// original settlement, DB close and pending platform-message cleanup.
 final class GameSourceNativeFixture {
-  final model = ModelProviderFixture();
+  GameSourceNativeFixture({bool nativeToolRuntime = true})
+    : model = ModelProviderFixture(
+        nativeToolRuntime: nativeToolRuntime,
+        legacyPermissions: true,
+      );
+
+  // The exact selected-history lane requires separate local and model grants.
+  // Production global direct Send discovers sources on demand instead.
+  final ModelProviderFixture model;
   final nativeAttempts = <String>[];
   static const game = 'source-adapter-game', selected = 'source-selected';
 
@@ -90,11 +98,14 @@ final class GameSourceNativeFixture {
       );
       await runtime.refresh();
     }
-    await runtime.permissions.setGrantFromNative(
-      ModelProviderFixture.session,
-      SupportPermission.readGameData,
-      true,
-      isCurrent: () => true,
+    expect(
+      await runtime.permissions.setGrantFromNative(
+        ModelProviderFixture.session,
+        SupportPermission.readGameData,
+        true,
+        isCurrent: () => true,
+      ),
+      isNotNull,
     );
     await runtime.refresh();
   }

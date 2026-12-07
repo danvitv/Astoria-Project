@@ -78,7 +78,7 @@ void main() {
           }, id: 'older_repair');
         },
       );
-      await f.start(tester);
+      await f.start(tester, instruction: 'Почини сессию.');
       expectStillDormant(f);
       await f.apply(tester);
       final reply = await f.finish(tester);
@@ -155,7 +155,11 @@ void main() {
           };
         },
       );
-      await f.start(tester, confirmation: false);
+      await f.start(
+        tester,
+        confirmation: false,
+        instruction: 'Почини сессию; почини базу данных.',
+      );
       final reply = await f.finish(tester);
       expect(core.wire, hasLength(7));
       expect(f.results.every((r) => r['effect'] == 'none'), true);
@@ -199,7 +203,7 @@ void main() {
           }, id: 'repair_call');
         },
       );
-      await f.start(tester);
+      await f.start(tester, instruction: 'Почини базу данных.');
       await f.apply(tester);
       final repaired = await f.finish(tester);
       expect(
@@ -236,7 +240,7 @@ void main() {
           }, id: 'undo_call');
         },
       );
-      await f.start(tester);
+      await f.start(tester, instruction: 'Отмени исправление базы данных.');
       await f.apply(tester);
       final undone = await f.finish(tester);
       final members = await configurationAction(
@@ -296,7 +300,7 @@ void main() {
             }, id: 'effect_call');
           },
         );
-        await f.start(tester);
+        await f.start(tester, instruction: 'Почини сессию.');
         await f.apply(tester);
         final applied = await f.finish(tester);
         final trackers = await configurationAction(
@@ -342,7 +346,7 @@ void main() {
             }, id: 'undo_call');
           },
         );
-        await f.start(tester);
+        await f.start(tester, instruction: 'Отмени исправление сессии.');
         await f.apply(tester);
         final undone = await f.finish(tester);
         if (collector) {
@@ -410,7 +414,11 @@ void main() {
           return core.answer('Bounded native metadata inspection complete.');
         },
       );
-      await f.start(tester, confirmation: false);
+      await f.start(
+        tester,
+        confirmation: false,
+        instruction: 'Почини базу данных; почини сессию.',
+      );
       final reply = await f.finish(tester);
       expect(reply.status, 'complete');
       expect(core.wire, hasLength(4));

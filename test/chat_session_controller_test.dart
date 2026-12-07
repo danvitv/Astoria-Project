@@ -47,7 +47,9 @@ void main() {
     );
     addTearDown(container.dispose);
 
-    await container.read(_controllerProvider('c1')).switchSession(1);
+    await container
+        .read(_controllerProvider('c1'))
+        .switchSession(null, sessionId: 's1');
 
     expect(box.value.value, same(state));
     expect(box.writes, 0);

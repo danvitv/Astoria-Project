@@ -5,11 +5,14 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/credentials/api_config_credential_adapter.dart';
+import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
 import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_workspace_models.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_workspace_settings_codec.dart';
+import 'package:glaze_flutter/features/support_assistant/state/support_app_control_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
 
@@ -157,6 +160,7 @@ void main() {
     () async {
       final f = ModelProviderFixture();
       await f.run((f) async {
+        final wireHold = f.holdBeforeWire();
         final send = f.send(
           text: 'Native question ${ModelProviderFixture.secret}',
         );
@@ -169,6 +173,7 @@ void main() {
           hasLength(1),
         );
         final preview = await f.preview(send);
+        await f.waitForWireHold(send, wireHold);
         expect(preview.isCurrent, isTrue);
         expect(f.adapters, isEmpty);
         expect(
@@ -176,7 +181,7 @@ void main() {
           isFalse,
           reason: 'Preview is outside workspace FIFO.',
         );
-        expect(f.bridge.view.preview, same(preview));
+        expect(f.bridge.view.preview, isNull);
         final before = f.state.activeMessages.map((m) => m.id).toList();
         final user = f.state.activeMessages.singleWhere(
           (m) => m.id == preview.userMessageId,
@@ -189,16 +194,13 @@ void main() {
         expect(reply.status, 'pending');
         expect(user.createdAt.isBefore(reply.createdAt), isTrue);
         expect(f.bridge.view.isActiveRun(reply.runId, reply.sessionId), isTrue);
-        final approval = send.approve(preview);
-        expect(approval, isNotNull);
         expect(
           send.approve(preview),
           isNull,
-          reason: 'Approval cannot be reissued.',
+          reason: 'The original Send already started the run.',
         );
-        final result = await send.dispatch(approval!);
-        expect(await send.finished, same(result));
-        expect(await send.dispatch(approval), same(result));
+        wireHold.release();
+        final result = await send.finished;
         expect(result.accepted, isTrue);
         expect(result.saved, isTrue);
         expect(result.outcome!.dispatch, PrivateTextDispatch.admitted);
@@ -210,10 +212,9 @@ void main() {
           reason: 'Exactly one actual native adapter fetch.',
         );
         expect(adapter.options!.uri.toString(), f.api.endpoint);
-        expect(
-          adapter.options!.headers['Authorization'],
+        expect(f.authorizationAtFetch, [
           'Bearer ${ModelProviderFixture.rowKey}',
-        );
+        ]);
         final wire = jsonDecode(adapter.upload!) as Map<String, dynamic>;
         expect(wire['model'], 'selected-native-model');
         expect(wire['temperature'], 0.25);
@@ -223,7 +224,16 @@ void main() {
         expect(wire['presence_penalty'], 0.3);
         expect(wire['reasoning_effort'], 'low');
         expect(wire.keys, isNot(contains('session_id')));
-        expect(wire.keys, isNot(contains('tools')));
+        final tools = wire['tools'] as List<dynamic>;
+        expect(wire['stream'], isFalse);
+        expect(wire['parallel_tool_calls'], isFalse);
+        expect(
+          tools.map((dynamic tool) => tool['function']['name']),
+          f.container
+              .read(supportAppActionRegistryProvider)
+              .definitions
+              .map((definition) => definition.name),
+        );
         expect(wire.keys, isNot(contains('response_format')));
         final messages = wire['messages'] as List<dynamic>;
         expect(messages, hasLength(2));
@@ -263,8 +273,7 @@ void main() {
             .read(apiConfigRepoProvider)
             .getById(f.api.id);
         final send = f.send();
-        final preview = await f.preview(send);
-        final result = await send.dispatch(send.approve(preview)!);
+        final result = await send.finished;
         expect(result.saved, isTrue);
         final wire =
             jsonDecode(f.adapters.single.upload!) as Map<String, dynamic>;
@@ -287,7 +296,7 @@ void main() {
   );
 
   test(
-    'selected USER plus bare SYSTEM refuses the whole range after durable acceptance, without inventing lineage',
+    'direct Send includes visible USER but excludes bare SYSTEM despite a legacy history grant',
     () async {
       await ModelProviderFixture().run((f) async {
         for (final (id, role, body, time) in [
@@ -323,52 +332,69 @@ void main() {
         final originalMessages = await f.repo.getMessagesForSession(
           ModelProviderFixture.session,
         );
-        // Local settings/consent already own context blocks. Refusal must add
-        // nothing, not erase that baseline; compare exact encrypted rows too.
+        // Local settings/consent own context blocks. Send must not rewrite them.
         final originalContextRows = {
           for (final row in await f.db.select(f.db.supportContextBlocks).get())
             row.id: row.toJson(),
         };
-        expect(originalContextRows, hasLength(2));
+        expect(
+          originalContextRows.keys,
+          unorderedEquals([
+            const SupportWorkspaceSettingsCodec().idFor(
+              ModelProviderFixture.session,
+            ),
+            SupportRepo.assistantSettingsId,
+            SupportRepo.assistantPermissionsId,
+          ]),
+        );
         final originalMessageRows = {
           for (final row in await f.db.select(f.db.supportMessages).get())
             row.id: row.toJson(),
         };
-        f.sql.writes.clear();
+        f.primitive.decryptAads.clear();
         final send = f.send();
-        expect(await send.accepted, isTrue);
-        final preparation = await send.prepared;
-        expect(preparation.reason, SupportModelRefusal.lineageUnavailable);
-        expect(preparation.preview, isNull);
+        final preview = await f.preview(send);
+        expect(preview.supportMessages, 1);
+        expect(
+          preview.messages.last.text,
+          'Selected public question\n\nActual native question',
+        );
         final result = await send.finished;
         expect(result.accepted, isTrue);
-        expect(result.saved, isFalse);
-        expect(result.reason, SupportModelRefusal.lineageUnavailable);
-        expect(result.message, isNull);
-        expect(result.outcome, isNull);
+        expect(result.saved, isTrue);
         expect(f.bridge.view.preview, isNull);
-        expect(f.adapters, isEmpty);
+        expect(f.adapters.single.fetches, 1);
         expect(
-          f.phases.where((phase) => phase.phase == SupportModelPhase.preview),
+          f.adapters.single.upload,
+          isNot(contains('Selected system data')),
+        );
+        expect(
+          f.adapters.single.upload,
+          isNot(contains(ModelProviderFixture.secret)),
+        );
+        expect(
+          f.primitive.decryptAads.where((aad) => aad.contains('|history-two|')),
           isEmpty,
         );
         final durableMessages = await f.repo.getMessagesForSession(
           ModelProviderFixture.session,
         );
-        final accepted = durableMessages.where((m) => m.runId != null).single;
+        final accepted = durableMessages.singleWhere(
+          (m) => m.id == preview.userMessageId,
+        );
         expect(accepted.role, 'user');
         expect(accepted.status, 'complete');
         expect(accepted.body, 'Actual native question');
         expect(accepted.sessionId, ModelProviderFixture.session);
-        expect(durableMessages, hasLength(originalMessages.length + 1));
+        expect(durableMessages, hasLength(originalMessages.length + 2));
         expect(
-          durableMessages.where((m) => m.id != accepted.id),
+          durableMessages.where((m) => originalMessageRows.containsKey(m.id)),
           originalMessages,
         );
         expect(
           {
             for (final row in await f.db.select(f.db.supportMessages).get())
-              if (row.id != accepted.id) row.id: row.toJson(),
+              if (originalMessageRows.containsKey(row.id)) row.id: row.toJson(),
           },
           originalMessageRows,
           reason:
@@ -378,16 +404,10 @@ void main() {
           {
             for (final row
                 in await f.db.select(f.db.supportContextBlocks).get())
-              row.id: row.toJson(),
+              if (originalContextRows.containsKey(row.id)) row.id: row.toJson(),
           },
           originalContextRows,
-          reason:
-              'No new reply provenance, changed facts or baseline deletion.',
-        );
-        expect(
-          f.sql.writes.where((sql) => sql.contains('support_context_blocks')),
-          isEmpty,
-          reason: 'Whole-range refusal must precede any reply reservation.',
+          reason: 'No changed facts or baseline deletion.',
         );
         final system = (await f.repo.getMessageById('history-two'))!;
         expect(system.role, 'system');
@@ -397,8 +417,6 @@ void main() {
           system.body,
           'Selected system data ${ModelProviderFixture.secret}',
         );
-        // The old SYSTEM-demotion success assertion was unsupported for legacy
-        // support SYSTEM: prompt demotion is not proof of a known origin.
       });
     },
   );
@@ -450,21 +468,18 @@ void main() {
         final preview = await f.preview(send);
         expect(preview.supportMessages, 2);
         expect(preview.gameMessages, 0);
-        expect(preview.messages, hasLength(4));
+        expect(preview.messages, hasLength(2));
         expect(preview.messages.where((m) => m.role == 'system'), hasLength(1));
-        expect(preview.messages[1].text, 'Selected public question');
-        expect(preview.messages[2].role, 'user');
         expect(preview.messages[1].role, 'user');
         expect(
-          preview.messages[2].text,
-          f.redaction.redactor.redactText(secondText),
+          preview.messages[1].text,
+          'Selected public question\n\n${f.redaction.redactor.redactText(secondText)}\n\nActual native question',
         );
         expect(
-          preview.messages[2].text,
+          preview.messages[1].text,
           isNot(contains(ModelProviderFixture.secret)),
         );
-        expect(preview.messages.last.text, 'Actual native question');
-        final result = await send.dispatch(send.approve(preview)!);
+        final result = await send.finished;
         expect(result.accepted, isTrue);
         expect(result.saved, isTrue);
         expect(result.message!.status, 'complete');
@@ -519,18 +534,24 @@ void main() {
   );
 
   test(
-    'unconfirmed recipient rejects without append, default-profile fallback or HTTP',
+    'direct Send without saved recipient consent authorizes only the selected destination',
     () async {
       await ModelProviderFixture().run((f) async {
-        final original = List.of(f.state.activeMessages);
+        final wireHold = f.holdBeforeWire();
         final send = f.send();
-        expect(await send.accepted, isFalse);
-        expect(
-          (await send.prepared).reason,
-          SupportModelRefusal.recipientRequired,
-        );
-        expect(f.state.activeMessages, original);
-        expect(f.adapters, isEmpty);
+        final preview = await f.preview(send);
+        expect(preview.isCurrent, isTrue);
+        expect(preview.recipient.recipient.nativeRoute, f.api.endpoint);
+        expect(f.state.activeMessages.last.id, preview.replyMessageId);
+        expect(f.state.activeMessages.last.status, 'pending');
+        wireHold.release();
+        expect((await send.finished).saved, isTrue);
+        expect(f.state.activeMessages.last.status, 'complete');
+        expect(f.adapters.single.fetches, 1);
+        expect(f.adapters.single.options!.uri.toString(), f.api.endpoint);
+        expect(f.authorizationAtFetch, [
+          'Bearer ${ModelProviderFixture.rowKey}',
+        ]);
       }, confirm: false);
     },
   );
@@ -549,7 +570,22 @@ void main() {
         await f.container.pump();
         await f.workspace.refresh();
         expect(f.adapters, isEmpty);
-        expect(f.state.activeMessages.where((m) => m.runId != null), isEmpty);
+        final local = f.state.activeMessages
+            .where((m) => m.runId != null)
+            .toList();
+        expect(local.map((m) => m.role), [
+          SupportMessageRole.user,
+          SupportMessageRole.assistant,
+        ]);
+        expect(local.first.body, 'theme');
+        expect(local.last.runId, local.first.runId);
+        expect(local.last.cards, isNotEmpty);
+        expect(f.state.lastHandledTopic, 'support_report');
+        expect(
+          f.state.activeMessages.last.cards.whereType<SupportReportCard>(),
+          hasLength(1),
+        );
+        expect(f.bridge.view.busy, isFalse);
         expect(
           f.container.read(supportNativeRuntimeProvider).sessionId,
           ModelProviderFixture.session,
@@ -594,7 +630,12 @@ void main() {
     );
   }
 
-  for (final fail in ['cancel-preview', 'http-error', 'partial', 'limited']) {
+  for (final fail in [
+    'stop-before-wire',
+    'http-error',
+    'incomplete-json',
+    'limited',
+  ]) {
     test(
       'durable acceptance survives $fail; no configured-model canned fallback',
       () async {
@@ -603,18 +644,24 @@ void main() {
           f.httpStatus = 401;
           f.response = () => 'RAW_PROVIDER_CANARY';
         }
-        if (fail == 'partial') f.response = () => chatDelta('Safe partial');
+        if (fail == 'incomplete-json') {
+          f.response = () => '{"choices":[{"message":{"content":"Safe partial';
+        }
         if (fail == 'limited') {
-          f.response = () =>
-              '${chatDelta('Safe limited')}${chatFinish('length')}data: [DONE]\n\n';
+          f.response = () => ModelProviderFixture.nativeChatAnswer(
+            'Safe limited',
+            finish: 'length',
+          );
         }
         await f.run((f) async {
+          final wireHold = fail == 'stop-before-wire'
+              ? f.holdBeforeWire()
+              : null;
           final send = f.send();
           final preview = await f.preview(send);
-          if (fail == 'cancel-preview') {
-            send.cancelPreview(preview);
-          } else {
-            await send.dispatch(send.approve(preview)!);
+          if (wireHold != null) {
+            send.stop();
+            wireHold.release();
           }
           final result = await send.finished;
           expect(await send.accepted, isTrue);
@@ -626,19 +673,37 @@ void main() {
             ),
             hasLength(1),
           );
-          expect(f.state.activeMessages.last.status, switch (fail) {
-            'cancel-preview' => 'stopped',
+          final expectedStatus = switch (fail) {
+            'stop-before-wire' => 'stopped',
             'limited' => 'limited',
             _ => 'error',
-          });
+          };
+          expect(
+            (await f.repo.getMessageById(preview.replyMessageId))!.status,
+            expectedStatus,
+          );
+          expect(f.state.activeMessages.last.status, expectedStatus);
           expect(f.state.activeMessages.last.cards, isEmpty);
           expect(
             f.state.activeMessages.last.body,
             isNot(contains('RAW_PROVIDER_CANARY')),
           );
-          expect(f.adapters, hasLength(fail == 'cancel-preview' ? 0 : 1));
-          if (fail == 'partial') {
-            expect(result.outcome!.status, PrivateTextStatus.partial);
+          expect(result.message!.id, preview.replyMessageId);
+          expect(f.adapters, hasLength(fail == 'stop-before-wire' ? 0 : 1));
+          if (fail == 'http-error' || fail == 'incomplete-json') {
+            expect(f.adapters.single.fetches, 1);
+            expect(
+              result.outcome!.dispatch,
+              PrivateTextDispatch.admittedFailed,
+            );
+            expect(result.outcome!.status, PrivateTextStatus.error);
+            expect(
+              result.outcome!.reason,
+              fail == 'http-error'
+                  ? PrivateTextReason.httpStatus
+                  : PrivateTextReason.malformed,
+            );
+            expect(f.state.activeMessages.last.body, isEmpty);
           }
         });
       },

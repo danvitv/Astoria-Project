@@ -1501,22 +1501,23 @@ void main() {
         ),
       );
 
-      final tempBefore = Directory.systemTemp
-          .listSync()
-          .where((e) => p.basename(e.path).startsWith('glaze_restore_'))
-          .length;
-
-      await writeAndImport(archive, db, imageStorage);
+      // Other test isolates can restore backups concurrently. Inspect only
+      // the temporary files created by this import.
+      final temp = await Directory.systemTemp.createTemp('glaze_spill_test_');
+      addTearDown(() => temp.delete(recursive: true));
+      await IOOverrides.runZoned(
+        () => writeAndImport(archive, db, imageStorage),
+        getSystemTempDirectory: () => temp,
+      );
 
       final rows = await db.select(db.characters).get();
       expect(rows.length, rowCount);
       expect(rows.first.description, filler);
       expect(
-        Directory.systemTemp
-            .listSync()
-            .where((e) => p.basename(e.path).startsWith('glaze_restore_'))
-            .length,
-        tempBefore,
+        temp.listSync().where(
+          (e) => p.basename(e.path).startsWith('glaze_restore_'),
+        ),
+        isEmpty,
         reason: 'the spill file should be deleted once the table is imported',
       );
     });

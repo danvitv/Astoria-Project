@@ -53,24 +53,19 @@ void main() {
               final expected = saved.isEmpty ? 'missing' : 'malformed';
               f.script = (round) {
                 if (round == 1) {
-                  return AutomaticSourcesFixture.calls([
-                    (
-                      'list',
-                      'astoria_sources_list',
-                      {'domain': 'applicationData'},
-                    ),
-                  ]);
+                  return preferencesCatalogPage(f);
                 }
                 if (round == 2) {
-                  source =
-                      (f.result('list')['data']['pieces'] as List)
-                              .last['source']
-                          as String;
+                  return preferencesCatalogPage(f, after: 'list');
+                }
+                if (round == 3) {
+                  source = issuedPreferencesSource(f, 'next', savedMemoryLabel);
                   return AutomaticSourcesFixture.calls([
                     ('contents', 'astoria_source_contents', {'source': source}),
                   ]);
                 }
-                if (round == 3) {
+                if (round == 4) {
+                  expect(f.body('contents')['pieces'], isNotEmpty);
                   return AutomaticSourcesFixture.calls([
                     (
                       'search',
@@ -79,7 +74,7 @@ void main() {
                     ),
                   ]);
                 }
-                if (round == 4) {
+                if (round == 5) {
                   expect(f.body('search')['pieces'], isNotEmpty);
                   return AutomaticSourcesFixture.calls([
                     (
@@ -93,7 +88,7 @@ void main() {
                     ),
                   ]);
                 }
-                expect(round, 5);
+                expect(round, 6);
                 expect(jsonEncode(f.body('read')), contains(expected));
                 expect(spy.writes, isEmpty);
                 return AutomaticSourcesFixture.answer();
@@ -120,29 +115,19 @@ void main() {
     'pipeline finite numeric parameters survive, disabled credential containers and JSON-string headers do not',
     () async {
       await savedPreferencesModelTest((f, prefs) async {
-        String? source;
         f.script = (round) {
           if (round == 1) {
-            return AutomaticSourcesFixture.calls([
-              ('list', 'astoria_sources_list', {'domain': 'applicationData'}),
-            ]);
+            return preferencesCatalogPage(f);
           }
           if (round == 2) {
-            return AutomaticSourcesFixture.calls([
-              (
-                'next',
-                'astoria_sources_list',
-                {
-                  'domain': 'applicationData',
-                  'cursor': f.result('list')['data']['nextCursor'],
-                },
-              ),
-            ]);
+            return preferencesCatalogPage(f, after: 'list');
           }
           if (round == 3) {
-            source =
-                (f.result('next')['data']['pieces'] as List).first['source']
-                    as String;
+            final source = issuedPreferencesSource(
+              f,
+              'next',
+              savedPipelineLabel,
+            );
             return AutomaticSourcesFixture.calls([
               (
                 'numeric',
@@ -309,27 +294,28 @@ void main() {
     'Memory direct import intent after encrypted discovery retires old cursor and forbids next POST',
     () async {
       await savedPreferencesModelTest((f, prefs) async {
-        String? cursor;
+        const newSecret = 'PRIVATE_NEW_KEY';
         var started = false;
         Future<void>? write;
         f.onActivity = (a) {
           if (!started &&
+              a.action == 'astoria_source_contents' &&
               a.detail ==
                   'Зашифрованное происхождение и исходный контекст подтверждены до передачи') {
             started = true;
-            write = writeMemoryBooksPrefs({'apiKey': 'PRIVATE_NEW_KEY'}, false);
+            write = writeMemoryBooksPrefs({'apiKey': newSecret}, false);
           }
         };
-        f.script = (round) {
+        f.script = (round) async {
           if (round == 1) {
-            return AutomaticSourcesFixture.calls([
-              ('list', 'astoria_sources_list', {'domain': 'applicationData'}),
-            ]);
+            return preferencesCatalogPage(f);
           }
           if (round == 2) {
-            cursor = f.result('list')['data']['nextCursor'] as String;
-            final source =
-                (f.result('list')['data']['pieces'] as List).last['source'];
+            return preferencesCatalogPage(f, after: 'list');
+          }
+          if (round == 3) {
+            await preferencesEncryptedBeforePost(f, 2);
+            final source = issuedPreferencesSource(f, 'next', savedMemoryLabel);
             return AutomaticSourcesFixture.calls([
               ('contents', 'astoria_source_contents', {'source': source}),
             ]);
@@ -339,12 +325,13 @@ void main() {
         final result = await (await f.start()).finished.timeout(
           const Duration(seconds: 25),
         );
-        await write;
         expect(started, true);
-        expect(cursor, isNotNull);
-        expect(f.wire, hasLength(2));
+        await write;
+        expect(prefs.getString('memorySettings'), contains(newSecret));
+        expect(f.wire, hasLength(3));
         expect(result.message?.status, isNot('complete'));
         noPreferencesSecrets(f);
+        expect(jsonEncode(f.wire), isNot(contains(newSecret)));
       });
     },
     skip: !Platform.isWindows,
@@ -355,29 +342,26 @@ void main() {
     () async {
       var alive = true;
       await savedPreferencesModelTest((f, prefs) async {
-        f.script = (round) {
+        f.script = (round) async {
           if (round == 1) {
-            return AutomaticSourcesFixture.calls([
-              ('list', 'astoria_sources_list', {'domain': 'applicationData'}),
-            ]);
+            return preferencesCatalogPage(f);
           }
-          expect(round, 2);
+          if (round == 2) {
+            return preferencesCatalogPage(f, after: 'list');
+          }
+          expect(round, 3);
+          await preferencesEncryptedBeforePost(f, 2);
+          final source = issuedPreferencesSource(f, 'next', savedMemoryLabel);
           alive = false;
           return AutomaticSourcesFixture.calls([
-            (
-              'old-contents',
-              'astoria_source_contents',
-              {
-                'source':
-                    (f.result('list')['data']['pieces'] as List).last['source'],
-              },
-            ),
+            ('old-contents', 'astoria_source_contents', {'source': source}),
           ]);
         };
         final result = await (await f.start()).finished.timeout(
           const Duration(seconds: 25),
         );
-        expect(f.wire, hasLength(2));
+        expect(alive, false);
+        expect(f.wire, hasLength(3));
         expect(result.message?.status, isNot('complete'));
         noPreferencesSecrets(f);
       }, producerCurrent: () => alive);

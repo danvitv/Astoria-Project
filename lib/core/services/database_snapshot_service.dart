@@ -11,6 +11,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:sqlite3/unstable/ffi_bindings.dart' as nsql;
 import '../db/sync_index_schema.dart';
 import 'android_snapshot_namespace.dart';
+import 'database_snapshot/snapshot_windows_entry.dart';
 
 part 'database_snapshot/snapshot_models.dart';
 part 'database_snapshot/snapshot_native.dart';

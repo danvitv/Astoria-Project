@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/llm/transport/private_text_transport.dart';
 import 'package:glaze_flutter/core/models/support_consent_selection.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_scope.dart';
@@ -85,10 +86,17 @@ void main() {
       await GameSourceNativeFixture().run((f) async {
         await selectWhole(f);
         final m = f.model;
+        final hold = m.holdBeforeWire();
         final oldEmitter = m.emitter();
         final old = m.send(from: oldEmitter);
         final oldPreview = await m.preview(old);
+        await m.waitForWireHold(old, hold);
         expect(oldPreview.gameMessages, 2);
+        expect(oldPreview.isCurrent, isTrue);
+        final provenanceId =
+            'support.reply_provenance:${oldPreview.replyMessageId}';
+        final provenance = await m.repo.getContextBlockById(provenanceId);
+        expect(provenance, isNotNull);
         final owner = f.runtime.writeOwner, epoch = f.runtime.epoch;
         final settle = f.begin(messageIds: {'new-session-message'});
         expect(f.runtime.pending, 1);
@@ -97,37 +105,45 @@ void main() {
         expect(oldPreview.isCurrent, isFalse);
         expect(oldEmitter.isCurrent, isFalse);
         expect(old.approve(oldPreview), isNull);
+        // Append without dropping either source ID in the original recipe.
+        final source =
+            await (m.db.select(m.db.chatSessions)..where(
+                  (t) => t.sessionId.equals(GameSourceNativeFixture.game),
+                ))
+                .getSingle();
+        final originalMessages = jsonDecode(source.messagesJson) as List;
         await (m.db.update(m.db.chatSessions)
               ..where((t) => t.sessionId.equals(GameSourceNativeFixture.game)))
             .write(
               ChatSessionsCompanion(
                 messagesJson: Value(
                   jsonEncode([
-                    {
-                      'id': GameSourceNativeFixture.selected,
-                      'role': 'user',
-                      'content': 'Synthetic first',
-                      'timestamp': 1,
-                    },
+                    ...originalMessages,
                     {
                       'id': 'new-session-message',
                       'role': 'assistant',
                       'content': 'Synthetic future normal message',
-                      'timestamp': 2,
+                      'timestamp': 3,
                     },
                     {
                       'id': 'hidden-session-message',
                       'role': 'assistant',
                       'isHidden': true,
                       'content': 'HIDDEN_SESSION_CANARY',
-                      'timestamp': 3,
+                      'timestamp': 4,
                     },
                   ]),
                 ),
               ),
             );
         settle();
-        expect((await old.finished).saved, isTrue);
+        hold.release();
+        final stopped = await old.finished;
+        expect(stopped.saved, isTrue);
+        expect(stopped.message!.id, oldPreview.replyMessageId);
+        expect(stopped.message!.status, 'stopped');
+        expect(await m.repo.getContextBlockById(provenanceId), provenance);
+        expect(m.authorizationAtFetch, isEmpty);
         expect(f.runtime.pending, 0);
         expect(
           f.runtime.snapshot.preferences!.allows(
@@ -136,19 +152,21 @@ void main() {
           isTrue,
         );
         expect(oldPreview.isCurrent, isFalse);
+        await m.workspace.refresh();
         final fresh = m.send();
         final preview = await m.preview(fresh);
-        expect(preview.gameMessages, 2);
+        expect(preview.gameMessages, 3);
         expect(
           preview.messages.map((r) => r.text),
-          contains('Synthetic future normal message'),
+          contains(contains('Synthetic future normal message')),
         );
         expect(
           preview.messages.map((r) => r.text),
-          isNot(contains('HIDDEN_SESSION_CANARY')),
+          everyElement(isNot(contains('HIDDEN_SESSION_CANARY'))),
         );
-        final result = await fresh.dispatch(fresh.approve(preview)!);
+        final result = await fresh.finished;
         expect(result.saved, isTrue);
+        expect(result.outcome!.dispatch, PrivateTextDispatch.admitted);
         expect(m.adapters.single.fetches, 1);
         expect(
           m.adapters.single.upload,
@@ -165,7 +183,7 @@ void main() {
   test(
     'quiet real fake-adapter SSE source stop retains ORIGINAL reply settlement once',
     () async {
-      final f = GameSourceNativeFixture();
+      final f = GameSourceNativeFixture(nativeToolRuntime: false);
       f.model.quiet = true;
       await f.run((f) async {
         await selectWhole(f);
@@ -175,20 +193,30 @@ void main() {
         final provenance = await m.repo.getContextBlockById(
           'support.reply_provenance:${preview.replyMessageId}',
         );
-        final approval = send.approve(preview)!;
-        final finished = send.dispatch(approval);
-        final adapter = await m.adapterCreated.future;
+        expect(provenance, isNotNull);
+        final adapter = await m.waitForFetch(send);
         await adapter.responseListening;
+        expect(adapter.native.responseListens, 1);
+        expect(adapter.cancelObserved.isCompleted, isFalse);
         m.sql.writes.clear();
         final settle = f.begin(messageIds: {'new-ID-not-present-in-preview'});
+        expect(f.runtime.pending, 1);
+        expect(preview.isCurrent, isFalse);
         await adapter.cancelObserved.future;
         await adapter.native.responseCancelled.future;
-        final result = await finished;
+        final result = await send.finished;
         expect(result.saved, isTrue);
         expect(result.message!.id, preview.replyMessageId);
         expect(result.message!.sessionId, preview.sessionId);
         expect(result.message!.runId, preview.runId);
         expect(result.message!.status, 'stopped');
+        send.cancelPreview(preview);
+        send.stop();
+        expect(await send.finished, same(result));
+        expect(
+          (await m.repo.getMessageById(preview.replyMessageId))!.status,
+          'stopped',
+        );
         expect(
           await m.repo.getContextBlockById(
             'support.reply_provenance:${preview.replyMessageId}',
@@ -199,7 +227,6 @@ void main() {
           m.sql.writes.where((s) => s.startsWith('UPDATE "support_messages"')),
           hasLength(1),
         );
-        expect(await send.dispatch(approval), same(result));
         settle();
         settle();
         expect(f.runtime.pending, 0);
@@ -220,8 +247,11 @@ void main() {
     () async {
       await GameSourceNativeFixture().run((f) async {
         await selectWhole(f);
-        final send = f.model.send();
-        final preview = await f.model.preview(send);
+        final m = f.model;
+        final hold = m.holdBeforeWire();
+        final send = m.send();
+        final preview = await m.preview(send);
+        await m.waitForWireHold(send, hold);
         final epoch = f.runtime.epoch;
         final settle = f.begin(
           sessionId: 'entirely-unrelated-game',
@@ -232,8 +262,9 @@ void main() {
         expect(preview.isCurrent, isTrue);
         settle();
         send.stop();
+        hold.release();
         expect((await send.finished).saved, isTrue);
-        expect(f.model.adapters, isEmpty);
+        expect(m.adapters, isEmpty);
       });
     },
   );

@@ -18,7 +18,9 @@ void main() {
         if (retired) {
           // The actual owner still points at the same id. A session-selection
           // revision must retire the captured navigation even for A -> B -> A.
-          await f.service.owners.beforeSessionSelection();
+          await f.runNative(tester, () async {
+            await f.service.owners.beforeSessionSelection();
+          });
           expect(target.isActiveOwner, false);
           expect(f.service.activeTarget, isNull);
         }
@@ -55,12 +57,11 @@ void main() {
         await tester.pump(route.reverseTransitionDuration);
         await tester.pump(const Duration(microseconds: 1));
         await modal;
-        await configurationAction(tester, () async {
-          expect(
-            await f.service.books.getBySessionId(DomainLoopFixture.session),
-            isNull,
-          );
-        });
+        final book = await f.runNative(
+          tester,
+          () => f.service.books.getBySessionId(DomainLoopFixture.session),
+        );
+        expect(book, isNull);
         if (retired) expect(target.isActiveOwner, false);
       },
     );

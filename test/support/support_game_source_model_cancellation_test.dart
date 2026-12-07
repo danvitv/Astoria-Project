@@ -19,25 +19,34 @@ void main() {
       await GameSourceNativeFixture().run((f) async {
         await f.seedGame();
         final m = f.model;
+        final hold = m.holdBeforeWire();
         final oldEmitter = m.emitter();
         final old = m.send(from: oldEmitter);
         final oldPreview = await m.preview(old);
+        await m.waitForWireHold(old, hold);
+        expect(oldPreview.gameMessages, 1);
         final settle = f.begin(messageIds: {GameSourceNativeFixture.selected});
         await f.replaceSelectedText(
           'Fresh selected source after accepted mutation',
         );
         settle();
+        hold.release();
         expect((await old.finished).saved, isTrue);
+        _expectNoActualFetch(m);
         expect(oldEmitter.isCurrent, isFalse);
         expect(old.approve(oldPreview), isNull);
-        final send = m.send();
+        await m.workspace.refresh();
+        const freshQuestion = 'Fresh question after accepted mutation';
+        final send = m.send(text: freshQuestion);
         final preview = await m.preview(send);
         expect(preview.gameMessages, 1);
         expect(
-          preview.messages[1].text,
-          'Fresh selected source after accepted mutation',
+          preview.messages.last.text,
+          endsWith(
+            'Fresh selected source after accepted mutation\n\n$freshQuestion',
+          ),
         );
-        expect((await send.dispatch(send.approve(preview)!)).saved, isTrue);
+        expect((await send.finished).saved, isTrue);
         final wire =
             jsonDecode(m.adapters.single.upload!) as Map<String, dynamic>;
         expect(
@@ -65,25 +74,34 @@ void main() {
       await GameSourceNativeFixture().run((f) async {
         await f.seedGame();
         final m = f.model;
+        final hold = m.holdBeforeWire();
         final send = m.send();
         final preview = await m.preview(send);
-        final approval = send.approve(preview)!;
+        await m.waitForWireHold(send, hold);
+        expect(preview.gameMessages, 1);
         final user = await m.repo.getMessageById(preview.userMessageId);
         final provenance = await m.repo.getContextBlockById(
           'support.reply_provenance:${preview.replyMessageId}',
         );
+        expect(provenance, isNotNull);
         await f.replaceSelectedText(
           'Raw replacement not covered by intent producers',
         );
         // This is NOT an intent-fence claim. Exact SQL freshness remains a separate
         // final gate for bounded raw replacement paths the neutral lane qualifies.
-        final result = await send.dispatch(approval);
+        expect(preview.isCurrent, isTrue);
+        m.sql.observations.clear();
+        hold.release();
+        final result = await send.finished;
         expect(result.accepted, isTrue);
         expect(result.saved, isTrue);
         expect(result.outcome!.dispatch, PrivateTextDispatch.notAdmitted);
         expect(result.message!.id, preview.replyMessageId);
         expect(result.message!.sessionId, preview.sessionId);
         expect(result.message!.runId, preview.runId);
+        send.cancelPreview(preview);
+        send.stop();
+        expect(await send.finished, same(result));
         expect(await m.repo.getMessageById(preview.userMessageId), user);
         expect(
           await m.repo.getContextBlockById(
@@ -93,7 +111,6 @@ void main() {
         );
         expect(preview.isCurrent, isFalse);
         expect(send.approve(preview), isNull);
-        expect(await send.dispatch(approval), same(result));
         _expectNoActualFetch(m);
       });
     },
@@ -102,19 +119,19 @@ void main() {
   test(
     'quiet subscribed SSE cancels actual token and saves ORIGINAL stopped row/provenance ONCE',
     () async {
-      final f = GameSourceNativeFixture();
+      final f = GameSourceNativeFixture(nativeToolRuntime: false);
       f.model.quiet = true;
       await f.run((f) async {
         await f.seedGame();
         final m = f.model;
         final send = m.send();
         final preview = await m.preview(send);
+        expect(preview.gameMessages, 1);
         final before = await m.repo.getContextBlockById(
           'support.reply_provenance:${preview.replyMessageId}',
         );
-        final approval = send.approve(preview)!;
-        final done = send.dispatch(approval);
-        final adapter = await m.adapterCreated.future;
+        expect(before, isNotNull);
+        final adapter = await m.waitForFetch(send);
         await adapter.responseListening;
         expect(adapter.native.responseListens, 1);
         expect(adapter.cancelObserved.isCompleted, isFalse);
@@ -124,11 +141,13 @@ void main() {
         expect(f.runtime.pending, 1);
         await adapter.cancelObserved.future;
         await adapter.native.responseCancelled.future;
-        final result = await done;
+        final result = await send.finished;
         expect(result.accepted, isTrue);
         expect(result.saved, isTrue);
         expect(result.message!.status, 'stopped');
-        expect(await send.dispatch(approval), same(result));
+        send.cancelPreview(preview);
+        send.stop();
+        expect(await send.finished, same(result));
         expect(
           (await m.repo.getMessageById(preview.replyMessageId))!.status,
           'stopped',
@@ -170,7 +189,13 @@ void main() {
         m.sql.observations.clear();
         m.sql.writes.clear();
         final send = m.send();
-        await barrier.entered.future;
+        await Future.any([
+          barrier.entered.future,
+          send.prepared.then<void>(
+            (prepared) =>
+                fail('Prepared before emission SQL: ${prepared.reason}'),
+          ),
+        ]);
         final settle = f.begin();
         expect(f.runtime.pending, 1);
         barrier.release();
@@ -200,7 +225,12 @@ void main() {
         };
         final send = m.send();
         expect(await send.accepted, isTrue);
-        await barrier.entered.future;
+        await Future.any([
+          barrier.entered.future,
+          send.prepared.then<void>(
+            (prepared) => fail('Prepared before game SQL: ${prepared.reason}'),
+          ),
+        ]);
         final settle = f.begin();
         barrier.release();
         expect((await send.prepared).preview, isNull);
@@ -224,18 +254,21 @@ void main() {
   );
 
   test(
-    'waiting before actual fetch loses once approval when selected source begins',
+    'waiting in actual wire admission is stopped when selected source begins',
     () async {
       await GameSourceNativeFixture().run((f) async {
         await f.seedGame();
         final m = f.model;
+        final hold = m.holdBeforeWire();
         final send = m.send();
         final preview = await m.preview(send);
-        final approval = send.approve(preview)!;
+        await m.waitForWireHold(send, hold);
+        expect(preview.gameMessages, 1);
         final user = await m.repo.getMessageById(preview.userMessageId);
         final provenance = await m.repo.getContextBlockById(
           'support.reply_provenance:${preview.replyMessageId}',
         );
+        expect(provenance, isNotNull);
         final barrier = m.barrier();
         var held = false;
         m.sql.afterSelect = (sql, args) async {
@@ -244,11 +277,16 @@ void main() {
             await barrier.wait();
           }
         };
-        final result = send.dispatch(approval);
-        await barrier.entered.future;
+        hold.release();
+        await Future.any([
+          barrier.entered.future,
+          send.finished.then<void>(
+            (result) => fail('Finished before admission SQL: ${result.reason}'),
+          ),
+        ]);
         final settle = f.begin();
         barrier.release();
-        final finished = await result;
+        final finished = await send.finished;
         expect(finished.accepted, isTrue);
         expect(finished.saved, isTrue);
         expect(finished.outcome!.dispatch, PrivateTextDispatch.notAdmitted);
@@ -256,6 +294,9 @@ void main() {
         expect(finished.message!.id, preview.replyMessageId);
         expect(finished.message!.sessionId, preview.sessionId);
         expect(finished.message!.runId, preview.runId);
+        send.cancelPreview(preview);
+        send.stop();
+        expect(await send.finished, same(finished));
         expect(
           (await m.repo.getMessageById(preview.replyMessageId))!.status,
           'stopped',
@@ -270,7 +311,6 @@ void main() {
         settle();
         expect(preview.isCurrent, isFalse);
         expect(send.approve(preview), isNull);
-        expect(await send.dispatch(approval), same(await send.finished));
         _expectNoActualFetch(m);
       });
     },
@@ -287,11 +327,11 @@ void main() {
           final m = f.model;
           final send = m.send();
           final preview = await m.preview(send);
+          expect(preview.gameMessages, 1);
           final provenance = await m.repo.getContextBlockById(
             'support.reply_provenance:${preview.replyMessageId}',
           );
-          final done = send.dispatch(send.approve(preview)!);
-          final adapter = await m.adapterCreated.future;
+          final adapter = await m.waitForFetch(send);
           await adapter.responseListening;
           final settle = f.begin(
             sessionId: ModelProviderFixture.session,
@@ -304,7 +344,7 @@ void main() {
                 : null,
           );
           await adapter.cancelObserved.future;
-          final result = await done;
+          final result = await send.finished;
           expect(result.saved, isTrue);
           expect(result.message!.status, 'stopped');
           expect(
@@ -328,7 +368,7 @@ void main() {
     test(
       'exact selected game ID equals actual original support $ownId ID; game-only port keeps stopped settlement',
       () async {
-        final f = GameSourceNativeFixture();
+        final f = GameSourceNativeFixture(nativeToolRuntime: false);
         f.model.quiet = true;
         await f.run((f) async {
           final collision = 'source-original-$ownId';
@@ -374,6 +414,7 @@ void main() {
             submission = service.beginSend(emission.intent!);
             expect(await submission.accepted, isTrue);
             final preview = (await submission.prepared).preview!;
+            expect(preview.gameMessages, 1);
             expect(
               ownId == 'user' ? preview.userMessageId : preview.replyMessageId,
               collision,
@@ -381,9 +422,22 @@ void main() {
             final provenance = await m.repo.getContextBlockById(
               'support.reply_provenance:${preview.replyMessageId}',
             );
-            final done = service.dispatch(service.approve(preview)!);
-            final adapter = await m.adapterCreated.future;
-            await adapter.responseListening;
+            final approval = service.approve(preview)!;
+            final done = service.dispatch(approval);
+            final adapter = await Future.any([
+              m.adapterCreated.future,
+              done.then(
+                (result) => fail('Finished before adapter: ${result.reason}'),
+              ),
+            ]);
+            await Future.any([
+              adapter.responseListening,
+              done.then<void>(
+                (result) => fail(
+                  'Finished before response subscription: ${result.reason}',
+                ),
+              ),
+            ]);
             final settle = f.begin(
               sessionId: ModelProviderFixture.session,
               messageIds: {collision},
@@ -392,6 +446,7 @@ void main() {
             final result = await done;
             expect(result.saved, isTrue);
             expect(result.message!.status, 'stopped');
+            expect(await service.dispatch(approval), same(result));
             expect(
               await m.repo.getContextBlockById(
                 'support.reply_provenance:${preview.replyMessageId}',
@@ -421,8 +476,7 @@ void main() {
         final m = f.model;
         final send = m.send();
         final preview = await m.preview(send);
-        final done = send.dispatch(send.approve(preview)!);
-        final adapter = await m.adapterCreated.future;
+        final adapter = await m.waitForFetch(send);
         await adapter.responseListening;
         final writes = m.container.read(supportModelDurableWritesProvider);
         final barrier = m.barrier();
@@ -445,7 +499,7 @@ void main() {
         settle();
         barrier.release();
         await blocker;
-        final result = await done;
+        final result = await send.finished;
         expect(result.saved, isTrue);
         expect(result.message!.status, 'stopped');
         expect(
@@ -468,13 +522,12 @@ void main() {
           final m = f.model;
           final send = m.send();
           final preview = await m.preview(send);
-          final done = send.dispatch(send.approve(preview)!);
-          final adapter = await m.adapterCreated.future;
+          final adapter = await m.waitForFetch(send);
           await adapter.responseListening;
           final deletionDone = deletion == 'message'
               ? m.workspace.deleteMessage(preview.replyMessageId)
               : m.workspace.deleteSession(ModelProviderFixture.session);
-          final result = await done;
+          final result = await send.finished;
           expect(result.saved, isFalse);
           await deletionDone;
           expect(await m.repo.getMessageById(preview.replyMessageId), isNull);
@@ -494,11 +547,10 @@ void main() {
         final m = f.model;
         final send = m.send();
         final preview = await m.preview(send);
-        final done = send.dispatch(send.approve(preview)!);
-        final adapter = await m.adapterCreated.future;
+        final adapter = await m.waitForFetch(send);
         await adapter.responseListening;
         await m.replaceDatabase();
-        expect((await done).saved, isFalse);
+        expect((await send.finished).saved, isFalse);
         expect(
           (await m.repo.getMessageById(preview.replyMessageId))!.status,
           'pending',

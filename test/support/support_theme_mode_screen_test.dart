@@ -184,6 +184,7 @@ void main() {
       await reviewMode(tester, f, c);
       final applied = await confirmMode(tester, f, c);
       expect(applied.effect, SupportThemeEffect.applied);
+      final applyJob = c.originalJob;
       final edited = f.backing.presets.first.copyWith(accentColor: '#ABCDEF');
       await f.action(tester, () async {
         await f.theme.notifier.updatePreset(edited);
@@ -192,13 +193,27 @@ void main() {
       await tester.pumpAndSettle();
       final ready = await f.signal(
         tester,
-        () => uiReached(c, () => !c.busy && c.review != null),
+        () => uiReached(
+          c,
+          () => !c.busy && c.review?.kind == SupportThemeActionKind.undo,
+        ),
         label: 'mode Undo review after native edit',
       );
       await tapSheet(tester, f, 'support_theme_undo');
       await f.finish(tester, ready);
+      await tester.pumpAndSettle();
+      expect(
+        c.intent!.preview(c.review!)!.operation,
+        SupportThemeOperation.mode,
+      );
+      expect(c.originalJob, same(applyJob));
       final result = await confirmMode(tester, f, c);
+      expect(c.originalJob, isNot(same(applyJob)));
       expect(result.effect, SupportThemeEffect.noEffect);
+      expect(result.effectStarted, isFalse);
+      expect(result.journal, SupportThemeJournalSave.settled);
+      expect(result.status, SupportMutationStatus.undoConflict);
+      expect(result.operationId, applied.operationId);
       expect(f.backing.presets.first, edited);
       expect(f.backing.activeId, 'a');
     });

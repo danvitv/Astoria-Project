@@ -28,10 +28,9 @@ void main() {
           }
         };
       });
-      await f.action(tester, () async {
-        directDraft(tester).text = 'Original accepted USER';
-        await tester.tap(find.byKey(directSend));
-      });
+      directDraft(tester).text = 'Original accepted USER';
+      await tester.pump();
+      await f.action(tester, () => tester.tap(find.byKey(directSend)));
       await f.finish(tester, entered);
       expect(f.adapters, hasLength(1));
       directWire(f, 0);

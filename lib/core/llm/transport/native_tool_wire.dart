@@ -25,7 +25,7 @@ final class _ToolWireJob {
   String _secret;
   Future<Map<String, Object?>>? pending;
   bool _retired = false;
-  bool _received = false;
+  bool _settled = false;
   RequestOptions? _options;
 
   bool get isCurrent =>
@@ -121,7 +121,7 @@ final class _ToolWireJob {
           Stream.value(upload),
           session._token.whenCancel.then<void>((_) {}),
         ),
-      );
+      ).whenComplete(() => _settled = true);
       // A caller can throw/stop after dispatch; observe pending errors regardless
       // of its admission settlement, without fabricating another outcome.
       unawaited(
@@ -175,7 +175,6 @@ final class _ToolWireJob {
       final text = utf8.decode(bytes.takeBytes(), allowMalformed: false);
       final parsed = _toolDecodeJson(text, NativeToolLimits.responseBytes);
       _ntRequire(parsed is Map<String, Object?>);
-      _received = true;
       return parsed as Map<String, Object?>;
     } finally {
       unawaited(iterator.cancel());
@@ -187,7 +186,8 @@ final class _ToolWireJob {
     _secret = '';
     _options?.headers.clear();
     _options = null;
-    if (pending != null && !_received && !session._token.isCancelled) {
+    // A terminal wire error must not be reclassified as a user cancellation.
+    if (pending != null && !_settled && !session._token.isCancelled) {
       session._token.cancel();
     }
   }

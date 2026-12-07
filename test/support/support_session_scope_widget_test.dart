@@ -1,49 +1,96 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:glaze_flutter/core/models/support_consent_selection.dart';
 import 'package:glaze_flutter/core/state/chat_source_mutation_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/services/support_native_consent_controller.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_native_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/widgets/support_guidance_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_session_scope_sheet.dart';
 import 'package:glaze_flutter/shared/widgets/glaze_action_button.dart';
 
 import 'support_guidance_screen_fixture.dart';
+import 'support_session_scope_widget_fixture.dart';
 import 'support_session_scope_widget_sql.dart';
+
+final _scopeSheet = find.byType(SupportSessionScopeSheet);
+final _confirm = find.byKey(const ValueKey('support_session_scope_confirm'));
+final _proposal = find.byKey(const ValueKey('support_session_scope_proposal'));
+const _olderLabel = 'Synthetic metadata parent · Native variant · Session 1';
 
 Future<void> _ready(WidgetTester tester, GuidanceScreenFixture f) =>
     f.turns.until(
       tester,
       () =>
-          find
-              .byKey(const ValueKey('support_session_scope_confirm'))
-              .evaluate()
-              .isNotEmpty &&
+          _confirm.evaluate().isNotEmpty &&
+          _proposal.evaluate().isNotEmpty &&
           find.byType(LinearProgressIndicator).evaluate().isEmpty,
       label: 'original native session proposal',
     );
+
+Iterable<SessionScopeWidgetRead> _exactReads(GuidanceScreenFixture f) => f
+    .sql
+    .reads
+    .where((read) => read.roleplayMetadata && read.exactSessionMetadata);
+
+Future<void> _selectOlderWhileNewestIsHeld(
+  WidgetTester tester,
+  GuidanceScreenFixture f,
+) async {
+  final gate = f.sql.barrier();
+  SessionScopeWidgetRead? held;
+  f.sql.afterRead = (read) async {
+    if (held == null && read.roleplayMetadata && read.exactSessionMetadata) {
+      held = read;
+      await gate.wait();
+    }
+  };
+  final invocation = await openRoleplayScopeSheet(tester, f);
+  await f.turns.until(
+    tester,
+    () => gate.entered.isCompleted,
+    label: 'newest exact-target selection held',
+  );
+  final newest = held!;
+  expect(newest.args, [GuidanceScreenFixture.newest]);
+  expect(newest.settled, isFalse);
+  expect(_confirm, findsNothing);
+  final older = find.byKey(
+    const ValueKey(
+      'support_session_scope_option_${GuidanceScreenFixture.older}',
+    ),
+  );
+  await f.turns.until(
+    tester,
+    () => older.evaluate().isNotEmpty,
+    label: 'older catalog row laid out while newest metadata is held',
+  );
+  await f.tap(tester, older);
+  await _ready(tester, f);
+  expect(_exactReads(f).last.args, [GuidanceScreenFixture.older]);
+  expect(tester.widget<Text>(_proposal).data, _olderLabel);
+  expect(newest.settled, isFalse);
+  expect(f.sql.writes, 0);
+  await f.turns.real(tester, () async {
+    f.sql.afterRead = null;
+    gate.release.complete();
+  });
+  await f.idle(tester);
+  expect(newest.settled, isTrue);
+  await _ready(tester, f);
+  expect(tester.widget<Text>(_proposal).data, _olderLabel);
+  await f.tapKey(tester, 'support_session_scope_confirm');
+  await f.turns.until(
+    tester,
+    () => invocation.done,
+    label: 'confirmed newer choice of the older roleplay session',
+  );
+  expect(invocation.result(), isTrue);
+  expect(_exactReads(f).last.args, [GuidanceScreenFixture.older]);
+  f.noRecipientResolver();
+}
 
 void main() {
   guidanceScreenTest(
     'older scope wins newest; retained final callbacks cannot write after source/session ABA, replacement or pop',
     (tester, f) async {
-      // Seed only through actual C/review/metadata/opaque choice, not fake policy.
-      final review = (await f.action(
-        tester,
-        () => f.controller.prepareReview(resolveRecipient: false),
-      ))!;
-      final choice = (await f.action(
-        tester,
-        () => f.controller.prepareSessionHistory(
-          review,
-          SupportConsentSelectionSource.roleplay,
-          GuidanceScreenFixture.older,
-        ),
-      ))!;
-      expect(
-        await f.action(tester, () => f.controller.selectSessionHistory(choice)),
-        isTrue,
-      );
+      await _selectOlderWhileNewestIsHeld(tester, f);
       await f.idle(tester);
       final before = await f.saved(tester);
       expect(before.scope!.gameSessionId, GuidanceScreenFixture.older);
@@ -54,23 +101,13 @@ void main() {
         'modal',
       ]) {
         f.observe();
-        await f.tapKey(tester, 'support_guidance_gameSession');
+        final invocation = await openRoleplayScopeSheet(tester, f);
         await _ready(tester, f);
-        expect(
-          tester
-              .widget<Text>(
-                find.byKey(const ValueKey('support_session_scope_proposal')),
-              )
-              .data,
-          'Synthetic metadata parent · Native variant · Session 1',
-        );
+        expect(tester.widget<Text>(_proposal).data, _olderLabel);
+        expect(_exactReads(f).single.args, [GuidanceScreenFixture.older]);
         expect(f.sql.writes, 0);
         final original = f.controller;
-        final callback = tester
-            .widget<GlazeActionButton>(
-              find.byKey(const ValueKey('support_session_scope_confirm')),
-            )
-            .onTap!;
+        final callback = tester.widget<GlazeActionButton>(_confirm).onTap!;
         switch (retirement) {
           case 'source-aba':
             await f.turns.real(tester, () async {
@@ -107,10 +144,20 @@ void main() {
         // Workspace rehydration during actual session ABA legitimately reads
         // current settings, but STILL cannot invoke selected API/model readers.
         f.noReadersOrWire();
-        if (find.byType(SupportSessionScopeSheet).evaluate().isNotEmpty) {
+        if (retirement == 'modal') {
+          expect(_scopeSheet, findsNothing);
+          expect(find.byType(GuidanceCardHost), findsOneWidget);
+        } else {
+          expect(invocation.done, isFalse, reason: retirement);
+          expect(_scopeSheet, findsOneWidget, reason: retirement);
           await f.closeTop(tester);
         }
-        await f.closeTop(tester);
+        await f.turns.until(
+          tester,
+          () => invocation.done,
+          label: 'dismissed scope review',
+        );
+        expect(invocation.result(), isNull, reason: retirement);
       }
     },
     screen: false,
@@ -135,7 +182,7 @@ void main() {
             await gate.wait();
           }
         };
-        await f.tapKey(tester, 'support_guidance_gameSession');
+        final invocation = await openRoleplayScopeSheet(tester, f);
         await f.turns.until(tester, () {
           if (originalRead?.settled == true && !gate.entered.isCompleted) {
             fail('Original metadata job settled before the declared gate.');
@@ -144,10 +191,7 @@ void main() {
         }, label: 'original exact-target metadata gate');
         expect(originalRead!.args, [GuidanceScreenFixture.newest]);
         expect(originalRead!.settled, isFalse);
-        expect(
-          find.byKey(const ValueKey('support_session_scope_confirm')),
-          findsNothing,
-        );
+        expect(_confirm, findsNothing);
         expect(f.sql.writes, 0);
         final originalController = f.controller;
         switch (retirement) {
@@ -170,12 +214,8 @@ void main() {
             });
           case 'modal':
             // Do not wait for idle while the original SQL read is deliberately held.
-            final sheet = tester.widget<SupportSessionScopeSheet>(
-              find.byType(SupportSessionScopeSheet),
-            );
-            final context = tester.element(
-              find.byType(SupportSessionScopeSheet),
-            );
+            final sheet = tester.widget<SupportSessionScopeSheet>(_scopeSheet);
+            final context = tester.element(_scopeSheet);
             expect(sheet.controller, same(originalController));
             await f.turns.real(tester, () async {
               Navigator.of(context).pop();
@@ -196,7 +236,7 @@ void main() {
         await f.idle(tester);
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('support_session_scope_confirm')),
+          _confirm,
           findsNothing,
           reason:
               '$retirement never promotes old metadata into a new native choice.',
@@ -212,12 +252,19 @@ void main() {
         expect(f.sql.writes, 0);
         if (retirement != 'session-aba') f.noRecipientResolver();
         f.noReadersOrWire();
-        if (find.byType(SupportSessionScopeSheet).evaluate().isNotEmpty) {
+        if (retirement == 'modal') {
+          expect(_scopeSheet, findsNothing);
+        } else {
+          expect(invocation.done, isFalse, reason: retirement);
+          expect(_scopeSheet, findsOneWidget, reason: retirement);
           await f.closeTop(tester);
         }
-        if (find.byType(SupportGuidanceSheet).evaluate().isNotEmpty) {
-          await f.closeTop(tester);
-        }
+        await f.turns.until(
+          tester,
+          () => invocation.done,
+          label: 'dismissed scope review',
+        );
+        expect(invocation.result(), isNull, reason: retirement);
         f.observe();
       }
       expect(await f.messageCount(tester), 0);

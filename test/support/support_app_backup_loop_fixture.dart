@@ -12,30 +12,17 @@ import 'package:glaze_flutter/core/state/connection_revision_provider.dart';
 import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
-import 'package:glaze_flutter/core/state/character_folder_provider.dart';
-import 'package:glaze_flutter/core/state/preset_folder_provider.dart';
 import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/support_text_context_repo.dart';
 import 'package:glaze_flutter/core/llm/transport/native_tool_transport.dart';
 import 'package:glaze_flutter/core/llm/transport/native_provider_transport.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_model_service.dart';
-import 'package:glaze_flutter/features/chat/state/chat_native_owner_registry.dart';
-import 'package:glaze_flutter/features/extensions/providers/extension_presets_provider.dart';
-import 'package:glaze_flutter/features/memory/state/memory_active_drafts_provider.dart';
-import 'package:glaze_flutter/features/memory/state/memory_book_revision_provider.dart';
-import 'package:glaze_flutter/features/memory/state/memory_native_entry_owner.dart';
-import 'package:glaze_flutter/features/card_rewrite/rewrite_native_owner.dart';
 import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/support_assistant_screen.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_app_control_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_app_control_backup_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/state/support_app_control_content_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/state/support_app_control_session_memory_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/state/support_app_control_secondary_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/state/support_app_control_repair_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/state/support_app_control_native_domain_provider.dart';
-import 'package:glaze_flutter/features/support_assistant/state/support_app_control_native_repair_provider.dart';
+import 'package:glaze_flutter/features/support_assistant/state/support_data_consent_admission.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_dependencies.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_model_catalog_provider.dart';
@@ -53,6 +40,7 @@ import 'package:sqlite3/sqlite3.dart' as sqlite;
 
 import 'app_control/app_control_fixture.dart' show AppControlSettingsNotifier;
 import 'app_control/app_control_memory_theme.dart';
+import 'helpers/support_action_registry_fixture_providers.dart';
 import 'helpers/support_model_provider_fixture_isolation.dart';
 import 'support_app_backup_loop_native.dart';
 
@@ -183,6 +171,8 @@ void backupLoopTest(
 }
 
 final class BackupLoopFixture {
+  // Select the backup family when the native registry exceeds the wire limit.
+  static const _backupRequest = 'Сохрани локальную копию базы данных.';
   BackupLoopFixture(this.io);
   final BackupLoopIo io;
   final native = BackupLoopNative();
@@ -231,6 +221,7 @@ final class BackupLoopFixture {
     final theme = ThemeNotifier(storage: AppControlMemoryTheme());
     isolation.extraAllowed.addAll({
       supportAppActionRegistryProvider,
+      supportDataConsentAdmissionProvider,
       appSettingsProvider,
       sharedPreferencesProvider,
       supportAppBackupNativeFileHostProvider,
@@ -242,47 +233,7 @@ final class BackupLoopFixture {
       shellHeaderProvider,
       supportConnectionsProvider,
       supportModelCatalogProvider,
-      supportAppNativeDomainAdaptersProvider,
-      supportAppControlContentAdaptersProvider,
-      supportAppControlContentMutationPortProvider,
-      supportAppControlSessionMemoryProvider,
-      supportAppControlSecondaryAdaptersProvider,
-      supportAppControlRepairAdaptersProvider,
-      supportAppRepairNativePortProvider,
-      supportAppNativeRepairPortProvider,
-      chatNativeOwnerRegistryProvider,
-      memoryNativeEntryOwnerRegistryProvider,
-      rewriteNativeReviewOwnerRegistryProvider,
-      characterRepoProvider,
-      chatRepoProvider,
-      personaRepoProvider,
-      lorebookRepoProvider,
-      presetRepoProvider,
-      studioPresetRepoProvider,
-      characterFolderRepoProvider,
-      presetFolderRepoProvider,
-      extensionPresetsRepoProvider,
-      // The real secondary registry retains this original notifier. Its loader
-      // reads the repository over our injected DB, not preferences or JS/runtime
-      // startup. Match DomainLoopFixture's exact owner registration; no override.
-      extensionPresetsProvider,
-      memoryBookRepoProvider,
-      memoryCatalogRepoProvider,
-      memoryActiveDraftsProvider,
-      memoryBookRevisionProvider,
-      llmRequestCaptureRepoProvider,
-      characterRevisionRepoProvider,
-      characterSessionBaselineRepoProvider,
-      characterKnowledgeFactRepoProvider,
-      appliedCanonTransitionRepoProvider,
-      canonTransitionFactRefRepoProvider,
-      ledgerRawTrackerStateReaderProvider,
-      trackerRepoProvider,
-      trackerSnapshotRepoProvider,
-      sessionCanonCheckpointRepoProvider,
-      ledgerReconciliationCheckpointRepoProvider,
-      ledgerReconciliationRunRepoProvider,
-      cardEvolutionCollectorRunRepoProvider,
+      ...supportActionRegistryFixtureProviders,
     });
     native.wireFactory = () => BackupLoopWire(this);
     container = ProviderContainer(
@@ -372,7 +323,8 @@ final class BackupLoopFixture {
                   .withNativeBackup(
                     SupportDatabaseBackupAdapter(
                       native: backup.native,
-                      originalSource: () => foreignDb!.nativeDataSourceIdentity,
+                      originalSource: () =>
+                          (foreignDb ?? native.db).nativeDataSourceIdentity,
                       isOriginalOwnerCurrent: current,
                     ),
                   ),
@@ -405,6 +357,8 @@ final class BackupLoopFixture {
     );
     expect(await container.read(sharedPreferencesProvider.future), same(prefs));
     await container.read(appSettingsProvider.future);
+    // These action loops start after the optional read invitation was declined.
+    container.read(supportDataConsentAdmissionProvider.notifier).markOffered();
     container.read(themeProvider);
     await theme.flushPersistence();
     bridge = container.read(supportModelUiBridgeProvider);
@@ -511,8 +465,7 @@ final class BackupLoopFixture {
   Future<void> start(
     WidgetTester tester, {
     bool picker = true,
-    String text =
-        'Сохрани всю исходную базу локально с нативным подтверждением.',
+    String text = _backupRequest,
   }) async {
     await backupLoopReal(tester, () {
       settlement = BackupLoopSignal(
@@ -547,9 +500,26 @@ final class BackupLoopFixture {
     await backupLoopReal(tester, () => tester.tap(send));
     await backupLoopUntil(
       tester,
-      () => picker ? dialog.choices == 1 : wire.isNotEmpty,
+      () =>
+          (picker ? dialog.choices == 1 : wire.isNotEmpty) || settlement!.done,
       signal: settlement,
     );
+    if (picker) {
+      expect(
+        dialog.choices,
+        1,
+        reason:
+            'Snapshot must reach the native picker (posts=${wire.length}, '
+            'tool counts=${wire.map((post) => (post['tools'] as List?)?.length).toList()}, '
+            'terminal=${settlement!.done}, phase=${bridge.view.phase}).',
+      );
+    } else {
+      expect(
+        wire,
+        isNotEmpty,
+        reason: 'Send must reach the scripted transport.',
+      );
+    }
   }
 
   Future<BackupLoopSignal<SupportModelRunResult>> startWithoutHost(
@@ -589,7 +559,7 @@ final class BackupLoopFixture {
       ],
     );
     final original = emitter.send(
-      text: 'Save locally if a native file host exists.',
+      text: _backupRequest,
       draftRevision: 1,
       isDraftCurrent: () => true,
     );

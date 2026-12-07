@@ -10,7 +10,7 @@ import 'memory_setup_native_fixture.dart';
 
 void main() {
   memorySetupTest('actual repository same-settings ABA retires painted approval and retained Undo', (tester, f) async {
-    await configurationAction(tester, () async {
+    final undo = await f.runNative(tester, () async {
       final books = f.domain.screen.core.container.read(memoryBookRepoProvider);
       const original = MemoryBookSettings(enabled: false);
       await books.put(const MemoryBook(id: 'memorybook_domain-character_0',
@@ -18,20 +18,21 @@ void main() {
       final review = (await f.service.prepare(const MemorySetupAnswers(), MemorySetupScope.session))!;
       await books.updateSettings(DomainLoopFixture.session, original.copyWith(enabled: true));
       await books.updateSettings(DomainLoopFixture.session, original);
-      expect((await f.service.apply(review)).effect, MemorySetupEffect.refused);
+      expectSync((await f.service.apply(review)).effect, MemorySetupEffect.refused);
       final fresh = (await f.service.prepare(const MemorySetupAnswers(), MemorySetupScope.session))!;
       final applied = await f.service.apply(fresh);
-      expect(applied.effect, MemorySetupEffect.applied);
+      expectSync(applied.effect, MemorySetupEffect.applied);
       final durable = (await books.getBySessionId(DomainLoopFixture.session))!.settings;
       await books.updateSettings(DomainLoopFixture.session, durable.copyWith(enabled: false));
       await books.updateSettings(DomainLoopFixture.session, durable);
-      expect(await f.service.prepareUndo(applied.receipt!), isNull);
+      return f.service.prepareUndo(applied.receipt!);
     });
+    expect(undo, isNull);
   });
   memorySetupTest(
     'native session exact plan applies atomically and changed-field Undo preserves later bodies',
     (tester, f) async {
-      await configurationAction(tester, () async {
+      await f.runNative(tester, () async {
         final c = f.domain.screen.core.container;
         final books = c.read(memoryBookRepoProvider),
             db = f.domain.screen.core.native.db;
@@ -62,24 +63,24 @@ void main() {
         ))!;
         final before = jsonEncode(review.before),
             after = jsonEncode(review.after);
-        expect(before, isNot(contains('kept body')));
-        expect(after, contains('1024'));
-        expect(
+        expectSync(before, isNot(contains('kept body')));
+        expectSync(after, contains('1024'));
+        expectSync(
           () => (review.after['settings'] as Map)['enabled'] = false,
           throwsUnsupportedError,
         );
         final applied = await f.service.apply(review);
-        expect(applied.effect, MemorySetupEffect.applied);
-        expect(
+        expectSync(applied.effect, MemorySetupEffect.applied);
+        expectSync(
           (await f.service.apply(review)).effect,
           MemorySetupEffect.refused,
         );
         final durable = (await books.getBySessionId(
           DomainLoopFixture.session,
         ))!;
-        expect(durable.entries.single.content, 'kept body');
-        expect(durable.pendingDrafts.single.content, 'kept draft');
-        expect(
+        expectSync(durable.entries.single.content, 'kept body');
+        expectSync(durable.pendingDrafts.single.content, 'kept draft');
+        expectSync(
           c.read(chatProvider(DomainLoopFixture.character)).value!.session!.id,
           DomainLoopFixture.session,
         );
@@ -89,8 +90,8 @@ void main() {
               variables: [Variable('memory_setup')],
             )
             .get();
-        expect(rows.single.data['status'], 'applied');
-        expect(
+        expectSync(rows.single.data['status'], 'applied');
+        expectSync(
           rows.single.data['before_ciphertext'].toString(),
           isNot(contains(before)),
         );
@@ -104,12 +105,12 @@ void main() {
           ]), DomainLoopFixture.session],
         );
         final undo = (await f.service.prepareUndo(applied.receipt!))!;
-        expect((await f.service.apply(undo)).effect, MemorySetupEffect.undone);
+        expectSync((await f.service.apply(undo)).effect, MemorySetupEffect.undone);
         final restored = (await books.getBySessionId(
           DomainLoopFixture.session,
         ))!;
-        expect(restored.settings.enabled, false);
-        expect(
+        expectSync(restored.settings.enabled, false);
+        expectSync(
           restored.pendingDrafts.map((d) => d.id),
           contains('later-draft'),
         );
@@ -119,11 +120,11 @@ void main() {
               variables: [Variable(DomainLoopFixture.session)],
             )
             .getSingle();
-        expect(
+        expectSync(
           raw.data['settings_json'].toString(),
           contains('private-unknown'),
         );
-        expect(await books.getBySessionId('wizard-other'), otherBefore);
+        expectSync(await books.getBySessionId('wizard-other'), otherBefore);
       });
     },
   );
@@ -131,7 +132,7 @@ void main() {
   memorySetupTest(
     'exact absence refuses a competing book and new-book Undo never deletes later drafts',
     (tester, f) async {
-      await configurationAction(tester, () async {
+      await f.runNative(tester, () async {
         final books = f.domain.screen.core.container.read(
           memoryBookRepoProvider,
         );
@@ -145,7 +146,7 @@ void main() {
           'INSERT INTO memory_book_rows (session_id) VALUES (?)',
           [DomainLoopFixture.session],
         );
-        expect(
+        expectSync(
           (await f.service.apply(review)).effect,
           MemorySetupEffect.conflict,
         );
@@ -155,12 +156,12 @@ void main() {
           MemorySetupScope.session,
         ))!;
         final applied = await f.service.apply(fresh);
-        expect(applied.effect, MemorySetupEffect.applied);
+        expectSync(applied.effect, MemorySetupEffect.applied);
         await books.appendDrafts(DomainLoopFixture.session, const [
           MemoryDraft(id: 'later'),
         ]);
-        expect(await f.service.prepareUndo(applied.receipt!), isNull);
-        expect(
+        expectSync(await f.service.prepareUndo(applied.receipt!), isNull);
+        expectSync(
           (await books.getBySessionId(
             DomainLoopFixture.session,
           ))!.pendingDrafts.single.id,
@@ -173,7 +174,7 @@ void main() {
   memorySetupTest(
     'reentrant source intent is not adopted and owner replacement cannot revive approval',
     (tester, f) async {
-      await configurationAction(tester, () async {
+      await f.runNative(tester, () async {
         final c = f.domain.screen.core.container;
         final sources = c.read(chatSourceMutationRegistryProvider);
         final review = (await f.service.prepare(
@@ -187,12 +188,12 @@ void main() {
             sources.beginMutation(sessionId: DomainLoopFixture.session)();
           }
         });
-        expect(
+        expectSync(
           (await f.service.apply(review)).effect,
           MemorySetupEffect.conflict,
         );
         stop();
-        expect(
+        expectSync(
           await c
               .read(memoryBookRepoProvider)
               .getBySessionId(DomainLoopFixture.session),
@@ -200,12 +201,12 @@ void main() {
         );
         c.invalidate(chatProvider(DomainLoopFixture.character));
         await c.read(chatProvider(DomainLoopFixture.character).future);
-        expect(f.service.current, isFalse);
-        expect(
+        expectSync(f.service.current, isFalse);
+        expectSync(
           (await f.service.apply(review)).effect,
           MemorySetupEffect.refused,
         );
-        expect(c.read(chatNativeOwnerRegistryProvider).loaded, hasLength(1));
+        expectSync(c.read(chatNativeOwnerRegistryProvider).loaded, hasLength(1));
       });
     },
   );

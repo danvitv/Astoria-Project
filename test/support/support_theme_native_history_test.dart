@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
 import 'package:glaze_flutter/features/support_assistant/services/support_theme_action_service.dart';
 
@@ -183,38 +182,46 @@ void main() {
     },
   );
 
-  historyTest(
-    'native new known label/id and closed policy reproject without fallback',
-    (f) async {
-      await seedHistory(f, count: 33);
-      final service = f.binding.service, intent = nativeHistoryIntent(f);
-      final page = await service.discoverHistory(intent);
-      expect(
-        service.projectHistory(intent, page).entries.first.after!.name,
-        'History B',
-      );
-      f.redaction.registerSecret('History B');
-      await readOnlyHistory(f, () async {
-        final view = service.projectHistory(intent, page);
-        expect(view.entries.first.after!.name, SecretRedactor.removed);
-        expect(view.nextCursor, isNull);
-      });
-      f.redaction.registerSecret(historyId(32));
-      await readOnlyHistory(f, () async {
-        final row = service.projectHistory(intent, page).entries.first;
-        expect(row.state, SupportThemeRecoveryState.unavailable);
-        expect(row.operationId, isNull);
-        expect(row.before, isNull);
-      });
-      f.redaction.dispose();
-      await readOnlyHistory(f, () async {
-        expect(
-          service.projectHistory(intent, page).availability,
-          SupportThemeHistoryAvailability.unavailable,
-        );
-      });
-    },
-  );
+  for (final retirement in ['label', 'operation ID', 'closed policy']) {
+    historyTest(
+      'native $retirement retires retained history without fallback',
+      (f) async {
+        await seedHistory(f, count: 33);
+        final service = f.binding.service, intent = nativeHistoryIntent(f);
+        final page = await service.discoverHistory(intent);
+        final initial = service.projectHistory(intent, page);
+        expect(initial.availability, SupportThemeHistoryAvailability.available);
+        expect(initial.entries.first.operationId, historyId(32));
+        expect(initial.entries.first.after!.name, 'History B');
+        final cursor = initial.nextCursor!;
+        await readOnlyHistory(f, () async {
+          switch (retirement) {
+            case 'label':
+              f.redaction.registerSecret('History B');
+            case 'operation ID':
+              f.redaction.registerSecret(historyId(32));
+            case 'closed policy':
+              f.redaction.dispose();
+          }
+          await f.container.pump();
+          final statements = f.sql.statements.length;
+          final view = service.projectHistory(intent, page);
+          expect(
+            view.availability,
+            SupportThemeHistoryAvailability.unavailable,
+          );
+          expect(view.entries, isEmpty);
+          expect(view.nextCursor, isNull);
+          final denied = await service.discoverHistory(intent, cursor: cursor);
+          expect(
+            service.projectHistory(intent, denied).availability,
+            SupportThemeHistoryAvailability.unavailable,
+          );
+          expect(f.sql.statements.length, statements);
+        });
+      },
+    );
+  }
 
   historyTest(
     'native same-service different emitted intent cannot transplant page/cursor',
@@ -286,12 +293,23 @@ void main() {
       await seedHistory(f);
       final intent = f.emit()!;
       final page = (await intent.discoverHistory())!;
-      f.redaction.registerSecret('b');
+      final initial = intent.history(page)!.entries.single;
+      expect(initial.before!.name, 'History A');
+      expect(initial.after!.name, 'History B');
       await readOnlyHistory(f, () async {
-        final row = intent.history(page)!.entries.single;
-        expect(row.state, SupportThemeRecoveryState.unavailable);
-        expect(row.before, isNull);
-        expect(row.after, isNull);
+        f.redaction.registerSecret('b');
+        await f.container.pump();
+        final statements = f.sql.statements.length;
+        final view = intent.history(page)!;
+        expect(view.availability, SupportThemeHistoryAvailability.unavailable);
+        expect(view.entries, isEmpty);
+        expect(view.nextCursor, isNull);
+        final denied = (await intent.discoverHistory())!;
+        expect(
+          intent.history(denied)!.availability,
+          SupportThemeHistoryAvailability.unavailable,
+        );
+        expect(f.sql.statements.length, statements);
       });
     },
   );

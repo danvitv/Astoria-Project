@@ -373,7 +373,7 @@ class ChatRepo
       }
       final rows = await _db
           .customSelect(
-            r'''SELECT session_id, session_index,
+            r'''SELECT session.session_id, session.session_index,
          CASE WHEN storage.session_id IS NOT NULL THEN storage.message_count
            WHEN length(CAST(session.messages_json AS BLOB)) <= 524288 THEN
              CASE WHEN json_valid(session.messages_json) THEN

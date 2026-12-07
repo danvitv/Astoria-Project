@@ -33,6 +33,7 @@ import 'package:glaze_flutter/shared/theme/theme_preset_storage.dart';
 import 'package:glaze_flutter/shared/theme/theme_selection.dart';
 
 import 'support_provider_model_fixture.dart';
+import 'helpers/support_action_registry_fixture_providers.dart';
 import 'helpers/support_model_provider_fixture_isolation.dart';
 import 'app_control/app_control_fixture.dart' show AppControlSettingsNotifier;
 import 'app_control/app_control_memory_theme.dart';
@@ -123,6 +124,7 @@ final class ToolLoopFixture {
     f.theme = ThemeNotifier(storage: f.backing);
     isolation.extraAllowed.addAll({
       supportAppActionRegistryProvider,
+      ...supportActionRegistryFixtureProviders,
       appSettingsProvider,
       sharedPreferencesProvider,
       themeProvider,
@@ -184,6 +186,9 @@ final class ToolLoopFixture {
         ],
       ],
     );
+    // Load the original synthetic producer before capturing the model owner;
+    // the bridge watches both loaded state and the original prefs future.
+    await f.container.read(sharedPreferencesProvider.future);
     await f.container.read(appSettingsProvider.future);
     f.container.read(themeProvider);
     await f.theme.flushPersistence();

@@ -314,9 +314,7 @@ void Function(sqlite.Database) _workerSetup(
 
 final class _WorkerFixture {
   _WorkerFixture() {
-    root = Directory(
-      r'C:\Users\Даниил\AppData\Local\Temp\opencode',
-    ).createTempSync('astoria-snapshot-worker-');
+    root = Directory.systemTemp.createTempSync('astoria-snapshot-worker-');
     source = File(p.join(root.path, 'source.db'));
     stageRoot = Directory(p.join(root.path, 'private_stage'))..createSync();
     for (final token in [_tokenA, _tokenB]) {

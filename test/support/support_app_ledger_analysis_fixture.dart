@@ -28,6 +28,17 @@ const analysisPipeline = 'ledger:$analysisMessage:0:0';
 const analysisClock = '10:27';
 const analysisDate = '17.03.2042';
 
+// Selects the session repair family, which includes the read-only integrity
+// operations. The scripted delegate only requests discovery and analysis.
+const ledgerAnalysisInstruction = 'Почини сессию.';
+
+List<Map<dynamic, dynamic>> ledgerDiscoveryRecords(DomainLoopFixture f) {
+  final result = f.lastResult();
+  expect(result['code'], 'completed', reason: 'Session integrity discovery');
+  final data = result['data'] as Map;
+  return (data['records'] as List).cast<Map<dynamic, dynamic>>();
+}
+
 enum AnalysisSeed {
   omitted,
   same,
@@ -391,8 +402,7 @@ Future<void> runLedgerAnalysis(
             (fields['offset'] as Map)['maximum'],
             ChatRepo.maxControlMetadataOffset,
           );
-          final records = (f.lastData()['records'] as List)
-              .cast<Map<dynamic, dynamic>>();
+          final records = ledgerDiscoveryRecords(f);
           final record = records.singleWhere(
             (r) => r['sessionId'] == DomainLoopFixture.session,
           );
@@ -433,7 +443,11 @@ Future<void> runLedgerAnalysis(
       return core.answer('Only bounded advisory observations.');
     },
   );
-  await f.start(tester, confirmation: false);
+  await f.start(
+    tester,
+    confirmation: false,
+    instruction: ledgerAnalysisInstruction,
+  );
   final reply = await f.finish(tester);
   if (failure != null) Error.throwWithStackTrace(failure!, stack!);
   expect(checked, true);

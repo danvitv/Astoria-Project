@@ -124,7 +124,7 @@ void main() {
       matches(
         RegExp(
           r'final promptResult = studioConfig == null\s*'
-          r'\? await buildPromptInIsolate\(\s*finalPayload,[\s\S]*?\)\s*'
+          r'\? await OrdinaryGenerationPrompt\.build\(\s*finalPayload,[\s\S]*?\)\s*'
           r': _studioCompatibilityResult\(finalStudioContext!\);',
         ),
       ),

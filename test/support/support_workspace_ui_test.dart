@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/features/settings/app_settings_provider.dart';
+import 'package:glaze_flutter/features/support_assistant/services/support_native_runtime.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_workspace_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/support_assistant_screen.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_card_view.dart';
@@ -17,6 +19,7 @@ import 'package:glaze_flutter/shared/shell/desktop/desktop_left_sidebar.dart';
 import 'package:glaze_flutter/shared/shell/desktop/desktop_right_sidebar.dart';
 import 'package:glaze_flutter/shared/shell/desktop/desktop_shell.dart';
 import 'package:glaze_flutter/shared/widgets/sheet_view.dart';
+import 'helpers/support_native_fixture.dart';
 import 'helpers/support_native_widget_fixture.dart';
 
 class _Settings extends AppSettingsNotifier {
@@ -57,12 +60,19 @@ class _Workspace extends SupportWorkspaceNotifier {
   Future<bool> sendLocalHelp(String text) => sendUserMessage(text);
 }
 
-Widget _scope(Widget child, _Workspace workspace) => NativeWidgetIsolation(
-  overrides: (_) => [
-    appSettingsProvider.overrideWith(_Settings.new),
-    supportWorkspaceProvider.overrideWith(() => workspace),
-    supportConnectionsProvider.overrideWithValue(const []),
-  ],
+Widget _scope(
+  Widget child,
+  _Workspace workspace, {
+  void Function(NativeFixture)? observe,
+}) => NativeWidgetIsolation(
+  overrides: (fixture) {
+    observe?.call(fixture);
+    return [
+      appSettingsProvider.overrideWith(_Settings.new),
+      supportWorkspaceProvider.overrideWith(() => workspace),
+      supportConnectionsProvider.overrideWithValue(const []),
+    ];
+  },
   child: child,
 );
 
@@ -241,23 +251,71 @@ void main() {
     },
   );
 
-  testWidgets('provider welcome action opens the native provider sheet', (
-    tester,
-  ) async {
-    final router = _router();
-    addTearDown(router.dispose);
-    await tester.pumpWidget(
-      _scope(MaterialApp.router(routerConfig: router), _Workspace()),
-    );
-    await tester.pumpAndSettle();
-    final action = find.byKey(const ValueKey('quick_action_provider_setup'));
-    await tester.ensureVisible(action);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(action);
-    await tester.pumpAndSettle();
-    expect(find.byType(SupportProviderSheet), findsOneWidget);
-    expect(find.text('/tools/api'), findsNothing);
-  });
+  testWidgets(
+    'provider welcome action pushes API settings passively and preserves the workspace',
+    (tester) async {
+      final router = _router();
+      addTearDown(router.dispose);
+      final workspace = _Workspace();
+      late NativeFixture fixture;
+      final egress = <String>[];
+      Never deny(String action) {
+        egress.add(action);
+        throw StateError('Unexpected $action');
+      }
+
+      await HttpOverrides.runZoned(
+        () => IOOverrides.runZoned(
+          () async {
+            await tester.pumpWidget(
+              _scope(
+                MaterialApp.router(routerConfig: router),
+                workspace,
+                observe: (f) => fixture = f,
+              ),
+            );
+            await tester.pumpAndSettle();
+            final before = fixture.runtime.localPermissionSnapshot;
+            final screen = tester.element(find.byType(SupportAssistantScreen));
+            final action = find.byKey(
+              const ValueKey('quick_action_provider_setup'),
+            );
+            await tester.ensureVisible(action);
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(action.hitTestable(), findsOneWidget);
+            await tester.tap(action);
+            await tester.pumpAndSettle();
+            expect(find.text('/tools/api'), findsOneWidget);
+            expect(router.canPop(), isTrue);
+            expect(
+              find.byType(SupportProviderSheet, skipOffstage: false),
+              findsNothing,
+            );
+            router.pop();
+            await tester.pumpAndSettle();
+            expect(find.text('/tools/api'), findsNothing);
+            expect(tester.element(find.byType(SupportAssistantScreen)), screen);
+            expect(fixture.runtime.localPermissionSnapshot, same(before));
+            expect(fixture.runtime.recipientConfirmed, isFalse);
+            expect(fixture.api.ids, isEmpty);
+            expect(fixture.api.bulkReads, 0);
+            expect(fixture.selectedLoads, 0);
+            expect(fixture.settingsReads, 0);
+            expect(workspace.sends, 0);
+          },
+          createFile: (_) => deny('file/default DB'),
+          createDirectory: (_) => deny('directory'),
+          socketConnect:
+              (host, port, {sourceAddress, sourcePort = 0, timeout}) =>
+                  deny('socket'),
+          socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) =>
+              deny('socket.startConnect'),
+        ),
+        createHttpClient: (_) => deny('HTTP/model'),
+      );
+      expect(egress, isEmpty);
+    },
+  );
 
   testWidgets('mutation and export cards cannot claim or execute success', (
     tester,

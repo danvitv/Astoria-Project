@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/features/support_assistant/state/support_theme_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_theme_controls.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_theme_sheet.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_surface_layout.dart';
 
 import 'support_theme_screen_helpers.dart';
 
@@ -291,10 +292,22 @@ void main() {
           await readThemes(tester, f, c);
           await reviewTheme(tester, f, c);
           final list = find.byKey(const ValueKey('support_theme_scroll'));
+          final body = find.byType(SupportSheetDecisionBody);
+          final confirm = find.byKey(const ValueKey('support_theme_confirm'));
           expect(
-            MediaQuery.paddingOf(tester.element(list)).top,
+            MediaQuery.paddingOf(tester.element(body)).top,
             greaterThan(0),
           );
+          // The decision body consumes the inset before building the list, so
+          // the preview starts below the header and the footer stays fixed.
+          expect(MediaQuery.paddingOf(tester.element(list)).top, 0);
+          expect(
+            MediaQuery.textScalerOf(tester.element(list)).scale(10),
+            closeTo(18, 0.001),
+          );
+          final footer = tester.getRect(confirm);
+          expect(footer.top, greaterThanOrEqualTo(tester.getRect(list).bottom));
+          fullControl(tester, confirm, list);
           for (final label in [
             'Name: B distinguishing installed label',
             'ID: b',
@@ -303,9 +316,16 @@ void main() {
           ]) {
             final text = find.text(label);
             await reveal(tester, f, text, list);
+            final layout = bounds(tester, text, list);
+            expect(
+              tester.getRect(layout.scrollable).top,
+              closeTo(layout.visible.top, 0.01),
+            );
             final widget = tester.widget<Text>(text);
             expect(widget.maxLines, isNull);
             expect(widget.overflow, isNot(TextOverflow.ellipsis));
+            expect(tester.getRect(confirm), footer);
+            fullControl(tester, confirm, list);
           }
           await tapSheet(tester, f, 'support_theme_confirm');
           final fact = await f.finish(

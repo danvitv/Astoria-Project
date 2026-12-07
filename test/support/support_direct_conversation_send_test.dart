@@ -17,6 +17,8 @@ void main() {
       final beforePolicy = controller.runtime.snapshot.preferences!;
       expect(controller.runtime.recipientConfirmed, isFalse);
       for (final text in ['First direct USER', 'Second direct USER']) {
+        directDraft(tester).text = text;
+        await tester.pump();
         final terminal = await f.signal(
           tester,
           () => directTerminal(f),
@@ -26,7 +28,6 @@ void main() {
             .widget<IconButton>(find.byKey(directSend))
             .onPressed!;
         await f.action(tester, () {
-          directDraft(tester).text = text;
           callback();
           callback(); // Original repeated gesture cannot claim a second run.
         });

@@ -429,9 +429,8 @@ extension _ModelTools on _ModelRun {
         cancelToken: operation.token,
         isCurrent: current,
         allowReversibleChanges: !isReattempt,
-        confirmation: binding.toolUi?.confirmation == null
-            ? null
-            : _ModelToolConfirmation(this, binding.toolUi!.confirmation!),
+        confirmation: binding.toolUi?.confirmation,
+        onConfirmationRequested: reportToolConfirmation,
         navigation: isReattempt ? null : binding.toolUi?.navigation,
         // Registry access is approval authority, not original owner identity.
         // Keep it absent without UI; the bound owner still fences actual POSTs.

@@ -45,7 +45,7 @@ void main() {
   test(
     'quiet Stop updates its reply in place after a newer durable row',
     () async {
-      final f = ModelProviderFixture()..quiet = true;
+      final f = ModelProviderFixture(nativeToolRuntime: false)..quiet = true;
       const partial = 'WITHHELD_PROJECTION_PARTIAL';
       final key = ModelProviderFixture.rowKey;
       final split = key.length ~/ 2;
@@ -56,8 +56,6 @@ void main() {
       // can recognize the known credential spanning the event boundary.
       f.response = () => '${chatDelta(firstDelta)}${chatDelta(secondDelta)}';
       await f.run((f) async {
-        final send = f.send();
-        final preview = await f.preview(send);
         final activity = Completer<void>();
         final stopListening = f.bridge.listen(() {
           if (f.bridge.view.phase == SupportModelPhase.activity &&
@@ -65,7 +63,9 @@ void main() {
             activity.complete();
           }
         });
-        final dispatched = send.dispatch(send.approve(preview)!);
+        final send = f.send();
+        final preview = await f.preview(send);
+        final dispatched = send.finished;
         final adapter = await f.adapterCreated.future;
         try {
           await adapter.fetched.future;
@@ -303,6 +303,7 @@ void main() {
       'failed $failure terminal never paints stopped or unchecked error text',
       () async {
         await ModelProviderFixture().run((f) async {
+          final wire = f.holdBeforeWire();
           final send = f.send();
           final preview = await f.preview(send);
           final order = f.state.activeMessages.map((m) => m.id).toList();
@@ -325,6 +326,7 @@ void main() {
             );
           }
           send.cancelPreview(preview);
+          wire.release();
           final result = await send.finished;
           expect(await send.accepted, isTrue);
           expect(result.saved, isFalse);

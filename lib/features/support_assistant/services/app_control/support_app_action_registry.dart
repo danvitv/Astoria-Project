@@ -239,7 +239,7 @@ final class SupportAppActionRegistry {
           observationIsCurrent: prepared.observationIsCurrent,
           preview: prepared.preview,
         );
-        lease = await context.confirmation!.confirm(request);
+        lease = await context.requestConfirmation(request);
         if (!current()) return result(call, interrupted());
         if (lease == null || !lease.accept(request) || !current()) {
           return result(

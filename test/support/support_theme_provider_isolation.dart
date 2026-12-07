@@ -24,6 +24,11 @@ final class ThemeProviderIsolation extends ProviderObserver {
 
   @override
   void didAddProvider(ProviderObserverContext context, Object? value) {
+    if (context.provider == nativeProviderRuntimeProvider) {
+      // This metadata lookup must remain inert for the injected API repository.
+      if (value != null) block('native provider recipient');
+      return;
+    }
     if (!{
       appDbProvider,
       supportPayloadCipherProvider,
@@ -53,7 +58,7 @@ final class ThemeProviderIsolation extends ProviderObserver {
       themeProvider.notifier,
       ...controls,
     }.contains(context.provider)) {
-      block('unexpected provider startup');
+      block('unexpected provider startup ${context.provider}');
     }
   }
 

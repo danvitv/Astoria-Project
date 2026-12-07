@@ -10,7 +10,7 @@ void main() {
   memorySetupTest(
     'held private prepare refuses original source ABA, never replacement read authority',
     (tester, f) async {
-      await configurationAction(tester, () async {
+      final review = await f.runNative(tester, () async {
         final native = f.domain.screen.core.native;
         final entered = Completer<void>(), release = f.domain.release();
         native.sql.afterSelect = (statement, _) async {
@@ -26,9 +26,11 @@ void main() {
         await entered.future;
         f.service.sources.beginMutation(sessionId: DomainLoopFixture.session)();
         release.complete();
-        expect(await preparing, isNull);
+        final result = await preparing;
         native.sql.afterSelect = null;
+        return result;
       });
+      expect(review, isNull);
     },
   );
 
@@ -36,7 +38,7 @@ void main() {
     memorySetupTest(
       'actual native queued ${undo ? "Undo" : "apply"} cannot survive another questionnaire intent',
       (tester, f) async {
-        await configurationAction(tester, () async {
+        final (effect, book) = await f.runNative(tester, () async {
           final c = f.domain.screen.core.container;
           var review = (await f.service.prepare(
             const MemorySetupAnswers(),
@@ -44,7 +46,7 @@ void main() {
           ))!;
           if (undo) {
             final applied = await f.service.apply(review);
-            expect(applied.effect, MemorySetupEffect.applied);
+            expectSync(applied.effect, MemorySetupEffect.applied);
             review = (await f.service.prepareUndo(applied.receipt!))!;
           }
           final native = c
@@ -62,13 +64,15 @@ void main() {
           f.service.answersChanged();
           held.complete();
           await blocked;
-          expect((await apply).effect, MemorySetupEffect.conflict);
+          final effect = (await apply).effect;
           stop();
           final book = await c
               .read(memoryBookRepoProvider)
               .getBySessionId(DomainLoopFixture.session);
-          expect(book != null, undo);
+          return (effect, book);
         });
+        expect(effect, MemorySetupEffect.conflict);
+        expect(book != null, undo);
       },
     );
   }
@@ -76,7 +80,7 @@ void main() {
   memorySetupTest(
     'explicit read OFF is still distinct from native edit confirmation',
     (tester, f) async {
-      await configurationAction(tester, () async {
+      final (effect, book) = await f.runNative(tester, () async {
         final native = f.domain.screen.core.native;
         final review = (await f.service.prepare(
           const MemorySetupAnswers(),
@@ -89,17 +93,15 @@ void main() {
           isCurrent: () => true,
         );
         await native.runtime.refresh(resolve: false);
-        expect(
+        return (
           (await f.service.apply(review)).effect,
-          MemorySetupEffect.refused,
-        );
-        expect(
           await f.domain.screen.core.container
               .read(memoryBookRepoProvider)
               .getBySessionId(DomainLoopFixture.session),
-          isNull,
         );
       });
+      expect(effect, MemorySetupEffect.refused);
+      expect(book, isNull);
     },
   );
 }

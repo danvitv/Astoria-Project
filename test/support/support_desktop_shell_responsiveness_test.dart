@@ -8,6 +8,7 @@ import 'package:glaze_flutter/features/support_assistant/state/support_workspace
 import 'package:glaze_flutter/features/support_assistant/support_assistant_screen.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_sessions_panel.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_settings_panel.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_surface_layout.dart';
 import 'package:glaze_flutter/features/tools/tools_screen.dart';
 import 'package:glaze_flutter/shared/shell/desktop/desktop_floating_provider.dart';
 import 'package:glaze_flutter/shared/shell/desktop/desktop_glossary_popup.dart';
@@ -113,18 +114,25 @@ Future<void> _sheet(WidgetTester tester, String button, Type panel) async {
   final finder = find.byType(SheetView);
   expect(finder, findsOneWidget);
   final view = tester.widget<SheetView>(finder);
-  expect(view.showBack, isTrue);
+  expect(view.showBack, isFalse);
   expect(view.onBack, isNotNull);
   expect(tester.getSize(finder).height, inInclusiveRange(1, 1000));
   expect(
     find.descendant(of: finder, matching: find.byType(panel)),
     findsOneWidget,
   );
-  final back = find.descendant(
+  final title = find.descendant(
     of: finder,
-    matching: find.byIcon(Icons.arrow_back),
+    matching: find.byType(SupportSheetTitle),
+  );
+  expect(title, findsOneWidget);
+  final back = find.descendant(
+    of: title,
+    matching: find.widgetWithIcon(IconButton, Icons.arrow_back),
   );
   expect(back.hitTestable(), findsOneWidget);
+  expect(tester.getSize(back).width, greaterThanOrEqualTo(48));
+  expect(tester.getSize(back).height, greaterThanOrEqualTo(48));
   await tester.tap(back);
   await tester.pumpAndSettle();
   expect(finder, findsNothing);
@@ -256,7 +264,16 @@ void main() {
       await _pump(tester, fixture, testGoRouterShellRoute());
       _expectDesktop(tester, left: 280, right: 300);
       expect(_key('support_new_session_btn').hitTestable(), findsOneWidget);
-      expect(_key('support_connection_selector').hitTestable(), findsOneWidget);
+      final connection = _key('support_connection_selector');
+      expect(connection, findsOneWidget);
+      expect(
+        tester
+            .getRect(_surface(SidebarEdge.right))
+            .contains(tester.getCenter(connection)),
+        isTrue,
+      );
+      // The fixture has no native session; the visible selector must not open.
+      expect(connection.hitTestable(), findsNothing);
       expect(_key('support_sessions_back_btn').hitTestable(), findsOneWidget);
       fixture.expectNoExternalWork();
     },
@@ -707,8 +724,14 @@ void main() {
         await tester.tap(_key('support_settings_retry'));
         await tester.pumpAndSettle();
         expect(fixture.workspace.retries, 1);
-        tester.widget<SheetView>(find.byType(SheetView)).onBack!();
+        final back = find.descendant(
+          of: find.byType(SupportSheetTitle),
+          matching: find.widgetWithIcon(IconButton, Icons.arrow_back),
+        );
+        expect(back.hitTestable(), findsOneWidget);
+        await tester.tap(back);
         await tester.pumpAndSettle();
+        expect(find.byType(SheetView), findsNothing);
         fixture.expectNoExternalWork();
         expect(tester.takeException(), isNull);
       },

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/features/support_assistant/state/support_model_provider.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_message_list.dart';
 import 'package:glaze_flutter/shared/widgets/glaze_action_button.dart';
 
@@ -11,32 +12,41 @@ Future<void> _send(
   ModelScreenFixture f,
   String text,
 ) async {
+  directDraft(tester).text = text;
+  await tester.pump();
+  final send = find.byKey(directSend).hitTestable();
+  expect(send, findsOneWidget);
+  expect(tester.widget<IconButton>(send).onPressed, isNotNull);
   final terminal = await f.signal(
     tester,
     () => directTerminal(f),
     label: 'original Send terminal',
   );
-  final callback = tester.widget<IconButton>(find.byKey(directSend)).onPressed!;
-  await f.action(tester, () {
-    directDraft(tester).text = text;
-    callback();
-  });
-  expect((await f.finish(tester, terminal)).saved, isTrue);
+  await f.action(tester, () => tester.tap(send));
+  final result = await f.finish(tester, terminal);
+  expect(result.saved, isTrue, reason: result.reason.label);
   await tester.pumpAndSettle();
 }
 
-Future<VoidCallback> _button(WidgetTester tester, String id) async {
+Future<VoidCallback> _button(
+  WidgetTester tester,
+  ModelScreenFixture f,
+  String id,
+) async {
   final button = find.byKey(ValueKey('support_regenerate_$id'));
-  await tester.scrollUntilVisible(
-    button,
-    200,
-    scrollable: find
-        .descendant(
-          of: find.byType(SupportMessageList),
-          matching: find.byType(Scrollable),
-        )
-        .first,
-    maxScrolls: 12,
+  await f.action(
+    tester,
+    () => tester.scrollUntilVisible(
+      button,
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(SupportMessageList),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+      maxScrolls: 12,
+    ),
   );
   await tester.pumpAndSettle();
   expect(button.hitTestable(), findsOneWidget);
@@ -57,7 +67,7 @@ void main() {
         () => f.db.select(f.db.supportMessages).get(),
       );
       final reply = before.last;
-      final callback = await _button(tester, reply.id);
+      final callback = await _button(tester, f, reply.id);
       final terminal = await f.signal(
         tester,
         () => directTerminal(f),
@@ -70,7 +80,7 @@ void main() {
         callback();
       });
       final result = await f.finish(tester, terminal);
-      expect(result.saved, isTrue);
+      expect(result.saved, isTrue, reason: result.reason.label);
       await tester.pumpAndSettle();
       expect(f.adapters, hasLength(2));
       expect(directDraft(tester).text, 'Unsent composer draft');
@@ -101,6 +111,7 @@ void main() {
       );
       expect(wire.first['content'], contains('Only THIS regeneration'));
       await _send(tester, f, 'Next actual Send');
+      expect(f.adapters, hasLength(3));
       expect(
         directWire(f, 2).any((m) => m['content'] == 'Fresh regenerated answer'),
         isTrue,
@@ -113,32 +124,33 @@ void main() {
     (tester, f) async {
       await _send(tester, f, 'Question before session switch');
       final oldReply = f.state.activeMessages.last;
-      final oldCallback = await _button(tester, oldReply.id);
+      final oldCallback = await _button(tester, f, oldReply.id);
       for (final session in [
         ModelScreenFixture.other,
         ModelScreenFixture.session,
       ]) {
         final refreshed = await f.signal(tester, () async {
           f.workspace.selectSession(session);
-          await f.workspace.refresh();
+          return f.workspace.refresh();
         }, label: 'explicit session ABA refresh');
-        await f.finish(tester, refreshed);
+        expect(await f.finish(tester, refreshed), isTrue);
         await tester.pumpAndSettle();
+        expect(f.state.activeSessionId, session);
       }
+      await _button(tester, f, oldReply.id);
       final before = await f.action(
         tester,
-        () => f.repo.getMessagesForSession(ModelScreenFixture.session),
+        () => f.db.select(f.db.supportMessages).get(),
       );
+      final currentView = f.bridge.view;
       await f.action(tester, oldCallback);
+      expect(f.bridge.view, same(currentView));
       await tester.pumpAndSettle();
-      expect(f.adapters, hasLength(1));
       expect(
-        await f.action(
-          tester,
-          () => f.repo.getMessagesForSession(ModelScreenFixture.session),
-        ),
+        await f.action(tester, () => f.db.select(f.db.supportMessages).get()),
         before,
       );
+      expect(f.adapters, hasLength(1));
     },
   );
 
@@ -147,10 +159,11 @@ void main() {
     (tester, f) async {
       await _send(tester, f, 'Question with original context');
       final reply = f.state.activeMessages.last;
-      final callback = await _button(tester, reply.id);
-      await f.action(tester, () async {
+      final callback = await _button(tester, f, reply.id);
+      final before = await f.action(tester, () async {
         final old = (await f.repo.getMessageById('old'))!;
         await f.repo.putMessage(old.copyWith(body: 'Different current prefix'));
+        return f.db.select(f.db.supportMessages).get();
       });
       final terminal = await f.signal(
         tester,
@@ -159,6 +172,8 @@ void main() {
       );
       await f.action(tester, callback);
       final result = await f.finish(tester, terminal);
+      expect(result.reason, SupportModelRefusal.stale);
+      expect(result.accepted, isFalse);
       expect(result.saved, isFalse);
       expect(f.adapters, hasLength(1));
       final durable = await f.action(
@@ -167,6 +182,10 @@ void main() {
       );
       expect(durable!.runId, reply.runId);
       expect(durable.body, reply.body);
+      expect(
+        await f.action(tester, () => f.db.select(f.db.supportMessages).get()),
+        before,
+      );
     },
   );
 }

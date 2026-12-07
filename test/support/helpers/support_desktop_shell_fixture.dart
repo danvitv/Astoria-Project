@@ -296,6 +296,9 @@ class _NeverDatabase implements AppDatabase {
 class _NeverSupportRepo implements SupportRepo {
   final calls = <Symbol>[];
   @override
+  final Object assistantPermissionStorageOwner = Object();
+
+  @override
   dynamic noSuchMethod(Invocation invocation) {
     calls.add(invocation.memberName);
     throw StateError('Unexpected support repository access');

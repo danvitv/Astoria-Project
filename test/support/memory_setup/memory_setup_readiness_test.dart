@@ -18,12 +18,12 @@ void main() {
     memorySetupTest(
       'held readiness refuses $edge rather than publishing stale local facts',
       (tester, f) async {
-        await configurationAction(tester, () async {
+        final readiness = await f.runNative(tester, () async {
           final review = (await f.service.prepare(
             const MemorySetupAnswers(),
             MemorySetupScope.session,
           ))!;
-          expect(
+          expectSync(
             (await f.service.apply(review)).effect,
             MemorySetupEffect.applied,
           );
@@ -67,9 +67,11 @@ void main() {
               f.service.connections.beginMutation()();
           }
           release.complete();
-          expect(await reading, isNull);
+          final result = await reading;
           native.sql.afterSelect = null;
+          return result;
         });
+        expect(readiness, isNull);
       },
     );
   }
@@ -77,12 +79,12 @@ void main() {
   memorySetupTest(
     'readiness observes fresh saved globals after SQL instead of the old wizard answers',
     (tester, f) async {
-      await configurationAction(tester, () async {
+      final result = await f.runNative(tester, () async {
         final review = (await f.service.prepare(
           const MemorySetupAnswers(),
           MemorySetupScope.session,
         ))!;
-        expect(
+        expectSync(
           (await f.service.apply(review)).effect,
           MemorySetupEffect.applied,
         );
@@ -106,14 +108,15 @@ void main() {
         release.complete();
         final result = await reading;
         native.sql.afterSelect = null;
-        expect(result, isNotNull);
-        final text = result!.steps.join('\n');
-        expect(text, contains('могут создавать платные LLM-черновики'));
-        expect(text, isNot(contains('Автоматика: ручной режим')));
-        expect(text, contains('Сетевые проверки не запускались'));
-        expect(text, isNot(contains(f.secret)));
-        f.domain.noEgress(text);
+        return result;
       });
+      expect(result, isNotNull);
+      final text = result!.steps.join('\n');
+      expect(text, contains('могут создавать платные LLM-черновики'));
+      expect(text, isNot(contains('Автоматика: ручной режим')));
+      expect(text, contains('Сетевые проверки не запускались'));
+      expect(text, isNot(contains(f.secret)));
+      f.domain.noEgress(text);
     },
   );
 }

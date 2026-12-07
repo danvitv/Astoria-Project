@@ -9,10 +9,14 @@ import 'package:glaze_flutter/features/support_assistant/widgets/support_provide
 import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_screen_controller.dart';
 import 'package:glaze_flutter/shared/widgets/sheet_view.dart';
+import 'package:go_router/go_router.dart';
 
 import 'support_provider_vertical_fixture.dart';
 
 export 'support_provider_vertical_fixture.dart';
+
+const _apiSettingsPath = '/tools/api';
+const providerApiSettingsKey = ValueKey('fixture-api-settings');
 
 final class ProviderScreenFixture {
   late final ProviderVerticalFixture root;
@@ -62,13 +66,35 @@ final class ProviderScreenFixture {
     WidgetTester tester, {
     double textScale = 1,
     Brightness brightness = Brightness.light,
+    bool legacyScoped = false,
   }) async {
     await real(tester, () async {
       root = ProviderVerticalFixture();
       _rootCreated = true;
-      await root.initialize(permissions: permissions);
+      await root.initialize(
+        permissions: permissions,
+        legacyScoped: legacyScoped,
+      );
       await EasyLocalization.ensureInitialized();
     });
+    final router = GoRouter(
+      initialLocation: '/',
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) => Scaffold(
+            appBar: AppBar(actions: [SupportProviderEntry(key: entryKey)]),
+            body: const SizedBox(),
+          ),
+        ),
+        GoRoute(
+          path: _apiSettingsPath,
+          // Isolate the entry gesture from the settings page's own data loads.
+          builder: (_, _) => const Scaffold(key: providerApiSettingsKey),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: root.container,
@@ -79,7 +105,7 @@ final class ProviderScreenFixture {
           startLocale: const Locale('en'),
           saveLocale: false,
           child: Builder(
-            builder: (context) => MaterialApp(
+            builder: (context) => MaterialApp.router(
               theme: ThemeData(brightness: brightness),
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(
@@ -90,10 +116,7 @@ final class ProviderScreenFixture {
               locale: context.locale,
               localizationsDelegates: context.localizationDelegates,
               supportedLocales: context.supportedLocales,
-              home: Scaffold(
-                appBar: AppBar(actions: [SupportProviderEntry(key: entryKey)]),
-                body: const SizedBox(),
-              ),
+              routerConfig: router,
             ),
           ),
         ),
@@ -216,9 +239,17 @@ final class ProviderScreenFixture {
     if (!waits) return; // Allows immediate-clear proof before another frame.
     await tester.pump();
     if (key == 'support_provider_open') {
-      final route = ModalRoute.of(
-        tester.element(find.byType(SupportProviderSheet)),
-      )!;
+      final destination = find.byWidgetPredicate(
+        (widget) =>
+            widget is SupportProviderSheet ||
+            widget.key == providerApiSettingsKey,
+      );
+      await until(
+        tester,
+        () => destination.evaluate().isNotEmpty,
+        label: 'provider entry destination',
+      );
+      final route = ModalRoute.of(tester.element(destination))!;
       // The first frame establishes the original ticker epoch. Cross its OWN
       // endpoint, then publish the post-frame measured header before hit testing.
       await tester.pump(
@@ -497,7 +528,7 @@ void providerScreenTest(
           final args = call.arguments;
           if (args is Map<Object?, Object?> &&
               args.length == 3 &&
-              args['uri'] == '/' &&
+              (args['uri'] == '/' || args['uri'] == _apiSettingsPath) &&
               args.containsKey('state') &&
               args['replace'] is bool) {
             return SystemChannels.navigation.codec.encodeSuccessEnvelope(null);

@@ -106,7 +106,7 @@ void main() {
   });
 
   test(
-    'every permission has a separate explicit request, not a menu shotgun',
+    'every scoped permission has a separate request, never a global grant',
     () {
       final requests = <String, String>{
         'Чтение безопасных настроек': 'readSafeSettings',
@@ -125,13 +125,18 @@ void main() {
         'Репорт с личными данными и вложениями':
             'reportPersonalDataAttachments',
       };
-      expect(
-        requests.values.toSet(),
-        SupportPermission.values.map((permission) => permission.name).toSet(),
-      );
+      expect(requests.values.toSet(), {
+        for (final permission in SupportPermission.values)
+          if (permission != SupportPermission.readApplicationData)
+            permission.name,
+      });
       for (final entry in requests.entries) {
         final targets = _planner.targetsFor(text: entry.key);
         expect(targets.map((t) => t.permission?.name), contains(entry.value));
+        expect(
+          targets.map((t) => t.permission),
+          isNot(contains(SupportPermission.readApplicationData)),
+        );
         expect(targets.length, lessThanOrEqualTo(4));
         expect(targets.toSet().length, targets.length);
         expect(_names(text: entry.key), _names(text: entry.key));
@@ -408,17 +413,19 @@ class _GuidanceStore implements SupportWorkspaceStore {
         originatingUser.sessionId != row.sessionId) {
       throw StateError('Invalid synthetic native reply origin');
     }
-    return append(SupportMessageItem(
-      id: row.id,
-      sessionId: row.sessionId,
-      role: row.role,
-      body: row.body,
-      cards: row.cards,
-      createdAt: row.createdAt,
-      isLocked: row.isLocked,
-      runId: originatingUser.runId,
-      status: row.status,
-    ));
+    return append(
+      SupportMessageItem(
+        id: row.id,
+        sessionId: row.sessionId,
+        role: row.role,
+        body: row.body,
+        cards: row.cards,
+        createdAt: row.createdAt,
+        isLocked: row.isLocked,
+        runId: originatingUser.runId,
+        status: row.status,
+      ),
+    );
   }
 
   @override

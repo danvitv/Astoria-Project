@@ -11,8 +11,9 @@ import 'package:glaze_flutter/features/support_assistant/state/support_native_pr
 import 'package:glaze_flutter/features/support_assistant/widgets/support_plain_markdown.dart';
 
 import '../llm/transport/_private_text_fixture.dart';
-import 'helpers/support_display_redaction_screen_actions.dart';
 import 'helpers/support_model_screen_fixture.dart';
+import 'support_direct_conversation_fixture.dart'
+    show directDraft, directSend, directTerminal;
 
 const _oversize = 'Текст сообщения недоступен: превышен лимит длины.';
 const _unsafe = 'Текст сообщения недоступен: не удалось безопасно отобразить.';
@@ -389,23 +390,26 @@ void main() {
       await f.run(tester, () async {
         await _seed(tester, f, const []);
         expect(f.redaction.redactor.redactText(canary), canary);
-        final preview = await displayScreenOpenPreview(
-          tester,
-          f,
-          'F1 exact **current** question',
-        );
-        final original = await f.action(tester, () => f.bridge);
+        const question = 'F1 exact **current** question';
+        final draft = directDraft(tester)..text = question;
+        await tester.pump();
+        final send = find.byKey(directSend).hitTestable();
+        expect(send, findsOneWidget);
+        final callback = tester.widget<IconButton>(send).onPressed!;
         final terminal = await f.signal(
           tester,
-          () => displayScreenPhase(original, displayScreenTerminal),
-          label: 'F1 original once-approved actual terminal !busy',
+          () => directTerminal(f),
+          label: 'F1 original actual terminal !busy',
         );
         final created = await f.signal(
           tester,
           () => f.adapterCreated.future,
           label: 'F1 actual private adapter created',
         );
-        await displayScreenConfirm(tester, f);
+        await f.action(tester, () {
+          callback();
+          callback();
+        });
         final adapter = await f.finish(tester, created);
         await _join(
           tester,
@@ -420,13 +424,17 @@ void main() {
         expect(result.busy, isFalse);
         expect(result.status, PrivateTextStatus.complete);
         expect(result.dispatch, PrivateTextDispatch.admitted);
-        expect(result.runId, preview.runId);
-        expect(
-          f.state.activeMessages
-              .where((message) => message.runId == preview.runId)
-              .map((message) => message.id),
-          [preview.userMessageId, preview.replyMessageId],
-        );
+        expect(result.runId, isNotNull);
+        expect(draft.text, isEmpty);
+        final messages = f.state.activeMessages
+            .where((message) => message.runId == result.runId)
+            .toList();
+        expect(messages.map((message) => message.role), [
+          SupportMessageRole.user,
+          SupportMessageRole.assistant,
+        ]);
+        expect(messages.first.body, question);
+        final replyId = messages.last.id;
         expect(f.adapters, [same(adapter)]);
         expect(adapter.fetches, 1);
         expect(adapter.native.responseListens, 1);
@@ -440,9 +448,12 @@ void main() {
         expect(wire['model'], f.settings.modelId);
         expect(wire['temperature'], f.settings.temperature);
         expect(wire['max_tokens'], f.settings.maxTokens);
-        expect(wire['messages'], [
-          for (final message in preview.messages)
-            {'role': message.role, 'content': message.text},
+        final prompt = (wire['messages'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(prompt.first['role'], 'system');
+        expect(prompt.skip(1), [
+          {'role': 'assistant', 'content': '[REDACTED]'},
+          {'role': 'user', 'content': question},
         ]);
         expect(adapter.upload, isNot(contains(ModelScreenFixture.excluded)));
         expect(adapter.upload, isNot(contains(ModelScreenFixture.secret)));
@@ -451,12 +462,12 @@ void main() {
         final reply = await _join(
           tester,
           f,
-          () => f.repo.getMessageById(preview.replyMessageId),
+          () => f.repo.getMessageById(replyId),
           'F1 actual complete encrypted reply custody',
         );
         expect(reply!.body, body);
         expect(reply.status, 'complete');
-        expect(reply.runId, preview.runId);
+        expect(reply.runId, result.runId);
         final provenance = await _join(
           tester,
           f,
@@ -464,12 +475,11 @@ void main() {
           'F1 original complete reply provenance',
         );
         final ownedProvenance = provenance.singleWhere(
-          (block) =>
-              block.id == 'support.reply_provenance:${preview.replyMessageId}',
+          (block) => block.id == 'support.reply_provenance:$replyId',
         );
         expect(ownedProvenance.sessionId, ModelScreenFixture.session);
-        expect(ownedProvenance.startMessageId, preview.replyMessageId);
-        expect(ownedProvenance.endMessageId, preview.replyMessageId);
+        expect(ownedProvenance.startMessageId, replyId);
+        expect(ownedProvenance.endMessageId, replyId);
         expect(ownedProvenance.isActive, isFalse);
         expect(ownedProvenance.isLocked, isFalse);
         expect(ownedProvenance.summary, isEmpty);

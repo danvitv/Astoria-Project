@@ -42,9 +42,9 @@ final class ReservedTextAdmissionFixture {
   static Future<ReservedTextAdmissionFixture> create({
     bool populated = true,
   }) async {
-    final directory = await Directory(
-      'C:/Users/Даниил/AppData/Local/Temp/opencode',
-    ).createTemp('reserved-text-admission-');
+    final directory = await Directory.systemTemp.createTemp(
+      'reserved-text-admission-',
+    );
     final fixture = ReservedTextAdmissionFixture._(
       directory,
       File('${directory.path}/fixture.db'),

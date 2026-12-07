@@ -9,6 +9,7 @@ import 'package:glaze_flutter/features/support_assistant/state/support_workspace
 import 'package:glaze_flutter/features/support_assistant/support_assistant_screen.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_guidance_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_provider_entry.dart';
+import 'package:glaze_flutter/features/support_assistant/widgets/support_settings_panel.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_source_preparation_sheet.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_surface_layout.dart';
 import 'package:glaze_flutter/features/support_assistant/widgets/support_theme_entry.dart';
@@ -19,6 +20,17 @@ import 'helpers/support_desktop_shell_fixture.dart';
 import 'helpers/support_native_widget_fixture.dart';
 
 Finder _key(String value) => find.byKey(ValueKey(value));
+
+Future<void> _revealInSettings(WidgetTester tester, Finder target) async {
+  final list = _key('support_settings_scroll');
+  final scrollable = find
+      .descendant(of: list, matching: find.byType(Scrollable))
+      .first;
+  await tester.scrollUntilVisible(target, 180, scrollable: scrollable);
+  await Scrollable.ensureVisible(tester.element(target), alignment: .5);
+  await tester.pumpAndSettle();
+  expect(target.hitTestable(), findsOneWidget);
+}
 
 void main() {
   setUpAll(initializeNativeWidgetLocalization);
@@ -56,12 +68,27 @@ void main() {
       expect(find.byType(SupportThemeEntry), findsOneWidget);
       expect(find.byType(SupportProviderEntry), findsOneWidget);
       expect(_key('support_drawer_toggle'), findsNothing);
+      expect(find.byType(SupportSettingsPanel), findsOneWidget);
+      // Traverse the actual right-side settings list before checking the gate;
+      // a not-yet-built ListView child is not evidence that the gate is off.
+      await _revealInSettings(
+        tester,
+        find.descendant(
+          of: _key('support_settings_scroll'),
+          matching: find.text('Подготовить репорт'),
+        ),
+      );
       final entry = _key('support_local_source_preparation');
+      final advanced = _key('support_advanced_diagnostics');
+      expect(entry, findsNothing); // Disclosure starts collapsed.
       if (!supportSourceNavigationExperimentalEnabled) {
-        expect(entry, findsNothing);
+        expect(advanced, findsNothing);
       } else {
-        expect(entry, findsOneWidget);
-        expect(entry.hitTestable(), findsOneWidget);
+        await _revealInSettings(tester, advanced);
+        await tester.tap(advanced);
+        await tester.pumpAndSettle();
+        await _revealInSettings(tester, entry);
+        expect(find.descendant(of: advanced, matching: entry), findsOneWidget);
         expect(tester.getRect(entry).bottom, lessThanOrEqualTo(900));
         await tester.tap(entry);
         await tester.pumpAndSettle();
@@ -75,7 +102,12 @@ void main() {
         );
         expect(container.read(supportWorkspaceProvider), same(workspace));
         expect(_key('support_tool_confirmation_accept'), findsNothing);
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        final back = find.descendant(
+          of: find.byType(SheetView),
+          matching: find.byIcon(Icons.arrow_back),
+        );
+        expect(back.hitTestable(), findsOneWidget);
+        await tester.tap(back);
         await tester.pumpAndSettle();
         expect(route.isActive, isFalse);
         expect(sheet, findsNothing);

@@ -110,6 +110,7 @@ class _SupportOutputTokenFieldState extends State<SupportOutputTokenField> {
       ignoring: widget.intent?.isCurrent != true,
       child: MenuFieldItem(
         label: 'Лимит ответа',
+        wrapLabel: true,
         description: 'Токены',
         controller: _controller,
         keyboardType: const TextInputType.numberWithOptions(signed: true),

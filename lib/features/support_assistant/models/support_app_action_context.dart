@@ -15,6 +15,7 @@ final class SupportAppActionContext {
     required this.isCurrent,
     required this.allowReversibleChanges,
     this.confirmation,
+    this.onConfirmationRequested,
     this.navigation,
     this.sourceAccess,
     this.sourceToolAccess,
@@ -28,6 +29,9 @@ final class SupportAppActionContext {
   final bool Function() isCurrent;
   final bool allowReversibleChanges;
   final SupportAppConfirmationPort? confirmation;
+
+  /// Presentation only. [confirmation] retains the original native identity.
+  final void Function(SupportAppConfirmationRequest)? onConfirmationRequested;
   final SupportAppNavigationPort? navigation;
   final SupportAppSourceAccessPort? sourceAccess;
 
@@ -43,6 +47,13 @@ final class SupportAppActionContext {
   bool _domainRequested = false;
   bool _retired = false;
   bool _checking = false;
+
+  Future<SupportAppConfirmationLease?> requestConfirmation(
+    SupportAppConfirmationRequest request,
+  ) {
+    onConfirmationRequested?.call(request);
+    return confirmation!.confirm(request);
+  }
 
   /// A failed/reentrant check permanently retires this ORIGINAL context.
   bool get current {
