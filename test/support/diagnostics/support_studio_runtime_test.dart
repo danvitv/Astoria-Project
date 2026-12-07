@@ -1461,17 +1461,32 @@ void main() {
   });
 
   backupLoopTest(
-    'native Send reads ONE actual recorded Studio phase decision',
+    'native Send distinguishes Studio batch retry, transport failure and exhaustion',
     (tester, f) async {
       await backupLoopReal(tester, () async {
         await _seed(f.native);
         final (result, sent) = await _recordPhase(
           f.native,
           fail: false,
-          disabled: true,
+          failuresBeforeSuccess: 1,
+          invalidBatchResponses: 3,
         );
-        expect(result.status, 'disabled');
-        expect(sent, isEmpty);
+        expect(result.status, 'error');
+        expect(sent.map((request) => request.captureContext!.attempt), [
+          1,
+          2,
+          3,
+        ]);
+        // Model a retention window with just the three real recorded events
+        // under comparison, within the ordinary Send budget.
+        await f.native.db.customStatement('''
+          DELETE FROM llm_call_event_rows WHERE NOT (
+            stage = 'studio.controller' AND parser_code IN (
+              'transport_failed', 'batch_results_rejected_retry',
+              'required_tracker_failed'
+            )
+          )
+        ''');
         await f.native.permissions.initializeGlobalFromNative(
           f.native.session,
           isCurrent: () => f.native.rootCurrent,
@@ -1486,7 +1501,7 @@ void main() {
       });
       final writes = f.native.storage.writeKeys.length;
       f.replies.addAll(
-        List.generate(5, (_) => AutomaticSourcesFixture.answer()),
+        List.generate(8, (_) => AutomaticSourcesFixture.answer()),
       );
       Map<String, dynamic> result(String id) =>
           jsonDecode(
@@ -1499,76 +1514,149 @@ void main() {
       Map<String, dynamic> body(String id) =>
           jsonDecode(result(id)['data']['sourceText'] as String)
               as Map<String, dynamic>;
-      late String source, section, selector;
-      f.onFetch = (round) async {
-        f.replies[round - 1] = switch (round) {
-          1 => AutomaticSourcesFixture.calls([
-            ('catalog', 'astoria_sources_list', {'domain': 'applicationData'}),
-          ]),
-          2 => (() {
-            source =
-                (result('catalog')['data']['pieces'] as List).singleWhere(
-                      (p) =>
-                          p['label'] ==
-                          'Retained transport requests and call diagnostics',
-                    )['source']
-                    as String;
-            return AutomaticSourcesFixture.calls([
-              ('roots', 'astoria_source_contents', {'source': source}),
-            ]);
-          })(),
-          3 => (() {
-            section =
-                (body('roots')['pieces'] as List).singleWhere(
-                      (p) =>
-                          p['label'] ==
-                          'Retained transport and parser outcomes',
-                    )['selector']
-                    as String;
+      late String source, section;
+      final expectedEvents = {
+        'transport': ('transport_failed', 1),
+        'retry': ('batch_results_rejected_retry', 2),
+        'terminal': ('required_tracker_failed', 3),
+      };
+      late int retryReference;
+      final events = <String>[];
+      var readRound = 0;
+      Object? scriptError;
+      StackTrace? scriptTrace;
+      Map<String, dynamic> reply(int round) => switch (round) {
+        1 => AutomaticSourcesFixture.calls([
+          ('catalog', 'astoria_sources_list', {'domain': 'applicationData'}),
+        ]),
+        2 => (() {
+          source =
+              (result('catalog')['data']['pieces'] as List).singleWhere(
+                    (p) =>
+                        p['label'] ==
+                        'Retained transport requests and call diagnostics',
+                  )['source']
+                  as String;
+          return AutomaticSourcesFixture.calls([
+            ('roots', 'astoria_source_contents', {'source': source}),
+          ]);
+        })(),
+        3 => (() {
+          section =
+              (body('roots')['pieces'] as List).singleWhere(
+                    (p) =>
+                        p['label'] == 'Retained transport and parser outcomes',
+                  )['selector']
+                  as String;
+          return AutomaticSourcesFixture.calls([
+            (
+              'calls-3',
+              'astoria_source_contents',
+              {'source': source, 'section': section},
+            ),
+          ]);
+        })(),
+        _ when readRound != 0 && round == readRound + 1 => (() {
+          for (final MapEntry(key: id, value: (reason, attempt))
+              in expectedEvents.entries) {
+            final payload =
+                (body(id)['pieces'] as List).single['payload'] as Map;
+            expect(payload['finding'], 'recorded_studio_runtime_outcome');
+            expect(payload['reason'], reason);
+            expect(payload['attempt'], attempt);
+            expect(
+              payload['identityLink'],
+              'native_exact_session_run_call_attempt',
+            );
+            expect(payload['runCompleteness'], 'not_proven_by_retained_events');
+            if (id == 'retry') {
+              retryReference = payload['eventReference'] as int;
+            }
+          }
+          return AutomaticSourcesFixture.answer();
+        })(),
+        _ when readRound == 0 && round <= 7 => (() {
+          final page = body('calls-${round - 1}');
+          for (final piece in page['pieces'] as List) {
+            if ((piece['label'] as String).endsWith('recordedStudioRuntime')) {
+              events.add(piece['selector'] as String);
+            }
+          }
+          if (events.length < expectedEvents.length) {
+            final cursor = page['nextCursor'];
+            expect(cursor, isA<String>());
             return AutomaticSourcesFixture.calls([
               (
-                'calls',
+                'calls-$round',
                 'astoria_source_contents',
-                {'source': source, 'section': section},
+                {'source': source, 'section': section, 'cursor': cursor},
               ),
             ]);
-          })(),
-          4 => (() {
-            selector =
-                (body('calls')['pieces'] as List).singleWhere(
-                      (p) => (p['label'] as String).endsWith(
-                        'recordedStudioRuntime',
-                      ),
-                    )['selector']
-                    as String;
-            return AutomaticSourcesFixture.calls([
+          }
+          // Contents returns the retained events in insertion order.
+          readRound = round;
+          return AutomaticSourcesFixture.calls([
+            for (final (index, id) in expectedEvents.keys.indexed)
               (
-                'phase',
+                id,
                 'astoria_source_read',
-                {'source': source, 'selector': selector},
+                {'source': source, 'selector': events[index]},
               ),
-            ]);
-          })(),
-          5 => (() {
-            final evidence = jsonEncode(body('phase'));
-            expect(evidence, contains('recorded_studio_runtime_outcome'));
-            expect(evidence, contains('no_enabled_agents'));
-            expect(evidence, contains('pre_generation_phase_decision'));
-            expect(evidence, contains('native_exact_session_run_call_attempt'));
-            expect(evidence, contains('not_proven_by_retained_events'));
-            return AutomaticSourcesFixture.answer();
-          })(),
-          _ => throw TestFailure('Unexpected extra POST'),
-        };
+          ]);
+        })(),
+        _ => throw TestFailure('Unexpected extra POST'),
+      };
+      f.onFetch = (round) async {
+        try {
+          f.replies[round - 1] = reply(round);
+        } catch (error, trace) {
+          scriptError = error;
+          scriptTrace = trace;
+          rethrow;
+        }
       };
       await f.start(
         tester,
         picker: false,
-        text: 'Проверь записанный исход фазы Studio, не запускай генерацию.',
+        text:
+            'Why did Studio retry the whole tracker batch? Diagnose the recorded attempts.',
       );
       final finished = await f.finish(tester);
-      expect(finished.status, 'complete');
-      expect(f.wire, hasLength(5));
+      if (scriptError case final error?) {
+        Error.throwWithStackTrace(error, scriptTrace!);
+      }
+      expect(finished.status, 'complete', reason: finished.body);
+      final evidenceLines = finished.body
+          .split('\n\n')
+          .map((paragraph) => paragraph.replaceAll(RegExp(r'\s+'), ' '));
+      final retry = evidenceLines.singleWhere(
+        (line) => line.contains('Evidence `retry:event-$retryReference`'),
+      );
+      expect(
+        retry,
+        contains(
+          'recorded_studio_required_tracker_results_triggered_batch_retry',
+        ),
+      );
+      expect(retry, contains('Studio решил повторить весь пакет'));
+      expect(retry, contains('Запись не объясняет'));
+      expect(
+        evidenceLines.where(
+          (line) => line.contains('Studio решил повторить весь пакет'),
+        ),
+        hasLength(1),
+      );
+      expect(
+        finished.body,
+        contains('causalStatementCode=recorded_studio_transport_failed;'),
+      );
+      expect(
+        finished.body,
+        contains(
+          'causalStatementCode=recorded_studio_required_tracker_failed;',
+        ),
+      );
+      expect(f.wire, hasLength(readRound + 1));
       expect(f.native.storage.writeKeys.length, writes);
       final outward = jsonEncode(f.wire);
       for (final private in [
@@ -1579,6 +1667,7 @@ void main() {
         'studio-pipeline-',
         'studio-call-',
         'RAW_RUNTIME_ERROR_PROSE',
+        'PRIVATE_MALFORMED_BATCH_OUTPUT',
       ]) {
         expect(outward, isNot(contains(private)));
       }

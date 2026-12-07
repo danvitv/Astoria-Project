@@ -109,6 +109,22 @@ final class RecordedDiagnosticCausalAssessment {
 
   static RecordedDiagnosticCausalAssessment _studio(Map<String, Object?> unit) {
     final reason = unit['reason'];
+    if (reason == 'batch_results_rejected_retry' &&
+        unit['eventUnit'] == 'controller_batch_retry_decision' &&
+        unit['stage'] == 'studio.controller' &&
+        unit['outcome'] == 'failed' &&
+        unit['attempt'] != 3) {
+      return _probable(
+        observed: 'recorded_studio_controller_batch_retry_decision',
+        statement:
+            'recorded_studio_required_tracker_results_triggered_batch_retry',
+        alternatives: const ['incomplete_retained_pipeline'],
+        additionalMissingEvidence: const [
+          'why_required_tracker_results_were_unusable',
+        ],
+        next: 'inspect_linked_studio_phase_and_adjacent_attempts',
+      );
+    }
     if (reason == 'post_processing_retries_exhausted') {
       return _probable(
         observed: 'recorded_studio_post_processing_blocked_response',
@@ -199,16 +215,18 @@ final class RecordedDiagnosticCausalAssessment {
     required String statement,
     required List<String> alternatives,
     required String next,
+    List<String> additionalMissingEvidence = const [],
   }) => RecordedDiagnosticCausalAssessment._(
     observedFactCode: observed,
     causalDiagnosis: 'probable_cause',
     causalStatementCode: statement,
     alternatives: List.unmodifiable(alternatives),
-    missingEvidence: const [
+    missingEvidence: List.unmodifiable([
       'complete_linked_run',
       'user_visible_symptom_correlation',
       'independent_reproduction',
-    ],
+      ...additionalMissingEvidence,
+    ]),
     nextSafeStep: next,
   );
 

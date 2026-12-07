@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/llm/diagnostics/recorded_diagnostic_causal_assessment.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/recorded_studio_runtime.dart';
 
 Map<String, Object?> generation({
   String outcome = 'completed',
@@ -77,5 +78,75 @@ void main() {
       assessment.causalStatementCode,
       'recorded_studio_required_tracker_failed',
     );
+  });
+
+  group('recorded Studio tracker batch retry', () {
+    const retryRow = <String, Object?>{
+      'kind': 'result_selected',
+      'parser_name': 'studio_runtime_v1',
+      'parser_code': 'batch_results_rejected_retry',
+      'status': 'failed',
+      'stage': 'studio.controller',
+      'attempt': 1,
+      'truncated': 0,
+      '_diagnosticIdentityValid': 1,
+    };
+
+    for (final attempt in [1, 2]) {
+      test('rejected controller attempt $attempt explains the retry', () {
+        final runtime = RecordedStudioRuntime.fromColumns({
+          ...retryRow,
+          'attempt': attempt,
+        })!;
+        final assessment = RecordedDiagnosticCausalAssessment.fromRuntime(
+          runtime,
+        )!;
+
+        expect(assessment.causalDiagnosis, 'probable_cause');
+        expect(
+          assessment.observedFactCode,
+          'recorded_studio_controller_batch_retry_decision',
+        );
+        expect(
+          assessment.causalStatementCode,
+          'recorded_studio_required_tracker_results_triggered_batch_retry',
+        );
+        expect(
+          assessment.missingEvidence,
+          containsAll([
+            'complete_linked_run',
+            'why_required_tracker_results_were_unusable',
+          ]),
+        );
+        expect(
+          assessment.nextSafeStep,
+          'inspect_linked_studio_phase_and_adjacent_attempts',
+        );
+        expect(assessment.toJson()['automaticRepair'], isFalse);
+      });
+    }
+
+    // Change one recognized field at a time to exercise the assessor's guards.
+    for (final (field, value) in const <(String, Object)>[
+      ('reason', 'controller_results_accepted'),
+      ('eventUnit', 'controller_invocation_outcome'),
+      ('stage', 'studio.final'),
+      ('outcome', 'executed'),
+      ('attempt', 3),
+    ]) {
+      test('does not assess a retry with $field=$value', () {
+        final runtime = RecordedStudioRuntime.fromColumns(retryRow)!;
+        final assessment = RecordedDiagnosticCausalAssessment.fromRuntime({
+          ...runtime,
+          field: value,
+        })!;
+
+        expect(assessment.causalDiagnosis, 'insufficient_data');
+        expect(
+          assessment.causalStatementCode,
+          'retained_evidence_does_not_establish_root_cause',
+        );
+      });
+    }
   });
 }

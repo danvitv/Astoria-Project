@@ -118,6 +118,13 @@ final class SupportDiagnosticPresentation {
       final value = observation.assessment.toJson(
         evidenceId: observation.evidenceId,
       );
+      final explanation =
+          observation.assessment.observedFactCode ==
+              'recorded_studio_controller_batch_retry_decision'
+          ? ' Studio решил повторить весь пакет: в этой попытке отсутствовал '
+                'или был непригоден результат обязательного трекера. '
+                'Запись не объясняет, почему результат оказался непригоден или отсутствовал.'
+          : '';
       final line =
           '- Evidence `${observation.evidenceId}`; '
           'observedFactCode=${value['observedFactCode']}; '
@@ -126,7 +133,7 @@ final class SupportDiagnosticPresentation {
           'causalStatementCode=${value['causalStatementCode']}; '
           'alternatives=${(value['alternatives'] as List).join(', ')}; '
           'missingEvidence=${(value['missingEvidence'] as List).join(', ')}; '
-          'nextSafeStep=${value['nextSafeStep']}.';
+          'nextSafeStep=${value['nextSafeStep']}.$explanation';
       if (redactor.redactText(line) != line) {
         hidden++;
       } else {
