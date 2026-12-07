@@ -13,6 +13,7 @@ import 'package:glaze_flutter/core/db/repositories/memory_consolidation_job_repo
 import 'package:glaze_flutter/core/db/repositories/memory_consolidation_pack_builder.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_event_prompt_annotation_loader.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_event_registry_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/memory_event_registry_sync_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_repo.dart';
 import 'package:glaze_flutter/core/llm/aux_llm_client.dart';
 import 'package:glaze_flutter/core/llm/memory_excerpt_selector.dart';
@@ -396,7 +397,370 @@ String _singleEventDraft(Map<String, dynamic> pack) => jsonEncode({
   'unexaminedOpenObligationIds': pack['unexaminedOpenObligationIds'],
 });
 
+Future<void> _acceptSeedEvent(
+  MemoryEventRegistryRepo registry,
+  String id,
+  List<MemoryEntry> entries,
+) async {
+  expect(
+    await registry.accept(
+      event: MemoryEventInput(
+        id: id,
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        kind: 'promise',
+        description: 'Seed event $id',
+        state: 'open',
+        sources: [
+          for (final entry in entries)
+            MemoryEventSourceInput(
+              id: '$id-${entry.id}',
+              memoryEntryId: entry.id,
+              revisionId: entry.activeRevisionId!,
+              fingerprint: MemoryEventRegistryRepo.sourceFingerprint(
+                entry.revisions.last,
+                sourceSwipeId: entry.sourceSwipeId,
+                sourceAgentSwipeId: entry.sourceAgentSwipeId,
+              ),
+              messageIds: entry.messageIds,
+              sourceSwipeId: entry.sourceSwipeId,
+              sourceAgentSwipeId: entry.sourceAgentSwipeId,
+            ),
+        ],
+      ),
+      isCurrent: _alwaysCurrent,
+    ),
+    isTrue,
+  );
+}
+
 void main() {
+  test('a newer event rebuild retires only its stale review', () async {
+    final harness = await _makeHarness();
+    await _seedBook(harness);
+    final book = (await harness.repo.getBySessionId(_sessionId))!;
+    final registry = MemoryEventRegistryRepo(harness.db);
+    await _acceptSeedEvent(registry, 'rebuild-target', book.entries);
+    final original = book.entries.first;
+    Future<MemoryEntry> revise(MemoryEntry entry, String title) async =>
+        (await harness.repo.reviseEntry(
+          sessionId: _sessionId,
+          expected: entry,
+          proposed: entry.copyWith(title: title),
+        ))!;
+    final revised = await revise(original, 'First edit');
+    Future<MemoryConsolidationJobRow?> enqueue() =>
+        harness.batch.enqueueEventRebuild(
+          sessionId: _sessionId,
+          branchId: _sessionId,
+          eventId: 'rebuild-target',
+        );
+    final old = (await enqueue())!;
+    harness.transport.respond = (_, pack) async {
+      final draft = jsonDecode(_singleEventDraft(pack)) as Map<String, dynamic>;
+      draft['unverifiedSourceRefs'] = ['entry:batch-entry-2'];
+      return jsonEncode(draft);
+    };
+    expect(await _run(harness, 'old-runner'), isTrue);
+    final draftBefore = (await harness.job(old.id))!.packageDraftJson;
+    expect(await enqueue(), isNull);
+    expect((await harness.job(old.id))!.status, 'review_pending');
+
+    final unrelated = await harness.batch.enqueue(
+      sessionId: _sessionId,
+      branchId: _sessionId,
+      entries: [revised],
+    );
+    final latest = await revise(revised, 'Second edit');
+    final replacement = (await enqueue())!;
+    expect(replacement.id, isNot(old.id));
+    final retired = (await harness.job(old.id))!;
+    expect(retired.status, 'cancelled');
+    expect(retired.lastError, 'source_context_changed');
+    expect(retired.packageDraftJson, draftBefore);
+    expect((await harness.job(unrelated.id))!.status, 'pending');
+    expect(
+      await harness.batch.acceptReviewed(
+        jobId: old.id,
+        isCurrent: _alwaysCurrent,
+      ),
+      isFalse,
+    );
+    final sources = await harness.jobRepo.getItems(replacement.id);
+    expect(
+      sources.map((item) => item.revisionId),
+      unorderedEquals([
+        latest.activeRevisionId,
+        book.entries.last.activeRevisionId,
+      ]),
+    );
+    expect(await harness.eventCount(), 1);
+    expect(
+      (await registry.getInvalidatedEventHistory(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+      )).single.event.id,
+      'rebuild-target',
+    );
+  });
+
+  for (final syncDuringDispatch in [false, true]) {
+    test(
+      'synced exact rebuild event blocks transport (during dispatch: $syncDuringDispatch)',
+      () async {
+        final local = await _makeHarness();
+        final remote = await _makeHarness();
+        await _seedBook(local);
+        final book = (await local.repo.getBySessionId(_sessionId))!;
+        final registry = MemoryEventRegistryRepo(local.db);
+        final original = book.entries.first;
+        await _acceptSeedEvent(registry, 'rebuild-target', [original]);
+        await local.repo.reviseEntry(
+          sessionId: _sessionId,
+          expected: original,
+          proposed: original.copyWith(title: 'Current title'),
+        );
+        final current = (await local.repo.getBySessionId(_sessionId))!;
+        Future<MemoryConsolidationJobRow?> enqueue() =>
+            local.batch.enqueueEventRebuild(
+              sessionId: _sessionId,
+              branchId: _sessionId,
+              eventId: 'rebuild-target',
+            );
+        final pending = (await enqueue())!;
+        final id = (await local.jobRepo.getItems(
+          pending.id,
+        )).single.proposedEventId;
+        expect(
+          await local.jobRepo.hasAcceptedRebuildCollision(pending, [id]),
+          isFalse,
+        );
+        await remote.repo.put(current);
+        await _acceptSeedEvent(MemoryEventRegistryRepo(remote.db), id, [
+          current.entries.first,
+        ]);
+        final payload = (await MemoryEventRegistrySyncRepo(
+          remote.db,
+        ).getBySessionId(_sessionId))!;
+        Future<void> sync() => MemoryEventRegistrySyncRepo(
+          local.db,
+        ).mergeBySessionId(_sessionId, payload);
+        if (syncDuringDispatch) {
+          var guardCalls = 0;
+          await expectLater(
+            local.batch.runOnce(
+              ownerId: 'runner',
+              leaseDurationSeconds: 60,
+              settings: const MemoryBookApiSettings(),
+              apiResolver: _resolver(),
+              originalStamp: null,
+              isCurrent: _alwaysCurrent,
+              beforeRequest: () async {
+                if (++guardCalls == 2) await sync();
+                return true;
+              },
+            ),
+            throwsStateError,
+          );
+          expect(guardCalls, 2);
+        } else {
+          await sync();
+          expect(await _run(local, 'runner'), isFalse);
+          expect((await local.job(pending.id))!.status, 'cancelled');
+        }
+        expect(
+          await local.jobRepo.hasAcceptedRebuildCollision(pending, [id]),
+          isTrue,
+        );
+
+        expect(local.transport.calls, 0);
+        expect(await enqueue(), isNull);
+        expect(await local.eventCount(), 2);
+        expect(
+          (await registry.getActiveEvents(
+            sessionId: _sessionId,
+            branchId: _sessionId,
+          )).single.id,
+          id,
+        );
+      },
+    );
+  }
+
+  test(
+    'explicit event rebuild queues only current same-branch evidence',
+    () async {
+      final harness = await _makeHarness();
+      final book = await _seedBook(harness);
+      final registry = MemoryEventRegistryRepo(harness.db);
+      final original = (await harness.repo.getBySessionId(
+        _sessionId,
+      ))!.entries.first;
+      await _acceptSeedEvent(registry, 'invalidated-promise', [original]);
+      await _acceptSeedEvent(registry, 'unrelated-promise', [
+        book.entries.last,
+      ]);
+      Future<MemoryConsolidationJobRow?> enqueue({
+        String branch = _sessionId,
+        String event = 'invalidated-promise',
+      }) => harness.batch.enqueueEventRebuild(
+        sessionId: _sessionId,
+        branchId: branch,
+        eventId: event,
+      );
+      Future<
+        List<
+          ({
+            MemoryEventRow event,
+            List<MemoryEventInvalidationRow> invalidations,
+          })
+        >
+      >
+      history({String branch = _sessionId}) => registry
+          .getInvalidatedEventHistory(sessionId: _sessionId, branchId: branch);
+
+      expect(await enqueue(), isNull);
+      expect(await history(), isEmpty);
+      final revised = (await harness.repo.reviseEntry(
+        sessionId: _sessionId,
+        expected: original,
+        proposed: original.copyWith(content: 'Current promise evidence.'),
+      ))!;
+      await _acceptSeedEvent(registry, 'another-current-event', [revised]);
+      expect(await enqueue(branch: 'sibling'), isNull);
+      expect(await history(branch: 'sibling'), isEmpty);
+      expect(await enqueue(event: 'unknown'), isNull);
+      final old = (await history()).single;
+      expect(old.event.id, 'invalidated-promise');
+      expect(old.invalidations.single.reason, 'memory_entry_changed');
+
+      final results = await Future.wait([enqueue(), enqueue()]);
+      final job = results.whereType<MemoryConsolidationJobRow>().single;
+      expect(job.status, 'pending');
+      final item = (await harness.jobRepo.getItems(job.id)).single;
+      expect(item.memoryEntryId, revised.id);
+      expect(item.revisionId, revised.activeRevisionId);
+      expect(item.proposedEventId, isNot(old.event.id));
+      expect(harness.transport.calls, 0);
+      expect(await harness.eventCount(), 3);
+
+      harness.transport.respond = (_, pack) async {
+        expect(pack['candidates'], isEmpty);
+        expect(pack, isNot(contains('availableReads')));
+        final injected = (pack['sources'] as List).single as Map;
+        expect(injected['memoryEntryId'], revised.id);
+        expect(injected['revisionId'], revised.activeRevisionId);
+        expect(injected['content'], revised.content);
+        return _singleEventDraft(pack);
+      };
+      expect(await _run(harness, 'rebuild-runner'), isTrue);
+      expect(await enqueue(), isNull);
+      expect(await harness.eventCount(), 3);
+      final review = (await harness.batch.loadReview(job.id))!;
+      expect(review.modelCallCount, 1);
+      expect(
+        await harness.batch.acceptReviewed(
+          jobId: job.id,
+          isCurrent: _alwaysCurrent,
+        ),
+        isTrue,
+      );
+      expect(await harness.eventCount(), 4);
+      final preserved = (await history()).single;
+      expect(preserved.event, old.event);
+      expect(preserved.invalidations, old.invalidations);
+      final active = await registry.getActiveEvents(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+      );
+      expect(
+        active.map((event) => event.id),
+        unorderedEquals([
+          'unrelated-promise',
+          'another-current-event',
+          item.proposedEventId,
+        ]),
+      );
+      expect(await enqueue(), isNull);
+      expect(await harness.linkCount(), 0);
+    },
+  );
+
+  test(
+    'event rebuild requires every original source and respects existing work',
+    () async {
+      final harness = await _makeHarness();
+      final book = await _seedBook(harness);
+      final registry = MemoryEventRegistryRepo(harness.db);
+      await _acceptSeedEvent(registry, 'old-event', book.entries);
+      final remaining = book.entries.first;
+      Future<MemoryConsolidationJobRow?> enqueue() =>
+          harness.batch.enqueueEventRebuild(
+            sessionId: _sessionId,
+            branchId: _sessionId,
+            eventId: 'old-event',
+          );
+      await harness.repo.put(book.copyWith(entries: [remaining]));
+      expect(await enqueue(), isNull);
+      await harness.repo.put(book);
+      final regular = await harness.batch.enqueue(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        entries: [remaining],
+      );
+      expect(await enqueue(), isNull);
+      await harness.jobRepo.cancel(regular.id, reason: 'test_cancelled');
+      final job = (await enqueue())!;
+      expect(
+        (await harness.jobRepo.getItems(
+          job.id,
+        )).map((item) => item.memoryEntryId),
+        unorderedEquals(book.entries.map((entry) => entry.id)),
+      );
+      await harness.repo.put(book.copyWith(entries: [remaining]));
+      await expectLater(_run(harness, 'rebuild-runner'), throwsStateError);
+      expect(harness.transport.calls, 0);
+      expect(await enqueue(), isNull);
+      expect(await harness.eventCount(), 1);
+    },
+  );
+
+  test(
+    'book mode off prevents enqueue and execution of event rebuilds',
+    () async {
+      final harness = await _makeHarness();
+      final book = await _seedBook(harness);
+      final original = (await harness.repo.getBySessionId(
+        _sessionId,
+      ))!.entries.first;
+      await _acceptSeedEvent(MemoryEventRegistryRepo(harness.db), 'old-event', [
+        original,
+      ]);
+      await harness.repo.reviseEntry(
+        sessionId: _sessionId,
+        expected: original,
+        proposed: original.copyWith(title: 'Title changed'),
+      );
+      final current = (await harness.repo.getBySessionId(_sessionId))!;
+      final disabled = current.copyWith(
+        settings: book.settings.copyWith(memoryMode: 'balanced'),
+      );
+      Future<MemoryConsolidationJobRow?> enqueue() =>
+          harness.batch.enqueueEventRebuild(
+            sessionId: _sessionId,
+            branchId: _sessionId,
+            eventId: 'old-event',
+          );
+      await harness.repo.put(disabled);
+      expect(await enqueue(), isNull);
+      await harness.repo.put(current);
+      expect(await enqueue(), isNotNull);
+      await harness.repo.put(disabled);
+      await expectLater(_run(harness, 'rebuild-runner'), throwsStateError);
+      expect(harness.transport.calls, 0);
+    },
+  );
+
   test(
     'unexamined count alone does not disable the one-call fork proof',
     () async {

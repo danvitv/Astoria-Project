@@ -75,6 +75,12 @@ separate. Verified against retained Studio runtime rows with a fake model transp
   inheritance into a fork: the existing proof does not cover those cards.
   Covered by local tests with fake transport; live provider and device behavior
   have not been verified.
+- **Memory + Links — invalidated event history and rebuild.** The registry
+  keeps invalidated events visible separately from active events, with the
+  recorded reasons. With a custom Memory API, rebuilding queues a draft from
+  the current revisions of all that event's sources for explicit review. Old
+  events and links remain historical records; shared sources do not imply a
+  replacement relationship.
 - **Committed — Cloud sync local status.** The `applicationData` →
   **Cloud sync local status (no remote verification)** read samples an already
   initialized owner. It returns the selected provider, local connection, operation

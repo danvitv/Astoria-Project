@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import '../../llm/vector_math.dart';
 import '../../llm/tokenizer.dart';
 import '../../llm/memory_consolidation_follow_up.dart';
+import '../../llm/memory_retrieval_mode.dart';
 import '../app_db.dart';
 import '../../models/memory_book.dart';
 import '../../models/chat_message.dart';
@@ -33,6 +34,73 @@ class MemoryConsolidationPackBuilder {
 
   const MemoryConsolidationPackBuilder(this.db);
 
+  Future<({Map<String, MemoryEntry> entries, List<ChatMessage> history})?>
+  _readSourceContext(
+    String sessionId,
+    String branchId, {
+    bool requireRebuildMode = false,
+  }) async {
+    final row = await (db.select(
+      db.memoryBookRows,
+    )..where((item) => item.sessionId.equals(sessionId))).getSingleOrNull();
+    if (row == null || (requireRebuildMode && !_isRebuildModeEnabled(row))) {
+      return null;
+    }
+    final session = await (db.select(
+      db.chatSessions,
+    )..where((item) => item.sessionId.equals(sessionId))).getSingleOrNull();
+    final identity = SessionBranchIdentity.fromSessionVarsJson(
+      sessionId: sessionId,
+      sessionVarsJson: session?.sessionVarsJson,
+    );
+    if (session == null || identity?.branchId != branchId) return null;
+    final history = await ChatMessageStorageRepo(
+      db,
+    ).loadMessagesBySessionId(sessionId);
+    final entries = _decodeEntries(row.entriesJson);
+    if (history == null || entries == null) return null;
+    return (entries: entries, history: history);
+  }
+
+  static bool _isRebuildModeEnabled(MemoryBookRow book) {
+    try {
+      final settings = MemoryBookSettings.fromJson(
+        jsonDecode(book.settingsJson) as Map<String, dynamic>,
+      );
+      return settings.enabled &&
+          MemoryRetrievalMode.fromValue(
+            settings.memoryMode,
+          ).isConsolidationMode;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Looks up only branch-local entry identities and verifies the revisions
+  /// against the branch's current transcript. Call inside the enqueue snapshot.
+  Future<List<MemoryConsolidationSource>> getRebuildSources({
+    required String sessionId,
+    required String branchId,
+    required List<String> memoryEntryIds,
+  }) async {
+    final context = await _readSourceContext(
+      sessionId,
+      branchId,
+      requireRebuildMode: true,
+    );
+    if (context == null) return [];
+    return [
+      for (final entryId in memoryEntryIds)
+        ?_sourceFromEntry(
+          entry: context.entries[entryId],
+          sessionId: sessionId,
+          branchId: branchId,
+          history: context.history,
+          ref: 'entry:$entryId',
+        ),
+    ];
+  }
+
   Future<MemoryConsolidationSourcePack?> build({
     required String sessionId,
     required String branchId,
@@ -43,6 +111,7 @@ class MemoryConsolidationPackBuilder {
     int maxContextCharacters = 120000,
     int? maxContextTokens,
     double vectorSimilarityThreshold = 0.4,
+    bool selectedSourcesOnly = false,
     void Function(MemoryConsolidationFollowUp)? onFollowUp,
   }) async {
     if (sessionId.isEmpty ||
@@ -62,24 +131,13 @@ class MemoryConsolidationPackBuilder {
         eventIds.any((id) => id.trim().isEmpty || id != id.trim())) {
       throw ArgumentError('Invalid proposed event ID set.');
     }
-    final row = await (db.select(
-      db.memoryBookRows,
-    )..where((item) => item.sessionId.equals(sessionId))).getSingleOrNull();
-    if (row == null) return null;
-    final session = await (db.select(
-      db.chatSessions,
-    )..where((item) => item.sessionId.equals(sessionId))).getSingleOrNull();
-    final identity = SessionBranchIdentity.fromSessionVarsJson(
-      sessionId: sessionId,
-      sessionVarsJson: session?.sessionVarsJson,
+    final context = await _readSourceContext(
+      sessionId,
+      branchId,
+      requireRebuildMode: selectedSourcesOnly,
     );
-    if (identity == null || identity.branchId != branchId) return null;
-    final history = await ChatMessageStorageRepo(
-      db,
-    ).loadMessagesBySessionId(session!.sessionId);
-    if (history == null) return null;
-    final entries = _decodeEntries(row.entriesJson);
-    if (entries == null) return null;
+    if (context == null) return null;
+    final (:entries, :history) = context;
 
     final selectedSources = <MemoryConsolidationSource>[];
     final sourceRefs = <String>{};
@@ -112,6 +170,18 @@ class MemoryConsolidationPackBuilder {
       maxContextTokens: maxContextTokens,
     )) {
       throw const MemoryConsolidationPackTooLargeException();
+    }
+    if (selectedSourcesOnly) {
+      return MemoryConsolidationSourcePack(
+        packId: contextPackId,
+        sessionId: sessionId,
+        branchId: branchId,
+        proposedEventId: eventIds.first,
+        proposedEventIds: eventIds,
+        sources: selectedSources,
+        candidates: const [],
+        unexaminedOpenObligationIds: const [],
+      );
     }
 
     final events = await MemoryEventRegistryRepo(

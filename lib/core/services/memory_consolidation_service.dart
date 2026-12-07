@@ -148,6 +148,7 @@ class MemoryConsolidationService {
     int? inputTokenLimit,
     void Function(List<Map<String, String>> messages)? onRequest,
     Future<void> Function(void Function() dispatch)? beforeDispatch,
+    bool requireSourceFence = false,
   }) async {
     if (maxTokens < 1 ||
         !temperature.isFinite ||
@@ -195,7 +196,10 @@ class MemoryConsolidationService {
       throw const MemoryConsolidationRequestBudgetException();
     }
     _requireCurrent(isCurrent, cancelToken);
-    final guarded = followUp != null || finalAfterRead;
+    final guarded = followUp != null || finalAfterRead || requireSourceFence;
+    if (guarded && !supportsFollowUp(config)) {
+      throw StateError('This package requires a custom Memory API connection.');
+    }
     Future<void> recheck(void Function() dispatch) => beforeDispatch!(() {
       _requireCurrent(isCurrent, cancelToken);
       dispatch();
@@ -204,9 +208,9 @@ class MemoryConsolidationService {
     void dispatched() => onRequest?.call(messages);
     final String raw;
     if (guarded && beforeDispatch == null) {
-      throw StateError('Bounded reads require a final dispatch check.');
+      throw StateError('This package requires a final dispatch check.');
     }
-    if (guarded && _fakeCall == null) {
+    if (guarded && _fakeCall == null && config.memoryCustomApi != null) {
       raw = await _llm.callOnce(
         config: config,
         messages: messages,

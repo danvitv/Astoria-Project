@@ -259,6 +259,84 @@ class MemoryEventRegistryRepo {
             ]))
           .get();
 
+  /// Historical accepted rows with their recorded event invalidations. Links
+  /// have separate invalidation records, and shared sources imply no lineage.
+  Future<
+    List<
+      ({MemoryEventRow event, List<MemoryEventInvalidationRow> invalidations})
+    >
+  >
+  getInvalidatedEventHistory({
+    required String sessionId,
+    required String branchId,
+  }) => db.transaction(() async {
+    final byEvent = <String, List<MemoryEventInvalidationRow>>{};
+    for (final invalidation in await getInvalidations(
+      sessionId: sessionId,
+      branchId: branchId,
+    )) {
+      if (invalidation.targetType == 'event') {
+        byEvent.putIfAbsent(invalidation.targetId, () => []).add(invalidation);
+      }
+    }
+    if (byEvent.isEmpty) return [];
+    final events =
+        await (db.select(db.memoryEventRows)
+              ..where(
+                (row) =>
+                    row.sessionId.equals(sessionId) &
+                    row.branchId.equals(branchId),
+              )
+              ..orderBy([
+                (row) => OrderingTerm.desc(row.acceptedAt),
+                (row) => OrderingTerm.asc(row.id),
+              ]))
+            .get();
+    return [
+      for (final event in events)
+        if (byEvent[event.id] case final invalidations?)
+          (event: event, invalidations: List.unmodifiable(invalidations)),
+    ];
+  });
+
+  /// The recorded source identities of one invalidated event, without reading
+  /// any historic entry revision as current evidence.
+  Future<List<String>> getInvalidatedEventSourceEntryIds({
+    required String sessionId,
+    required String branchId,
+    required String eventId,
+  }) async {
+    final events = db.memoryEventRows;
+    final invalidations = db.memoryEventInvalidationRows;
+    final sources = db.memoryEventSourceRows;
+    final query = db.selectOnly(sources, distinct: true)
+      ..addColumns([sources.memoryEntryId])
+      ..join([
+        innerJoin(
+          events,
+          events.id.equalsExp(sources.eventId) &
+              events.sessionId.equalsExp(sources.sessionId) &
+              events.branchId.equalsExp(sources.branchId),
+        ),
+        innerJoin(
+          invalidations,
+          invalidations.targetId.equalsExp(events.id) &
+              invalidations.sessionId.equalsExp(events.sessionId) &
+              invalidations.branchId.equalsExp(events.branchId) &
+              invalidations.targetType.equals('event'),
+        ),
+      ])
+      ..where(
+        sources.sessionId.equals(sessionId) &
+            sources.branchId.equals(branchId) &
+            sources.eventId.equals(eventId),
+      )
+      ..orderBy([OrderingTerm.asc(sources.memoryEntryId)]);
+    return [
+      for (final row in await query.get()) row.read(sources.memoryEntryId)!,
+    ];
+  }
+
   /// Records provenance invalidation for accepted events that reference any
   /// of [memoryEntryIds]. The registry rows remain immutable; this method is
   /// intentionally safe to call inside the caller's transaction.

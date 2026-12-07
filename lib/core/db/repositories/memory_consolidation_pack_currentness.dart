@@ -4,8 +4,9 @@ extension MemoryConsolidationPackCurrentness on MemoryConsolidationPackBuilder {
   /// Rechecks only the frozen pack's identities. History is used locally to
   /// validate provenance; no transcript text is returned to the caller.
   Future<bool> isPackCurrent(
-    MemoryConsolidationSourcePack pack,
-  ) => db.transaction(() async {
+    MemoryConsolidationSourcePack pack, {
+    bool requireRebuildMode = false,
+  }) => db.transaction(() async {
     final sessionId = pack.sessionId;
     final session = await (db.select(
       db.chatSessions,
@@ -18,7 +19,11 @@ extension MemoryConsolidationPackCurrentness on MemoryConsolidationPackBuilder {
     final book = await (db.select(
       db.memoryBookRows,
     )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
-    if (book == null) return false;
+    if (book == null ||
+        (requireRebuildMode &&
+            !MemoryConsolidationPackBuilder._isRebuildModeEnabled(book))) {
+      return false;
+    }
     final entries = MemoryConsolidationPackBuilder._decodeEntries(
       book.entriesJson,
     );

@@ -1282,20 +1282,60 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
 
   // ─── Initial book scan (resumable, no autoaccept) ────────────────
 
-  /// Read-only browser of the session's accepted events and links — the
-  /// durable memory consolidation has already confirmed. Nothing here
-  /// mutates the registry; acceptance stays an explicit review action.
+  /// Browses accepted events and queues a fresh draft from historical sources.
   Future<void> _showEventRegistry() async {
+    final sessionId = widget.sessionId;
     await GlazeBottomSheet.show<void>(
       context,
       title: 'memory_consolidation_registry_title'.tr(),
       child: MemoryEventRegistryView(
-        sessionId: widget.sessionId,
-        branchId: widget.sessionId,
+        sessionId: sessionId,
+        branchId: sessionId,
         repo: ref.read(memoryEventRegistryRepoProvider),
         messages: widget.messages,
+        onRebuild: (eventId) => _queueEventRebuild(sessionId, eventId),
       ),
     );
+  }
+
+  Future<void> _queueEventRebuild(String sessionId, String eventId) async {
+    if (!mounted || widget.sessionId != sessionId) return;
+    final global = ref.read(memoryGlobalSettingsProvider);
+    if (!global.enabled ||
+        !MemoryRetrievalMode.fromValue(global.memoryMode).isConsolidationMode) {
+      GlazeToast.show(context, 'memory_consolidation_rebuild_unavailable'.tr());
+      return;
+    }
+    if (ref.read(pipelineSettingsProvider).memoryBookApi.generationSource !=
+        'custom') {
+      GlazeToast.show(context, 'memory_consolidation_rebuild_custom_api'.tr());
+      return;
+    }
+    try {
+      final job = await ref
+          .read(memoryConsolidationBatchProvider)
+          .enqueueEventRebuild(
+            sessionId: sessionId,
+            branchId: sessionId,
+            eventId: eventId,
+          );
+      if (!mounted || widget.sessionId != sessionId) return;
+      if (job?.status == 'pending') {
+        ref.read(memoryConsolidationWorkerProvider).notifyPending(sessionId);
+      }
+      final message = job == null
+          ? 'memory_consolidation_rebuild_unavailable'
+          : 'memory_consolidation_rebuild_queued';
+      GlazeToast.show(context, message.tr());
+    } catch (error) {
+      if (!mounted || widget.sessionId != sessionId) return;
+      GlazeToast.show(
+        context,
+        'memory_consolidation_failed'.tr(
+          namedArgs: {'error': formatError(error)},
+        ),
+      );
+    }
   }
 
   /// The one-time pass over an existing book: a model-aware dry-run plan is

@@ -45,9 +45,8 @@ String memoryEventRelationLabel(String value) => switch (value) {
   _ => value,
 };
 
-/// Read-only view of the session's accepted event registry: the durable
-/// memory of what consolidation confirmed. Events and links are collapsed
-/// behind disclosure tiles so a long history stays scannable.
+/// Browser for accepted events, links and recorded invalidations. The optional
+/// rebuild action queues a draft without changing the registry.
 class MemoryEventRegistryView extends StatefulWidget {
   const MemoryEventRegistryView({
     super.key,
@@ -55,11 +54,13 @@ class MemoryEventRegistryView extends StatefulWidget {
     required this.branchId,
     required this.repo,
     required this.messages,
+    this.onRebuild,
   });
 
   final String sessionId;
   final String branchId;
   final MemoryEventRegistryRepo repo;
+  final Future<void> Function(String eventId)? onRebuild;
 
   /// The session's chat messages in story order. Event sources reference
   /// messages by opaque id; the story position lives only in this order, so
@@ -80,6 +81,9 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
   Map<String, int> _messageOrder = const {};
   Map<String, String> _messageTimes = const {};
   bool _loaded = false;
+  List<({MemoryEventRow event, List<MemoryEventInvalidationRow> invalidations})>
+  _history = const [];
+  bool _rebuilding = false;
 
   @override
   void initState() {
@@ -100,6 +104,10 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
       sessionId: widget.sessionId,
       branchId: widget.branchId,
     );
+    final history = await widget.repo.getInvalidatedEventHistory(
+      sessionId: widget.sessionId,
+      branchId: widget.branchId,
+    );
     if (!mounted) return;
     final order = <String, int>{};
     final times = <String, String>{};
@@ -115,6 +123,7 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
       _messageTimes = times;
       _events = _sortChronologically(events);
       _links = links;
+      _history = history;
       _loaded = true;
     });
   }
@@ -280,7 +289,7 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
         child: Center(child: CircularProgressIndicator()),
       );
     }
-    if (_events.isEmpty) {
+    if (_events.isEmpty && _history.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 24),
         child: Text(
@@ -305,7 +314,8 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
             style: TextStyle(fontSize: 12, color: context.cs.onSurfaceVariant),
           ),
           const SizedBox(height: 16),
-          _sectionTitle(context, 'memory_consolidation_registry_events'.tr()),
+          if (_events.isNotEmpty)
+            _sectionTitle(context, 'memory_consolidation_registry_events'.tr()),
           for (final chain in _chains().asMap().entries) ...[
             const SizedBox(height: 8),
             Text(
@@ -401,9 +411,72 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
               ),
             ],
           ],
+          if (_history.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            _sectionTitle(
+              context,
+              'memory_consolidation_registry_history'.tr(),
+            ),
+            for (final record in _history)
+              GlazeExpansionTile(
+                showDivider: true,
+                title: Text(
+                  '${memoryEventKindLabel(record.event.kind)} · '
+                  '${memoryEventStateLabel(record.event.state)}',
+                ),
+                subtitle: Text(
+                  record.event.description,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                children: [
+                  SelectableText(record.event.description),
+                  Text(
+                    'memory_consolidation_registry_accepted'.tr(
+                      namedArgs: {
+                        'date': _formatAcceptedDate(record.event.acceptedAt),
+                      },
+                    ),
+                  ),
+                  for (final invalidation in record.invalidations)
+                    Text(
+                      'memory_consolidation_registry_invalidation'.tr(
+                        namedArgs: {
+                          'date': _formatAcceptedDate(invalidation.createdAt),
+                          'reason': switch (invalidation.reason) {
+                            'memory_entry_changed' =>
+                              'memory_consolidation_history_entry_changed'.tr(),
+                            'source_context_changed' =>
+                              'memory_consolidation_history_context_changed'
+                                  .tr(),
+                            _ => 'memory_consolidation_history_unknown'.tr(),
+                          },
+                        },
+                      ),
+                    ),
+                  if (widget.onRebuild != null)
+                    TextButton(
+                      onPressed: _rebuilding
+                          ? null
+                          : () => _rebuild(record.event.id),
+                      child: Text('memory_consolidation_registry_rebuild'.tr()),
+                    ),
+                ],
+              ),
+          ],
         ],
       ),
     );
+  }
+
+  Future<void> _rebuild(String eventId) async {
+    if (_rebuilding) return;
+    setState(() => _rebuilding = true);
+    try {
+      await widget.onRebuild!(eventId);
+    } finally {
+      if (mounted) setState(() => _rebuilding = false);
+    }
   }
 
   Widget _sectionTitle(BuildContext context, String title) => Text(

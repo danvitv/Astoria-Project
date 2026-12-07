@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 
 import '../../models/chat_message.dart';
@@ -10,6 +11,7 @@ import '../../utils/id_generator.dart';
 import '../../utils/time_helpers.dart';
 import '../app_db.dart';
 import 'memory_event_registry_repo.dart';
+import 'memory_consolidation_pack_builder.dart';
 import 'chat_message_storage_repo.dart';
 
 typedef MemoryConsolidationSourceIdentity = ({
@@ -44,6 +46,103 @@ class MemoryConsolidationJobRepo {
   final AppDatabase db;
   final int Function()? _clock;
   int get _now => _clock?.call() ?? currentTimestampSeconds();
+
+  static const _eventRebuildPrefix = 'event-rebuild-v1-';
+
+  static bool isEventRebuild(MemoryConsolidationJobRow job) =>
+      job.requestKey.startsWith(_eventRebuildPrefix);
+
+  /// Enqueues a complete current source set for an invalidated accepted event.
+  /// Reading and reserving the set are atomic; missing, ineligible or reserved
+  /// sources block the request rather than narrowing it.
+  Future<MemoryConsolidationJobRow?> enqueueEventRebuild({
+    required String sessionId,
+    required String branchId,
+    required String eventId,
+  }) => db.transaction(() async {
+    if (sessionId.isEmpty || branchId != sessionId || eventId.isEmpty) {
+      return null;
+    }
+    final entryIds = await MemoryEventRegistryRepo(db)
+        .getInvalidatedEventSourceEntryIds(
+          sessionId: sessionId,
+          branchId: branchId,
+          eventId: eventId,
+        );
+    if (entryIds.isEmpty || entryIds.length > 100) return null;
+    final sources = await MemoryConsolidationPackBuilder(db).getRebuildSources(
+      sessionId: sessionId,
+      branchId: branchId,
+      memoryEntryIds: entryIds,
+    );
+    if (sources.length != entryIds.length) return null;
+
+    String digest(Object input) =>
+        sha256.convert(utf8.encode(jsonEncode(input))).toString();
+    final scope =
+        '$_eventRebuildPrefix${digest([sessionId, branchId, eventId])}-';
+    final requestKey =
+        '$scope${digest([
+          for (final source in sources) [source.memoryEntryId, source.revisionId, source.fingerprint],
+        ])}';
+    final items = [
+      for (final source in sources)
+        MemoryConsolidationJobItemInput(
+          memoryEntryId: source.memoryEntryId,
+          revisionId: source.revisionId,
+          fingerprint: source.fingerprint,
+          proposedEventId:
+              'event-${digest([requestKey, source.memoryEntryId])}',
+        ),
+    ];
+    final sameEventJobs =
+        await (db.select(db.memoryConsolidationJobRows)..where(
+              (row) =>
+                  row.sessionId.equals(sessionId) &
+                  row.branchId.equals(branchId) &
+                  row.requestKey.like('$scope%') &
+                  row.status.isNotIn(['cancelled']),
+            ))
+            .get();
+    for (final old in sameEventJobs) {
+      if (old.requestKey != requestKey && old.status != 'completed') {
+        await cancel(old.id, reason: 'source_context_changed');
+      }
+    }
+    if (sameEventJobs.any((job) => job.requestKey == requestKey) ||
+        await _hasOccupiedEventIds(items.map((item) => item.proposedEventId))) {
+      return null;
+    }
+    final reserved = await getReservedSources(
+      sessionId: sessionId,
+      branchId: branchId,
+    );
+    if (items.any((item) => reserved.contains(item.sourceIdentity))) {
+      return null;
+    }
+    final job = await createOrGet(
+      sessionId: sessionId,
+      branchId: branchId,
+      requestKey: requestKey,
+      items: items,
+    );
+    return job.status == 'cancelled' ? revive(job.id) : job;
+  });
+
+  /// A registry ID is immutable, even when its acceptance is now historical.
+  /// This guard deliberately does not treat shared entry IDs as a collision.
+  Future<bool> hasAcceptedRebuildCollision(
+    MemoryConsolidationJobRow job,
+    Iterable<String> proposedEventIds,
+  ) async =>
+      isEventRebuild(job) && await _hasOccupiedEventIds(proposedEventIds);
+
+  Future<bool> _hasOccupiedEventIds(Iterable<String> ids) async =>
+      await (db.select(db.memoryEventRows)
+            ..where((row) => row.id.isIn(ids))
+            ..limit(1))
+          .getSingleOrNull() !=
+      null;
 
   /// Failed packages retain their sources for failed-only retry. Cancelled
   /// packages release them; another revision or branch is a different source.
@@ -249,6 +348,14 @@ class MemoryConsolidationJobRepo {
               .get();
       MemoryConsolidationJobRow? candidate;
       for (final queued in candidates) {
+        if (isEventRebuild(queued) &&
+            await hasAcceptedRebuildCollision(
+              queued,
+              (await getItems(queued.id)).map((item) => item.proposedEventId),
+            )) {
+          await cancel(queued.id, reason: 'source_context_changed');
+          continue;
+        }
         final activeSessionJob =
             await (db.select(table)
                   ..where(
@@ -402,7 +509,11 @@ class MemoryConsolidationJobRepo {
   /// perform no network work.
   Future<bool> acceptReviewedPackage({
     required String jobId,
-    required Future<void> Function(String draftJson) acceptReviewed,
+    required Future<void> Function(
+      String draftJson,
+      MemoryConsolidationJobRow job,
+    )
+    acceptReviewed,
   }) => db.transaction(() async {
     final job =
         await (db.select(db.memoryConsolidationJobRows)..where(
@@ -413,7 +524,7 @@ class MemoryConsolidationJobRepo {
             ))
             .getSingleOrNull();
     if (job == null) return false;
-    await acceptReviewed(job.packageDraftJson!);
+    await acceptReviewed(job.packageDraftJson!, job);
     final now = _now;
     final changedItems =
         await (db.update(db.memoryConsolidationJobItemRows)..where(

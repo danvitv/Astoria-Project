@@ -100,6 +100,18 @@ class MemoryConsolidationBatchService {
   final MemoryConsolidationAcceptanceService acceptance;
   final MemoryConsolidationBatchPlanner planner;
 
+  /// Explicitly requests a new review of an invalidated event's current
+  /// sources. A null result means no new pending work was created.
+  Future<MemoryConsolidationJobRow?> enqueueEventRebuild({
+    required String sessionId,
+    required String branchId,
+    required String eventId,
+  }) => jobRepo.enqueueEventRebuild(
+    sessionId: sessionId,
+    branchId: branchId,
+    eventId: eventId,
+  );
+
   /// Snapshots active eligible entries into a durable, idempotent package
   /// job. A cancelled package with the same snapshot is revived: enqueueing
   /// the same sources again means the caller wants them drafted, not that the
@@ -390,6 +402,7 @@ class MemoryConsolidationBatchService {
     );
     if (job == null) return false;
     onClaimed?.call(job.id);
+    final isEventRebuild = MemoryConsolidationJobRepo.isEventRebuild(job);
     final items = await jobRepo.getItems(job.id);
     MemoryConsolidationSourcePack? requestedPack;
     List<Map<String, String>>? requestMessages;
@@ -415,7 +428,16 @@ class MemoryConsolidationBatchService {
       }
       final requestZone = Zone.current;
       await db.transaction(() async {
-        if ((recheck != null && !await packBuilder.isPackCurrent(recheck)) ||
+        if ((recheck != null &&
+                !await packBuilder.isPackCurrent(
+                  recheck,
+                  requireRebuildMode: isEventRebuild,
+                )) ||
+            (isEventRebuild &&
+                await jobRepo.hasAcceptedRebuildCollision(
+                  job,
+                  items.map((item) => item.proposedEventId),
+                )) ||
             !await jobRepo.ownsRunningLease(job.id, ownerId) ||
             !current()) {
           throw StateError(
@@ -479,7 +501,8 @@ class MemoryConsolidationBatchService {
         proposedEventIds: proposedEventIds,
         memoryEntryIds: memoryEntryIds,
         maxContextTokens: requestBudget.packTokenLimit,
-        onFollowUp: service.supportsFollowUp(resolved.config)
+        selectedSourcesOnly: isEventRebuild,
+        onFollowUp: !isEventRebuild && service.supportsFollowUp(resolved.config)
             ? (option) => followUp = option
             : null,
       );
@@ -528,11 +551,12 @@ class MemoryConsolidationBatchService {
         isCurrent: current,
         cancelToken: cancelToken,
         followUp: finalAfterRead ? null : followUp,
+        requireSourceFence: isEventRebuild,
         finalAfterRead: finalAfterRead,
         inputTokenLimit:
             requestBudget.contextTokens - requestBudget.outputReserveTokens,
         beforeDispatch: (dispatch) => fenceRequest(
-          recheck: finalAfterRead ? input : offeredEvidence,
+          recheck: finalAfterRead || isEventRebuild ? input : offeredEvidence,
           dispatch: dispatch,
         ),
         onRequest: (messages) {
@@ -555,7 +579,11 @@ class MemoryConsolidationBatchService {
       }
       if (!current() ||
           (beforeSave != null && !await beforeSave()) ||
-          (modelCallCount == 2 && !await packBuilder.isPackCurrent(pack)) ||
+          ((isEventRebuild || modelCallCount == 2) &&
+              !await packBuilder.isPackCurrent(
+                pack,
+                requireRebuildMode: isEventRebuild,
+              )) ||
           !current()) {
         throw StateError(
           'Package context changed before the review draft was saved.',
@@ -715,10 +743,14 @@ class MemoryConsolidationBatchService {
     try {
       return await jobRepo.acceptReviewedPackage(
         jobId: jobId,
-        acceptReviewed: (draftJson) async {
+        acceptReviewed: (draftJson, job) async {
           final review = _decodeEnvelope(jobId, draftJson);
-          if (review.modelCallCount == 2 &&
-              !await packBuilder.isPackCurrent(review.pack)) {
+          final isEventRebuild = MemoryConsolidationJobRepo.isEventRebuild(job);
+          if ((isEventRebuild || review.modelCallCount == 2) &&
+              !await packBuilder.isPackCurrent(
+                review.pack,
+                requireRebuildMode: isEventRebuild,
+              )) {
             throw const MemoryConsolidationStaleException();
           }
           final accepted = await acceptance.acceptReviewedPackage(

@@ -135,6 +135,32 @@ Future<void> _seed(AppDatabase db) async {
           acceptedAt: 3,
         ),
       );
+  await db
+      .into(db.memoryEventRows)
+      .insert(
+        MemoryEventRowsCompanion.insert(
+          id: 'event-stale',
+          sessionId: _sessionId,
+          branchId: _sessionId,
+          kind: 'agreement',
+          description: 'The old agreement.',
+          state: 'open',
+          acceptedAt: 2,
+          createdAt: 2,
+        ),
+      );
+  await db
+      .into(db.memoryEventInvalidationRows)
+      .insert(
+        MemoryEventInvalidationRowsCompanion.insert(
+          sessionId: _sessionId,
+          branchId: _sessionId,
+          targetType: 'event',
+          targetId: 'event-stale',
+          reason: 'memory_entry_changed',
+          createdAt: 7,
+        ),
+      );
 }
 
 Future<void> _pump(WidgetTester tester, Widget child) async {
@@ -180,6 +206,7 @@ void main() {
     addTearDown(db.close);
     await _seed(db);
     await _seedChat(db);
+    final rebuilt = <String>[];
 
     await _pump(
       tester,
@@ -187,6 +214,9 @@ void main() {
         sessionId: _sessionId,
         branchId: _sessionId,
         repo: MemoryEventRegistryRepo(db),
+        onRebuild: (id) async {
+          rebuilt.add(id);
+        },
         messages: [
           ChatMessage(
             id: 'message-211',
@@ -281,5 +311,20 @@ void main() {
       find.textContaining('Chisato returns to Sumida by 22:00. →'),
       findsOneWidget,
     );
+
+    expect(find.text('Invalidated events'), findsOneWidget);
+    final historyTile = find.text('Agreement · Open');
+    await tester.ensureVisible(historyTile);
+    await tester.tap(historyTile);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('A source Memory Book entry changed'),
+      findsOneWidget,
+    );
+    final rebuild = find.text('Queue a new draft from current sources');
+    await tester.ensureVisible(rebuild);
+    await tester.tap(rebuild);
+    await tester.pumpAndSettle();
+    expect(rebuilt, ['event-stale']);
   });
 }

@@ -422,7 +422,7 @@ void main() {
     await expectLater(
       repo.acceptReviewedPackage(
         jobId: job.id,
-        acceptReviewed: (_) async => throw StateError('stale package'),
+        acceptReviewed: (_, _) async => throw StateError('stale package'),
       ),
       throwsStateError,
     );
@@ -435,7 +435,7 @@ void main() {
     expect(
       await repo.acceptReviewedPackage(
         jobId: job.id,
-        acceptReviewed: (draft) async => accepted = draft,
+        acceptReviewed: (draft, _) async => accepted = draft,
       ),
       isTrue,
     );

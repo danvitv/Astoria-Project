@@ -51,6 +51,30 @@ void main() {
     protocol: 'custom_chat_completion',
   );
 
+  test('rebuild refuses a route without a final dispatch fence', () async {
+    final service = MemoryConsolidationService();
+    await expectLater(
+      service.requestPackage(
+        pack: pack,
+        config: config,
+        maxTokens: 100,
+        temperature: 0,
+        timeoutMs: 0,
+        isCurrent: () => true,
+        requireSourceFence: true,
+        beforeDispatch: (_) async => fail('Unsupported route reached fence'),
+        onRequest: (_) => fail('Unsupported route dispatched'),
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('custom Memory API'),
+        ),
+      ),
+    );
+  });
+
   test(
     'suppresses read offers whose complete evidence exceeds the request budget',
     () async {
