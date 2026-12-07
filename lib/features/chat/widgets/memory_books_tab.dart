@@ -1718,6 +1718,11 @@ class _MemoryConsolidationPackageReview extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 4),
                     child: SelectableText(event.description),
                   ),
+                  if (event.semantics case final semantics?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: SelectableText(semantics.reviewText),
+                    ),
                 ],
               ),
             ],

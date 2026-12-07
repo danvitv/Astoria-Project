@@ -59,6 +59,12 @@ for the committed baseline, working-tree work and dated evidence.
 ## 2. Memory and sync integration gaps
 
 Build on the accepted event-registry, consolidation-job, sync and Recall owners.
+Memory + Links can attach reviewed episode evidence for participants, subjects,
+witnesses, language and explicit understanding. The prompt receives historical
+annotations; per-character knowledge filtering and live model validation remain
+open. Update all clients before syncing a registry with structured events: old
+clients reject the new payload but can still publish registry deletions. Use a
+pre-upgrade database copy to roll back to an older binary.
 Local reads describe saved queue state, coverage, merge policy and finite recorded
 Recall facts within the limits in [status](ASTORIA_ASSISTANT_STATUS.md#memory-and-sync-evidence).
 Local queue state does not prove worker liveness or sync causation; local counts,

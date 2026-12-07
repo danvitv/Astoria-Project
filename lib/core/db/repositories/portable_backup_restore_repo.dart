@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 
 import '../../llm/vector_math.dart';
+import '../../models/memory_event_semantics.dart';
+import '../../models/memory_source_manifest.dart';
 import '../app_db.dart';
 import 'session_lorebook_embedding_job_repo.dart';
 
@@ -22,6 +24,19 @@ class PortableBackupRestoreRepo {
     'chat_sessions',
     'reconciliation_successful_runs',
     effectTable,
+  };
+  static const memoryEventTable = 'memory_event_rows';
+  static const memoryEventSourceTable = 'memory_event_source_rows';
+  static const memoryEventRegistryTables = {
+    memoryEventTable,
+    memoryEventSourceTable,
+    'memory_event_link_rows',
+    'memory_event_invalidation_rows',
+  };
+  static const structuredMemoryInputs = {
+    ...memoryEventRegistryTables,
+    'chat_sessions',
+    'memory_book_rows',
   };
 
   Future<Map<String, Set<String>>> readExistingColumns() async {
@@ -51,6 +66,10 @@ class PortableBackupRestoreRepo {
 
   Future<void> restoreCompactInputSpan(Future<void> Function() restore) =>
       _db.transaction(restore);
+
+  Future<void> restoreStructuredArchiveTables(
+    Future<void> Function() restore,
+  ) => _db.transaction(restore);
 
   Future<bool> hasPublishedReconciliation() async {
     final marker = await _db.customSelect('''
@@ -106,23 +125,147 @@ class PortableBackupRestoreRepo {
     await _db.customStatement('DELETE FROM card_evolution_observations');
   });
 
-  Future<void> clearMemoryEventInvalidations() =>
-      _db.customStatement('DELETE FROM memory_event_invalidation_rows');
+  Future<void> restoreMemoryEventRegistry(
+    Future<void> Function() restore, {
+    required int schemaVersion,
+    required bool structuredMemory,
+    required void Function() checkCancellation,
+  }) => _db.transaction(() async {
+    checkCancellation();
+    if (schemaVersion < 14) {
+      for (final table in memoryEventRegistryTables.toList().reversed) {
+        await _db.customStatement('DELETE FROM $table');
+      }
+    } else if (schemaVersion < 15) {
+      await _db.customStatement('DELETE FROM memory_event_invalidation_rows');
+    }
+    await restore();
+    if (structuredMemory) {
+      await _validateMemoryEventSemantics(checkCancellation);
+    }
+    checkCancellation();
+  });
 
-  Future<void> clearMemoryEventRegistryMissingFromLegacyBackup() =>
-      _db.transaction(() async {
-        await clearMemoryEventInvalidations();
-        await _db.customStatement('DELETE FROM memory_event_link_rows');
-        await _db.customStatement('DELETE FROM memory_event_source_rows');
-        await _db.customStatement('DELETE FROM memory_event_rows');
-      });
+  static void canonicalizeMemoryEventSemantics(
+    Map<String, dynamic> row, {
+    required bool allowStructured,
+  }) {
+    final raw = row['semantics_json'];
+    if (raw == null) return;
+    if (!allowStructured || raw is! String) {
+      throw const FormatException('Invalid structured memory event.');
+    }
+    row['semantics_json'] = jsonEncode(
+      _decodeMemoryEventSemantics(raw).toJson(),
+    );
+  }
+
+  static MemoryEventSemantics _decodeMemoryEventSemantics(String raw) {
+    try {
+      final semantics = MemoryEventSemantics.decode(raw);
+      if (semantics != null) return semantics;
+    } on FormatException {
+      // Do not surface private claim text in a JSON decoder error.
+    }
+    throw const FormatException('Invalid structured memory event.');
+  }
+
+  Future<void> _validateMemoryEventSemantics(
+    void Function() checkCancellation,
+  ) async {
+    final events = _db.memoryEventRows;
+    final sources = _db.memoryEventSourceRows;
+    String? after;
+    while (true) {
+      checkCancellation();
+      final page =
+          await (_db.select(events)
+                ..where((row) {
+                  final cursor = after;
+                  return row.semanticsJson.isNotNull() &
+                      (cursor == null
+                          ? const Constant(true)
+                          : row.id.isBiggerThanValue(cursor));
+                })
+                ..orderBy([(row) => OrderingTerm.asc(row.id)])
+                ..limit(500))
+              .get();
+      if (page.isEmpty) return;
+      for (final event in page) {
+        checkCancellation();
+        final cited = _decodeMemoryEventSemantics(
+          event.semanticsJson!,
+        ).claims.map((claim) => claim.sourceFingerprint).toSet();
+        final matching =
+            await (_db.select(sources)..where(
+                  (row) =>
+                      row.eventId.equals(event.id) &
+                      row.sessionId.equals(event.sessionId) &
+                      row.branchId.equals(event.branchId) &
+                      row.fingerprint.isIn(cited),
+                ))
+                .get();
+        // Historical or invalidated evidence can outlive the cited revision.
+        // Check the archived source-row binding here. The prompt loader must
+        // still re-prove the revision fingerprint, live history, invalidation
+        // status and exact quote before any claim can be used as a prompt fact.
+        final bound = <String>{};
+        for (final source in matching) {
+          checkCancellation();
+          if (!_hasBoundSourceManifest(source)) {
+            throw const FormatException(
+              'Invalid memory semantic source manifest.',
+            );
+          }
+          bound.add(source.fingerprint);
+        }
+        if (!bound.containsAll(cited)) {
+          throw const FormatException('Memory semantic claim has no source.');
+        }
+      }
+      after = page.last.id;
+    }
+  }
+
+  static final _contentHash = RegExp(r'^[0-9a-f]{64}$');
+
+  static bool _hasBoundSourceManifest(MemoryEventSourceRow row) {
+    try {
+      final ids = jsonDecode(row.messageIdsJson);
+      final json = jsonDecode(row.sourceManifestJson);
+      if (ids is! List || ids.isEmpty || json is! Map<String, dynamic>) {
+        return false;
+      }
+      final manifest = MemorySourceManifest.fromJson(json);
+      return row.memoryEntryId.isNotEmpty &&
+          row.revisionId.isNotEmpty &&
+          row.sourceSwipeId >= 0 &&
+          row.sourceAgentSwipeId >= 0 &&
+          manifest.version == 1 &&
+          manifest.originSessionId.trim().isNotEmpty &&
+          manifest.messages.length == ids.length &&
+          manifest.messages.asMap().entries.every((entry) {
+            final stamp = entry.value;
+            return stamp.messageId == ids[entry.key] &&
+                stamp.messageId.trim().isNotEmpty &&
+                stamp.swipeId >= 0 &&
+                stamp.agentSwipeId >= 0 &&
+                _contentHash.hasMatch(stamp.contentHash);
+          });
+    } on FormatException {
+      return false;
+    }
+  }
 
   /// [table] comes from the live schema via [readExistingColumns].
   Future<void> clearTableForRestore(
     String table,
-    void Function() checkCancellation,
-  ) async {
-    if (compactRestoreInputs.contains(table)) {
+    void Function() checkCancellation, {
+    bool strict = false,
+  }) async {
+    if (strict ||
+        compactRestoreInputs.contains(table) ||
+        memoryEventRegistryTables.contains(table)) {
       // The sequence already owns the transaction. A failed delete must
       // abort the group instead of leaving old and new rows mixed.
       if (table == effectTable) {

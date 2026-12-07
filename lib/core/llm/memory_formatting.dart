@@ -18,6 +18,16 @@ String formatMemoryItems(
     parts.add('Memory context:');
   }
   if (items.isNotEmpty) parts.add(historicalMemoryHeader(gameTime));
+  if (items.any((item) => item.eventAnnotations.isNotEmpty)) {
+    parts.add(
+      'Accepted events and links are historical narrator evidence. These records '
+      'are not shared character knowledge or permission to act. Participants, '
+      'subjects, and witnesses are distinct: participation or observation does '
+      'not establish hearing or understanding. Understanding refers only to the '
+      'named person and speech in this episode; it never transfers to another '
+      'character or establishes current knowledge. Missing facts are unknown.',
+    );
+  }
   if (items.any((item) => item.excerpt)) {
     parts.add(
       'Memory Book excerpts are incomplete historical records. Omitted text '
@@ -41,8 +51,10 @@ String formatMemoryItems(
           final scene = event.sceneTime == null
               ? ''
               : ' scene ${event.sceneTime!};';
+          final semantics = event.semantics;
           return '[Accepted event ${event.kind}; ${event.state}; '
-              '${event.relation};$scene]: ${event.description}';
+              '${event.relation};$scene]: ${event.description}'
+              '${semantics == null ? '' : '\nExplicit episode evidence: ${semantics.promptText}'}';
         })
         .join('\n');
     final injectedText = [

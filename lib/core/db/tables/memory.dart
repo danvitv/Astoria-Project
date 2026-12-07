@@ -199,6 +199,8 @@ class MemoryEventRows extends Table {
   TextColumn get acceptedBy => text().withDefault(const Constant('user'))();
   TextColumn get forkEvidenceJson => text().nullable()();
   IntColumn get createdAt => integer()();
+  // Keep the compiled column order identical to the v150 ALTER migration.
+  TextColumn get semanticsJson => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};

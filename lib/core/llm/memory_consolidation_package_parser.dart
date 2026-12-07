@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../db/repositories/memory_event_registry_repo.dart';
 import '../models/memory_consolidation.dart';
+import '../models/memory_event_semantics.dart';
 
 class MemoryConsolidationPackageParser {
   const MemoryConsolidationPackageParser._();
@@ -11,8 +12,10 @@ class MemoryConsolidationPackageParser {
 
   static MemoryConsolidationPackageResponse parse(
     String raw,
-    MemoryConsolidationSourcePack pack,
-  ) {
+    MemoryConsolidationSourcePack pack, {
+    int? expectedVersion,
+    bool omitAmbiguousDraftClaims = false,
+  }) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) throw const FormatException('Expected an object.');
     final root = Map<String, dynamic>.from(decoded);
@@ -25,7 +28,13 @@ class MemoryConsolidationPackageParser {
       'unverifiedSourceRefs',
       'unexaminedOpenObligationIds',
     });
-    if (root['contract'] != contract || root['version'] != version) {
+    final actualVersion = root['version'];
+    final structured =
+        actualVersion == MemoryConsolidationPackageResponse.structuredVersion;
+    if (root['contract'] != contract ||
+        actualVersion is! int ||
+        (actualVersion != version && !structured) ||
+        (expectedVersion != null && actualVersion != expectedVersion)) {
       throw const FormatException('Unsupported package contract.');
     }
     final outcome = _string(root['outcome']);
@@ -75,6 +84,7 @@ class MemoryConsolidationPackageParser {
         'state',
         'sourceRefs',
         'boundary',
+        if (structured) 'semantics',
       });
       final eventId = _bounded(event['eventId'], 128);
       if (!pack.proposedEventIds.contains(eventId) || !eventIds.add(eventId)) {
@@ -110,6 +120,19 @@ class MemoryConsolidationPackageParser {
         }
       }
       final boundary = _boundary(event['boundary'], refs, sourcesByRef);
+      final sourceTexts = {
+        for (final ref in refs)
+          sourcesByRef[ref]!.fingerprint: sourcesByRef[ref]!.content,
+      };
+      final semantics = MemoryEventSemantics.read(
+        event['semantics'],
+        draftSourceTexts: omitAmbiguousDraftClaims ? sourceTexts : null,
+      );
+      if (!omitAmbiguousDraftClaims &&
+          semantics != null &&
+          !semantics.isSupportedBy(sourceTexts)) {
+        throw const FormatException('Semantic quote is not in a cited source.');
+      }
       events.add(
         MemoryConsolidationPackageEventOperation(
           eventId: eventId,
@@ -121,6 +144,7 @@ class MemoryConsolidationPackageParser {
           boundarySwipeId: boundary?['swipeId'] as int?,
           boundaryAgentSwipeId: boundary?['agentSwipeId'] as int?,
           boundaryOrdinal: boundary?['ordinal'] as int?,
+          semantics: semantics,
         ),
       );
     }
@@ -149,7 +173,7 @@ class MemoryConsolidationPackageParser {
     }
     return MemoryConsolidationPackageResponse(
       contract: contract,
-      version: version,
+      version: actualVersion,
       outcome: outcome,
       events: List.unmodifiable(events),
       links: List.unmodifiable(links),

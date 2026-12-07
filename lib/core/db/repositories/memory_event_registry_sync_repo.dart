@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 
 import '../../application/sync_repo_interfaces.dart';
+import '../../models/memory_event_semantics.dart';
 import '../../models/memory_source_manifest.dart';
 import '../../models/session_branch_identity.dart';
 import '../../utils/time_helpers.dart';
@@ -17,6 +18,11 @@ import 'memory_event_registry_repo.dart';
 /// transaction instead of replacing either device's accepted history.
 class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
   const MemoryEventRegistrySyncRepo(this.db);
+
+  // Old clients discard unknown row fields. Keep their wire format for legacy
+  // registries, but require a reader that understands structured rows once
+  // any such row exists (including an invalidated historical row).
+  static const _structuredSchemaVersion = 3;
 
   final AppDatabase db;
 
@@ -148,7 +154,9 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
             .get();
     return {
       '__memoryEventRegistry': true,
-      'schemaVersion': 1,
+      'schemaVersion': events.any((row) => row.semanticsJson != null)
+          ? _structuredSchemaVersion
+          : 1,
       'sessionId': sessionId,
       'forkInstance': ?forkInstance,
       'events': events.map((row) => _portableEvidence(row.toJson())).toList(),
@@ -180,14 +188,29 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
     final incomingFork = SessionBranchIdentity.validateForkInstance(
       data['forkInstance'],
     );
+    final structured = data['schemaVersion'] == _structuredSchemaVersion;
     if (sessionId.isEmpty ||
         data['__memoryEventRegistry'] != true ||
         (data['schemaVersion'] != 1 &&
-            !(data['schemaVersion'] == 2 && incomingFork != null)) ||
+            !(data['schemaVersion'] == 2 && incomingFork != null) &&
+            !structured) ||
         data['sessionId'] != sessionId) {
       throw const FormatException('Invalid memory event registry payload');
     }
-    var events = _rows(data, 'events', MemoryEventRow.fromJson);
+    var events = _rows(data, 'events', (json) {
+      final row = MemoryEventRow.fromJson(json);
+      if (row.semanticsJson == null) return row;
+      if (!structured) {
+        throw const FormatException(
+          'Structured memory event in legacy payload',
+        );
+      }
+      final semantics = MemoryEventSemantics.decode(row.semanticsJson);
+      if (semantics == null) {
+        throw const FormatException('Invalid structured memory event');
+      }
+      return row.copyWith(semanticsJson: Value(jsonEncode(semantics.toJson())));
+    });
     var sources = _rows(data, 'sources', MemoryEventSourceRow.fromJson);
     var links = _rows(data, 'links', MemoryEventLinkRow.fromJson);
     var invalidations = _invalidationRows(data);
@@ -683,6 +706,23 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
     if (!sourcedEvents.containsAll(eventIds)) {
       throw const FormatException('Memory event has no provenance source');
     }
+    final fingerprintsByEvent = <String, Set<String>>{};
+    for (final source in sources) {
+      fingerprintsByEvent
+          .putIfAbsent(source.eventId, () => {})
+          .add(source.fingerprint);
+    }
+    for (final event in events) {
+      final semantics = MemoryEventSemantics.decode(event.semanticsJson);
+      if (semantics != null &&
+          !semantics.claims.every(
+            (claim) => fingerprintsByEvent[event.id]!.contains(
+              claim.sourceFingerprint,
+            ),
+          )) {
+        throw const FormatException('Memory semantic claim has no source');
+      }
+    }
 
     final linkIds = <String>{};
     for (final link in links) {
@@ -785,11 +825,15 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
         ..remove('forkEvidenceJson')
         ..remove('acceptedAt')
         ..remove('acceptedBy')
-        ..remove('createdAt');
+        ..remove('createdAt')
+        // Preserve the exact identity function for all pre-structured rows.
+        ..removeWhere((key, value) => key == 'semanticsJson' && value == null);
 
   static Map<String, dynamic> _portableEvidence(Map<String, dynamic> json) =>
       json..removeWhere(
-        (key, value) => key == 'forkEvidenceJson' && value == null,
+        (key, value) =>
+            (key == 'forkEvidenceJson' || key == 'semanticsJson') &&
+            value == null,
       );
 
   static void _verifyLink(

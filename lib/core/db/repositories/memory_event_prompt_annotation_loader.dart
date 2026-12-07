@@ -8,6 +8,7 @@ import '../../models/chat_message.dart';
 import '../../models/memory_book.dart';
 import '../../models/memory_entry_revisions.dart';
 import '../../models/memory_event_fork_evidence.dart';
+import '../../models/memory_event_semantics.dart';
 import '../../models/memory_source_manifest.dart';
 import '../../models/session_branch_identity.dart';
 import '../app_db.dart';
@@ -185,6 +186,31 @@ class MemoryEventPromptAnnotationLoader {
         .toSet();
     validEventIds.removeAll(invalidEventIds);
     final verifiedHistory = List<ChatMessage>.unmodifiable(history);
+    final semanticsByEvent = <String, MemoryEventSemantics>{};
+    final rejectedSemanticsIds = <String>{};
+    for (final event in [...eventRows, ...linkedEndpoints]) {
+      if (event.semanticsJson == null || !validEventIds.contains(event.id)) {
+        continue;
+      }
+      try {
+        final semantics = MemoryEventSemantics.decode(event.semanticsJson);
+        if (semantics != null &&
+            semantics.isSupportedBy({
+              for (final source in sourcesByEvent[event.id]!)
+                source.fingerprint: MemoryEntryRevisions.findActive(
+                  persistedEntries[source.memoryEntryId]!,
+                  source.revisionId,
+                )!.content,
+            })) {
+          semanticsByEvent[event.id] = semantics;
+          continue;
+        }
+      } on FormatException {
+        // Unsupported or corrupt annotations cannot become prompt facts.
+      }
+      rejectedSemanticsIds.add(event.id);
+    }
+    validEventIds.removeAll(rejectedSemanticsIds);
     bool canShowEvent(MemoryEventRow event) =>
         ((!historical && !event.id.startsWith('fork-event-')) ||
             MemoryEventForkEvidence.verifies(
@@ -267,6 +293,7 @@ class MemoryEventPromptAnnotationLoader {
               state: event.state,
               relation: relation,
               sceneTime: sceneTime,
+              semantics: semanticsByEvent[event.id],
             ),
           );
     }

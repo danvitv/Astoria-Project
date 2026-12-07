@@ -47,6 +47,65 @@ void main() {
     'reconciliation_state_transition_rows',
   ];
 
+  test('structured Memory evidence raises the minimum backup reader', () async {
+    final semantics = jsonEncode({
+      'version': 1,
+      'claims': [
+        {
+          'kind': 'witness',
+          'value': 'Ari',
+          'sourceFingerprint': 'a' * 64,
+          'quote': 'Ari witnessed the event.',
+        },
+      ],
+    });
+    await db.customStatement(
+      'INSERT INTO memory_event_rows '
+      '(id, session_id, branch_id, kind, description, state, accepted_at, created_at, semantics_json) '
+      "VALUES ('event', 'session', 'session', 'promise', 'A promise', 'open', 1, 1, ?)",
+      [semantics],
+    );
+    await db.customStatement(
+      'INSERT INTO memory_event_source_rows '
+      '(id, event_id, session_id, branch_id, memory_entry_id, revision_id, fingerprint, source_manifest_json, message_ids_json) '
+      "VALUES ('source', 'event', 'session', 'session', 'memory', 'memory:r1', ?, ?, ?)",
+      [
+        'a' * 64,
+        jsonEncode({
+          'version': 1,
+          'originSessionId': 'session',
+          'messages': [
+            {'messageId': 'message', 'swipeId': 0, 'agentSwipeId': 0, 'contentHash': 'b' * 64},
+          ],
+        }),
+        '["message"]',
+      ],
+    );
+    final file = await BackupExporter(db, imageStorage).buildArchive(tempDir);
+    final input = InputFileStream(file.path);
+    final archive = ZipDecoder().decodeStream(input);
+    try {
+      final manifest =
+          jsonDecode(
+                utf8.decode(archive.findFile('manifest.json')!.readBytes()!),
+              )
+              as Map;
+      expect(manifest['schemaVersion'], 16);
+      final line = await readArchiveFileLines(
+        archive.findFile('tables/memory_event_rows.jsonl')!,
+      ).single;
+      expect((jsonDecode(line) as Map)['semantics_json'], semantics);
+    } finally {
+      await archive.clear();
+      await input.close();
+    }
+    await FlutterBackupImporter(db, imageStorage).importFromZipFile(file.path);
+    expect(
+      (await db.select(db.memoryEventRows).getSingle()).semanticsJson,
+      semantics,
+    );
+  });
+
   Future<({Map<String, dynamic> legacy, LedgerReconciliationEffectRow effect})>
   seedPublishedEffect() async {
     await db

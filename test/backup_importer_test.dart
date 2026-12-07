@@ -1039,13 +1039,19 @@ void main() {
       return path;
     }
 
-    Future<void> importArchive(Archive archive) async {
+    Future<void> importArchive(
+      Archive archive, {
+      void Function(String)? onProgress,
+    }) async {
       final bytes = ZipEncoder().encode(archive);
       final path =
           '${Directory.systemTemp.path}/glz_schema_test_${DateTime.now().microsecondsSinceEpoch}.glz';
       File(path).writeAsBytesSync(bytes);
       try {
-        await FlutterBackupImporter(db, imageStorage).importFromZipFile(path);
+        await FlutterBackupImporter(
+          db,
+          imageStorage,
+        ).importFromZipFile(path, onProgress: onProgress);
       } finally {
         try {
           File(path).deleteSync();
@@ -1058,7 +1064,7 @@ void main() {
         ..addFile(
           ArchiveFile.bytes(
             'manifest.json',
-            utf8.encode(jsonEncode({'schemaVersion': 16})),
+            utf8.encode(jsonEncode({'schemaVersion': 17})),
           ),
         );
 
@@ -1106,50 +1112,111 @@ void main() {
       );
     });
 
+    Archive registryArchive({
+      int version = 15,
+      String generation = '1',
+      Object? semantics,
+      String? fingerprint,
+      String sourceBranch = 'session-1',
+      bool includeSources = true,
+      bool malformedInvalidation = false,
+      String sourceMessageId = 'message-1',
+      bool includeMemoryBook = true,
+    }) {
+      final archive = Archive()
+        ..addFile(
+          ArchiveFile.bytes(
+            'manifest.json',
+            utf8.encode(jsonEncode({'schemaVersion': version})),
+          ),
+        )
+        ..addFile(
+          ArchiveFile.bytes(
+            'tables/memory_event_rows.jsonl',
+            utf8.encode(
+              '${jsonEncode({'id': 'event-$generation', 'session_id': 'session-1', 'branch_id': 'session-1', 'kind': 'promise', 'description': 'Return the key', 'state': 'open', 'accepted_at': 10, 'created_at': 10, 'semantics_json': ?semantics})}\n',
+            ),
+          ),
+        )
+        ..addFile(
+          ArchiveFile.bytes(
+            'tables/memory_event_source_rows.jsonl',
+            utf8.encode(
+              includeSources
+                  ? '${jsonEncode({
+                      'id': 'source-$generation',
+                      'event_id': 'event-$generation',
+                      'session_id': 'session-1',
+                      'branch_id': sourceBranch,
+                      'memory_entry_id': 'memory-1',
+                      'revision_id': 'memory-1:r1',
+                      'fingerprint': fingerprint ?? 'a' * 64,
+                      'message_ids_json': '["message-1"]',
+                      'source_manifest_json': jsonEncode({
+                        'version': 1,
+                        'originSessionId': 'session-1',
+                        'messages': [
+                          {'messageId': sourceMessageId, 'swipeId': 0, 'agentSwipeId': 0, 'contentHash': 'c' * 64},
+                        ],
+                      }),
+                    })}\n'
+                  : '',
+            ),
+          ),
+        )
+        ..addFile(
+          ArchiveFile.bytes(
+            'tables/memory_event_link_rows.jsonl',
+            utf8.encode(
+              '${jsonEncode({'id': 'link-$generation', 'session_id': 'session-1', 'branch_id': 'session-1', 'from_event_id': 'event-$generation', 'to_event_id': 'another-event', 'relation': 'continues', 'accepted_at': 10})}\n',
+            ),
+          ),
+        )
+        ..addFile(
+          ArchiveFile.bytes(
+            'tables/memory_event_invalidation_rows.jsonl',
+            utf8.encode(
+              malformedInvalidation
+                  ? '{'
+                  : '${jsonEncode({'id': 1, 'session_id': 'session-1', 'branch_id': 'session-1', 'target_type': 'event', 'target_id': 'event-$generation', 'cause_memory_entry_id': 'memory-1', 'reason': 'source_provenance_stale', 'created_at': 11})}\n',
+            ),
+          ),
+        );
+
+      for (final (table, row) in [
+        (
+          'chat_sessions',
+          {
+            'session_id': 'session-$generation',
+            'character_id': 'character',
+            'session_index': 0,
+            'messages_json': '[]',
+          },
+        ),
+        if (includeMemoryBook)
+          ('memory_book_rows', {'session_id': 'session-$generation'}),
+      ]) {
+        archive.addFile(
+          ArchiveFile.bytes(
+            'tables/$table.jsonl',
+            utf8.encode('${jsonEncode(row)}\n'),
+          ),
+        );
+      }
+      return archive;
+    }
+
+    Future<List<String>> registryIds() async => [
+      (await db.select(db.memoryEventRows).getSingle()).id,
+      (await db.select(db.memoryEventSourceRows).getSingle()).id,
+      (await db.select(db.memoryEventLinkRows).getSingle()).id,
+      (await db.select(db.memoryEventInvalidationRows).getSingle()).targetId,
+    ];
+
     test(
       'restores event registry rows and invalidations from backup schema v15',
       () async {
-        final archive = Archive()
-          ..addFile(
-            ArchiveFile.bytes(
-              'manifest.json',
-              utf8.encode(jsonEncode({'schemaVersion': 15})),
-            ),
-          )
-          ..addFile(
-            ArchiveFile.bytes(
-              'tables/memory_event_rows.jsonl',
-              utf8.encode(
-                '${jsonEncode({'id': 'event-1', 'session_id': 'session-1', 'branch_id': 'session-1', 'kind': 'promise', 'description': 'Return the key', 'state': 'open', 'accepted_at': 10, 'created_at': 10})}\n',
-              ),
-            ),
-          )
-          ..addFile(
-            ArchiveFile.bytes(
-              'tables/memory_event_source_rows.jsonl',
-              utf8.encode(
-                '${jsonEncode({'id': 'source-1', 'event_id': 'event-1', 'session_id': 'session-1', 'branch_id': 'session-1', 'memory_entry_id': 'memory-1', 'revision_id': 'memory-1:r1', 'fingerprint': 'a' * 64})}\n',
-              ),
-            ),
-          )
-          ..addFile(
-            ArchiveFile.bytes(
-              'tables/memory_event_link_rows.jsonl',
-              utf8.encode(
-                '${jsonEncode({'id': 'link-1', 'session_id': 'session-1', 'branch_id': 'session-1', 'from_event_id': 'event-1', 'to_event_id': 'event-2', 'relation': 'continues', 'accepted_at': 10})}\n',
-              ),
-            ),
-          )
-          ..addFile(
-            ArchiveFile.bytes(
-              'tables/memory_event_invalidation_rows.jsonl',
-              utf8.encode(
-                '${jsonEncode({'id': 1, 'session_id': 'session-1', 'branch_id': 'session-1', 'target_type': 'event', 'target_id': 'event-1', 'cause_memory_entry_id': 'memory-1', 'reason': 'source_provenance_stale', 'created_at': 11})}\n',
-              ),
-            ),
-          );
-
-        await importArchive(archive);
+        await importArchive(registryArchive());
 
         expect(
           (await db.select(db.memoryEventRows).get()).single.id,
@@ -1167,6 +1234,190 @@ void main() {
             (await db.select(db.memoryEventInvalidationRows).get()).single;
         expect(invalidation.targetId, 'event-1');
         expect(invalidation.reason, 'source_provenance_stale');
+        expect(
+          (await db.select(db.memoryEventRows).getSingle()).semanticsJson,
+          isNull,
+        );
+      },
+    );
+
+    final participantClaim = {
+      'kind': 'participant',
+      'value': 'Ada',
+      'sourceFingerprint': 'a' * 64,
+      'quote': 'Ada spoke French.',
+    };
+    final languageClaim = {
+      ...participantClaim,
+      'kind': 'language',
+      'value': 'French',
+    };
+    final nonCanonicalSemantics = const JsonEncoder.withIndent(' ').convert({
+      'claims': [languageClaim, participantClaim],
+      'version': 1,
+    });
+
+    test(
+      'v16 canonicalizes semantics and preserves invalidated evidence',
+      () async {
+        await importArchive(registryArchive());
+        await importArchive(
+          registryArchive(
+            version: 16,
+            generation: '2',
+            semantics: nonCanonicalSemantics,
+          ),
+        );
+        expect(await registryIds(), [
+          'event-2',
+          'source-2',
+          'link-2',
+          'event-2',
+        ]);
+        // The audited event survives even though its revision is no longer in
+        // the Memory Book. Prompt eligibility is re-proved separately.
+        expect(
+          (await db.select(db.memoryEventInvalidationRows).getSingle())
+              .targetId,
+          'event-2',
+        );
+        expect(
+          (await db.select(db.memoryEventRows).getSingle()).semanticsJson,
+          jsonEncode({
+            'version': 1,
+            'claims': [participantClaim, languageClaim],
+          }),
+        );
+      },
+    );
+
+    test(
+      'registry import rolls back all four tables on invalid archive',
+      () async {
+        await importArchive(registryArchive());
+        for (final archive in [
+          registryArchive(version: 16, generation: '2', semantics: 'null'),
+          registryArchive(
+            version: 16,
+            generation: '2',
+            semantics: {'version': 1},
+          ),
+          registryArchive(
+            version: 15,
+            generation: '2',
+            semantics: nonCanonicalSemantics,
+          ),
+          registryArchive(
+            version: 16,
+            generation: '2',
+            semantics: nonCanonicalSemantics,
+            fingerprint: 'b' * 64,
+          ),
+          registryArchive(
+            version: 16,
+            generation: '2',
+            semantics: nonCanonicalSemantics,
+            sourceBranch: 'another-branch',
+          ),
+          registryArchive(
+            version: 16,
+            generation: '2',
+            semantics: nonCanonicalSemantics,
+            includeSources: false,
+          ),
+          registryArchive(
+            version: 16,
+            generation: '2',
+            semantics: nonCanonicalSemantics,
+            malformedInvalidation: true,
+          ),
+        ]) {
+          await expectLater(importArchive(archive), throwsFormatException);
+          expect(await registryIds(), [
+            'event-1',
+            'source-1',
+            'link-1',
+            'event-1',
+          ]);
+        }
+      },
+    );
+
+    test(
+      'v16 preflights missing tables and rolls back chat and Memory replacement on bad evidence',
+      () async {
+        await importArchive(registryArchive());
+        await expectLater(
+          importArchive(
+            registryArchive(
+              version: 16,
+              generation: '2',
+              semantics: nonCanonicalSemantics,
+              includeMemoryBook: false,
+            ),
+            onProgress: (stage) => fail('Preflight reached $stage'),
+          ),
+          throwsFormatException,
+        );
+        for (final archive in [
+          registryArchive(
+            version: 16,
+            generation: '2',
+            semantics: nonCanonicalSemantics,
+            sourceMessageId: 'other-message',
+          ),
+        ]) {
+          await expectLater(importArchive(archive), throwsFormatException);
+          expect(await registryIds(), [
+            'event-1',
+            'source-1',
+            'link-1',
+            'event-1',
+          ]);
+          expect(
+            (await db.select(db.chatSessions).getSingle()).sessionId,
+            'session-1',
+          );
+          expect(
+            (await db.select(db.memoryBookRows).getSingle()).sessionId,
+            'session-1',
+          );
+        }
+      },
+    );
+
+    test(
+      'legacy JSON rejects non-null event semantics before replacing event rows',
+      () async {
+        final importer = FlutterBackupImporter(db, imageStorage);
+        final row = {
+          'id': 'legacy-event',
+          'session_id': 'session-1',
+          'branch_id': 'session-1',
+          'kind': 'promise',
+          'description': 'A promise',
+          'state': 'open',
+          'accepted_at': 1,
+          'created_at': 1,
+        };
+        Future<void> restore(Map<String, Object?> event) =>
+            importer.importFromLegacyJson({
+              'tables': {
+                'memory_event_rows': [event],
+              },
+            });
+        await restore(row);
+        await expectLater(
+          restore({
+            ...row,
+            'id': 'forged',
+            'semantics_json': nonCanonicalSemantics,
+          }),
+          throwsFormatException,
+        );
+        final saved = await db.select(db.memoryEventRows).getSingle();
+        expect(saved.id, 'legacy-event');
+        expect(saved.semanticsJson, isNull);
       },
     );
 

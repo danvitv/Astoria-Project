@@ -9,6 +9,7 @@ import '../../models/chat_message.dart';
 import '../../models/memory_entry_revisions.dart';
 import '../../models/memory_consolidation.dart';
 import '../../models/memory_event_fork_evidence.dart';
+import '../../models/memory_event_semantics.dart';
 import '../../models/memory_source_manifest.dart';
 import '../../models/session_branch_identity.dart';
 import '../app_db.dart';
@@ -49,6 +50,7 @@ class MemoryEventInput {
   final int? boundaryAgentSwipeId;
   final int? boundaryOrdinal;
   final List<MemoryEventSourceInput> sources;
+  final MemoryEventSemantics? semantics;
 
   const MemoryEventInput({
     required this.id,
@@ -62,6 +64,7 @@ class MemoryEventInput {
     this.boundarySwipeId,
     this.boundaryAgentSwipeId,
     this.boundaryOrdinal,
+    this.semantics,
   });
 }
 
@@ -482,6 +485,7 @@ class MemoryEventRegistryRepo {
               history,
             );
       final sourceMessageIds = <String>{};
+      final citedSourceTexts = <String, String>{};
       for (final source in event.sources) {
         final entry = entries[source.memoryEntryId];
         if (entry == null ||
@@ -524,6 +528,11 @@ class MemoryEventRegistryRepo {
           return false;
         }
         sourceMessageIds.addAll(source.messageIds);
+        citedSourceTexts[source.fingerprint] = revision.content;
+      }
+      final semantics = event.semantics;
+      if (semantics != null && !semantics.isSupportedBy(citedSourceTexts)) {
+        return false;
       }
       if (event.boundaryMessageId != null &&
           (!sourceMessageIds.contains(event.boundaryMessageId) ||
@@ -601,6 +610,9 @@ class MemoryEventRegistryRepo {
               branchId: event.branchId,
               kind: event.kind,
               description: event.description.trim(),
+              semanticsJson: Value(
+                semantics == null ? null : jsonEncode(semantics.toJson()),
+              ),
               state: event.state,
               boundaryMessageId: Value(event.boundaryMessageId),
               boundarySwipeId: Value(event.boundarySwipeId),

@@ -325,7 +325,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 149;
+  int get schemaVersion => 150;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -394,6 +394,37 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
               'ALTER TABLE ${table.actualTableName} ADD COLUMN fork_evidence_json TEXT',
             );
+          }
+        }
+      }
+      if (from < 150) {
+        final columns = await customSelect(
+          'PRAGMA table_info(memory_event_rows)',
+        ).get();
+        final names = columns.map((row) => row.read<String>('name')).toList();
+        if (!names.contains('semantics_json')) {
+          await m.addColumn(memoryEventRows, memoryEventRows.semanticsJson);
+        }
+        // v149 used raw ALTER for both fork columns. Its event column was
+        // also appended after created_at. Normalize the historical SQL and
+        // column order so native restore compares the exact compiled schema.
+        final rawForkColumn = RegExp(
+          r'\bfork_evidence_json\s+TEXT\b',
+          caseSensitive: false,
+        );
+        for (final table in <TableInfo<Table, Object?>>[
+          memoryEventRows,
+          memoryEventLinkRows,
+        ]) {
+          final row = await customSelect(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?",
+            variables: [Variable(table.actualTableName)],
+          ).getSingle();
+          if (rawForkColumn.hasMatch(row.read<String>('sql')) ||
+              (table == memoryEventRows &&
+                  names.indexOf('fork_evidence_json') >
+                      names.indexOf('created_at'))) {
+            await m.alterTable(TableMigration(table));
           }
         }
       }

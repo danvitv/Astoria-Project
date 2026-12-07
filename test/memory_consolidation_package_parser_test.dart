@@ -6,7 +6,13 @@ import 'package:glaze_flutter/core/models/memory_consolidation.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 
 void main() {
-  final source1 = _source('entry:one', 'one', 'message-one');
+  final source1 = _source(
+    'entry:one',
+    'one',
+    'message-one',
+    content:
+        'Ari the sailor understood. Ari the baker did not understand the event.',
+  );
   final source2 = _source('entry:two', 'two', 'message-two');
   final pack = MemoryConsolidationSourcePack(
     packId: 'pack-1',
@@ -109,6 +115,107 @@ void main() {
     );
   });
 
+  test('v3 requires versioned quotes from the exact cited revision', () {
+    final claim = {
+      'kind': 'subject',
+      'value': 'event',
+      'quote': source1.content,
+      'sourceFingerprint': source1.fingerprint,
+    };
+    final structured = response(
+      events: [
+        _event('event-one', 'entry:one', 'message-one')
+          ..['semantics'] = {
+            'version': 1,
+            'claims': [claim],
+          },
+        _event('event-two', 'entry:two', 'message-two')..['semantics'] = null,
+      ],
+    )..['version'] = 3;
+    final parsed = MemoryConsolidationPackageParser.parse(
+      jsonEncode(structured),
+      pack,
+    );
+    expect(parsed.toStrictJson(), structured);
+    expect(parsed.events.last.semantics, isNull);
+
+    claim['sourceFingerprint'] = source2.fingerprint;
+    expect(
+      () =>
+          MemoryConsolidationPackageParser.parse(jsonEncode(structured), pack),
+      throwsFormatException,
+    );
+    claim['sourceFingerprint'] = source1.fingerprint;
+    claim['quote'] = 'Invented event narration.';
+    expect(
+      () => MemoryConsolidationPackageParser.parse(
+        jsonEncode(structured),
+        pack,
+        omitAmbiguousDraftClaims: true,
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => MemoryConsolidationPackageParser.parse(
+        jsonEncode(response()),
+        pack,
+        expectedVersion: 3,
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test('ambiguous draft claims do not discard supported events', () {
+    final structured = response(
+      events: [
+        _event('event-one', 'entry:one', 'message-one')
+          ..['semantics'] = {
+            'version': 1,
+            'claims': [
+              for (final (kind, value, quote) in [
+                ('understood', 'Ari', 'Ari the sailor understood.'),
+                (
+                  'did_not_understand',
+                  'Ari',
+                  'Ari the baker did not understand the event.',
+                ),
+                ('subject', 'event', source1.content),
+              ])
+                {
+                  'kind': kind,
+                  'value': value,
+                  'quote': quote,
+                  'sourceFingerprint': source1.fingerprint,
+                },
+            ],
+          },
+        _event('event-two', 'entry:two', 'message-two')..['semantics'] = null,
+      ],
+    )..['version'] = 3;
+    final encoded = jsonEncode(structured);
+    expect(
+      () => MemoryConsolidationPackageParser.parse(encoded, pack),
+      throwsFormatException,
+    );
+    final parsed = MemoryConsolidationPackageParser.parse(
+      encoded,
+      pack,
+      omitAmbiguousDraftClaims: true,
+    );
+    expect(parsed.events, hasLength(2));
+    expect(
+      parsed.events.first.semantics!.claims.single.kind.wireName,
+      'subject',
+    );
+    expect(
+      MemoryConsolidationPackageParser.parse(
+        jsonEncode(parsed.toStrictJson()),
+        pack,
+      ).events,
+      hasLength(2),
+    );
+  });
+
   test('requires an event ID to cite its allocated selected source', () {
     final swapped = response(
       events: [
@@ -186,7 +293,12 @@ void main() {
   );
 }
 
-MemoryConsolidationSource _source(String ref, String id, String messageId) {
+MemoryConsolidationSource _source(
+  String ref,
+  String id,
+  String messageId, {
+  String? content,
+}) {
   final manifest = MemorySourceManifest(
     originSessionId: 'session-1',
     messages: [
@@ -204,9 +316,9 @@ MemoryConsolidationSource _source(String ref, String id, String messageId) {
     branchId: 'session-1',
     memoryEntryId: id,
     revisionId: '$id:r1',
-    fingerprint: 'f' * 64,
+    fingerprint: (id == 'one' ? 'f' : 'a') * 64,
     title: 'Memory $id',
-    content: 'Synthetic event source $id.',
+    content: content ?? 'Synthetic event source $id.',
     messageIds: [messageId],
     sourceSwipeId: 1,
     sourceAgentSwipeId: 2,

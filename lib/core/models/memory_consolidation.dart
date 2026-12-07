@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../db/repositories/memory_event_registry_repo.dart';
+import 'memory_event_semantics.dart';
 import 'memory_source_manifest.dart';
 
 /// Immutable, fully-qualified source supplied to a consolidation request.
@@ -221,6 +222,7 @@ class MemoryConsolidationPackageEventOperation {
   final int? boundarySwipeId;
   final int? boundaryAgentSwipeId;
   final int? boundaryOrdinal;
+  final MemoryEventSemantics? semantics;
 
   const MemoryConsolidationPackageEventOperation({
     required this.eventId,
@@ -232,10 +234,13 @@ class MemoryConsolidationPackageEventOperation {
     this.boundarySwipeId,
     this.boundaryAgentSwipeId,
     this.boundaryOrdinal,
+    this.semantics,
   });
 }
 
 class MemoryConsolidationPackageResponse {
+  static const structuredVersion = 3;
+
   final String contract;
   final int version;
   final String outcome;
@@ -268,6 +273,8 @@ class MemoryConsolidationPackageResponse {
           'description': event.description,
           'state': event.state,
           'sourceRefs': event.sourceRefs,
+          if (version == structuredVersion || event.semantics != null)
+            'semantics': event.semantics?.toJson(),
           'boundary': event.boundaryMessageId == null
               ? null
               : {
@@ -310,6 +317,7 @@ class MemoryConsolidationPackageResponse {
           boundarySwipeId: event.boundarySwipeId,
           boundaryAgentSwipeId: event.boundaryAgentSwipeId,
           boundaryOrdinal: event.boundaryOrdinal,
+          semantics: event.semantics,
         ),
     ];
   }

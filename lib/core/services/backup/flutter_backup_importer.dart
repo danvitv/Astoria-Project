@@ -29,7 +29,8 @@ class FlutterBackupImporter extends BackupHelpers {
   /// Table entries larger than this are decompressed to a temp file and read
   /// back from disk instead of being materialised in memory.
   static const int _spillToDiskBytes = 8 * 1024 * 1024;
-  static const int _maxSchemaVersion = 15;
+  static const int _structuredMemorySchemaVersion = 16;
+  static const int _maxSchemaVersion = _structuredMemorySchemaVersion;
   // Never restore device-local support state, the physical compact backend,
   // or its transient verification ticket through the generic importer.
   static const Set<String> _excludedArchiveTables = {
@@ -267,6 +268,17 @@ class FlutterBackupImporter extends BackupHelpers {
               !_excludedArchiveTables.contains(tableNameOf(f)),
         )
         .toList();
+    final structuredMemory = schemaVersion >= _structuredMemorySchemaVersion;
+    if (structuredMemory) {
+      final names = tableFiles.map(tableNameOf).toSet();
+      if (!names.containsAll(
+        PortableBackupRestoreRepo.structuredMemoryInputs,
+      )) {
+        throw const FormatException(
+          'Backup is missing structured Memory tables.',
+        );
+      }
+    }
     final avatarFiles = archive.files
         .where((f) => f.isFile && f.name.startsWith('avatars/'))
         .toList();
@@ -307,10 +319,7 @@ class FlutterBackupImporter extends BackupHelpers {
       'session_canon_checkpoint_rows',
       'session_lorebook_evolution_rows',
       'session_lorebook_revision_rows',
-      'memory_event_rows',
-      'memory_event_source_rows',
-      'memory_event_link_rows',
-      'memory_event_invalidation_rows',
+      ...PortableBackupRestoreRepo.memoryEventRegistryTables,
     ];
     int rank(ArchiveFile file) {
       final index = importOrder.indexOf(tableNameOf(file));
@@ -325,44 +334,80 @@ class FlutterBackupImporter extends BackupHelpers {
     onProgress?.call('Importing tables...');
     await _restoreRepo.disableForeignKeys();
     try {
-      if (schemaVersion < 14) {
-        await _restoreRepo.clearMemoryEventRegistryMissingFromLegacyBackup();
-      }
-      if (schemaVersion < 15) {
-        await _restoreRepo.clearMemoryEventInvalidations();
-      }
-      await _restoreTableSequence(
-        [
-          for (final f in tableFiles)
-            if (existingColumns.containsKey(tableNameOf(f))) f,
-        ],
-        tableNameOf,
-        (f, tableName) async {
-          onProgress?.call('Importing $tableName...');
-          _cancel.check();
-          await _importTableFromJsonl(
-            f,
-            tableName,
-            existingColumns[tableName]!,
-            localSecrets: keysStripped
-                ? switch (tableName) {
-                    'api_configs' => localApiSecrets,
-                    'studio_preset_rows' => localStudioSecrets,
-                    _ => null,
-                  }
-                : null,
+      Future<void> restoreTables() async {
+        final registry = <ArchiveFile>[];
+        final other = <ArchiveFile>[];
+        for (final file in tableFiles) {
+          final name = tableNameOf(file);
+          if (!existingColumns.containsKey(name)) continue;
+          (PortableBackupRestoreRepo.memoryEventRegistryTables.contains(name)
+                  ? registry
+                  : other)
+              .add(file);
+        }
+        await _restoreTableSequence(
+          other,
+          tableNameOf,
+          (f, tableName) async {
+            onProgress?.call('Importing $tableName...');
+            _cancel.check();
+            await _importTableFromJsonl(
+              f,
+              tableName,
+              existingColumns[tableName]!,
+              allowStructuredMemory: structuredMemory,
+              localSecrets: keysStripped
+                  ? switch (tableName) {
+                      'api_configs' => localApiSecrets,
+                      'studio_preset_rows' => localStudioSecrets,
+                      _ => null,
+                    }
+                  : null,
+            );
+          },
+          clearLegacyAgentOps: schemaVersion < 12,
+          checkpoint: !structuredMemory,
+        );
+        if (registry.isNotEmpty || schemaVersion < 15) {
+          await _restoreRepo.restoreMemoryEventRegistry(
+            () async {
+              for (final file in registry) {
+                final name = tableNameOf(file);
+                onProgress?.call('Importing $name...');
+                _cancel.check();
+                await _importTableFromJsonl(
+                  file,
+                  name,
+                  existingColumns[name]!,
+                  allowStructuredMemory: structuredMemory,
+                );
+              }
+            },
+            schemaVersion: schemaVersion,
+            structuredMemory: structuredMemory,
+            checkCancellation: _cancel.check,
           );
-        },
-        clearLegacyAgentOps: schemaVersion < 12,
-      );
-      if (schemaVersion < 13) {
-        await _restoreRepo.clearLegacyCollectorCadence();
+          if (!structuredMemory) await _restoreRepo.checkpointWal();
+        }
+        if (schemaVersion < 13) {
+          await _restoreRepo.clearLegacyCollectorCadence();
+        }
+        await _restoreRepo.applyLegacyStudioRuntimePayloads(
+          _legacyStudioRuntimeRows,
+        );
+        if (schemaVersion >= 11) {
+          await _restoreRepo.rebuildSessionLorebookEmbeddingQueue();
+        }
+        _cancel.check();
       }
-      await _restoreRepo.applyLegacyStudioRuntimePayloads(
-        _legacyStudioRuntimeRows,
-      );
-      if (schemaVersion >= 11) {
-        await _restoreRepo.rebuildSessionLorebookEmbeddingQueue();
+
+      if (structuredMemory) {
+        // Keep chats, Memory books, registry, and their trigger side effects
+        // together without changing table order or the compact Ledger span.
+        await _restoreRepo.restoreStructuredArchiveTables(restoreTables);
+        await _restoreRepo.checkpointWal();
+      } else {
+        await restoreTables();
       }
     } finally {
       await _restoreRepo.enableForeignKeys();
@@ -393,6 +438,7 @@ class FlutterBackupImporter extends BackupHelpers {
     String Function(T) tableNameOf,
     Future<void> Function(T, String) restore, {
     bool clearLegacyAgentOps = false,
+    bool checkpoint = true,
   }) async {
     final names = entries.map(tableNameOf).toList();
     final first = names.indexWhere(
@@ -436,7 +482,7 @@ class FlutterBackupImporter extends BackupHelpers {
       }
       // The protected span still streams in bounded batches, but its WAL
       // cannot be checkpointed until the transaction commits.
-      await _restoreRepo.checkpointWal();
+      if (checkpoint) await _restoreRepo.checkpointWal();
     }
   }
 
@@ -552,8 +598,13 @@ class FlutterBackupImporter extends BackupHelpers {
     String tableName,
     Set<String> knownCols, {
     Map<String, Map<String, dynamic>>? localSecrets,
+    bool allowStructuredMemory = false,
   }) async {
-    await _restoreRepo.clearTableForRestore(tableName, _cancel.check);
+    await _restoreRepo.clearTableForRestore(
+      tableName,
+      _cancel.check,
+      strict: allowStructuredMemory,
+    );
 
     // This table is inserted in a specific order (variation rows first), so its
     // lines have to be buffered before anything can be written. It holds one
@@ -588,6 +639,7 @@ class FlutterBackupImporter extends BackupHelpers {
           knownCols,
           pending,
           localSecrets: localSecrets,
+          allowStructuredMemory: allowStructuredMemory,
         );
         pending = <String>[];
       }
@@ -597,6 +649,7 @@ class FlutterBackupImporter extends BackupHelpers {
       knownCols,
       pending,
       localSecrets: localSecrets,
+      allowStructuredMemory: allowStructuredMemory,
     );
   }
 
@@ -683,6 +736,7 @@ class FlutterBackupImporter extends BackupHelpers {
     Set<String> knownCols,
     List<String> lines, {
     Map<String, Map<String, dynamic>>? localSecrets,
+    bool allowStructuredMemory = false,
   }) async {
     if (lines.isEmpty) return;
     _cancel.check();
@@ -757,7 +811,29 @@ class FlutterBackupImporter extends BackupHelpers {
             );
           }
         } catch (_) {
+          if (PortableBackupRestoreRepo.memoryEventRegistryTables.contains(
+                tableName,
+              ) ||
+              (allowStructuredMemory &&
+                  PortableBackupRestoreRepo.structuredMemoryInputs.contains(
+                    tableName,
+                  ))) {
+            throw const FormatException('Invalid Memory backup row.');
+          }
           continue;
+        }
+        if (tableName == PortableBackupRestoreRepo.memoryEventTable) {
+          PortableBackupRestoreRepo.canonicalizeMemoryEventSemantics(
+            row,
+            allowStructured: allowStructuredMemory,
+          );
+        }
+        if (allowStructuredMemory &&
+            PortableBackupRestoreRepo.structuredMemoryInputs.contains(
+              tableName,
+            ) &&
+            !row.keys.any(knownCols.contains)) {
+          throw const FormatException('Invalid Memory backup row.');
         }
         yield row;
       }
@@ -786,9 +862,20 @@ class FlutterBackupImporter extends BackupHelpers {
         (entry, tableName) async {
           onProgress?.call('Importing $tableName...');
           _cancel.check();
-          await _restoreRepo.clearTableForRestore(tableName, _cancel.check);
           final knownCols = existingColumns[tableName]!;
           final rows = entry.value as List<dynamic>;
+          if (tableName == PortableBackupRestoreRepo.memoryEventTable) {
+            // Legacy monolithic archives never carried structured semantics.
+            // Refuse the new field before clearing existing event rows.
+            for (final row in rows) {
+              _cancel.check();
+              PortableBackupRestoreRepo.canonicalizeMemoryEventSemantics(
+                Map<String, dynamic>.from(row as Map),
+                allowStructured: false,
+              );
+            }
+          }
+          await _restoreRepo.clearTableForRestore(tableName, _cancel.check);
           Iterable<Map<String, dynamic>> prepareRows() sync* {
             var i = 0;
             for (final row in rows) {

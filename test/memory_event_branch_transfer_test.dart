@@ -9,6 +9,7 @@ import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_consolidation_pack_builder.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_event_registry_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_event_registry_sync_repo.dart';
+import 'package:glaze_flutter/core/models/memory_event_semantics.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
@@ -123,6 +124,22 @@ void main() {
         ],
       );
       final source = await entries(parent.id);
+      final confirmationSource = source['cut']!;
+      final semantics = MemoryEventSemantics.read({
+        'version': 1,
+        'claims': [
+          {
+            'kind': 'subject',
+            'value': 'cut',
+            'quote': confirmationSource.content,
+            'sourceFingerprint': MemoryEventRegistryRepo.sourceFingerprint(
+              confirmationSource.revisions.last,
+              sourceSwipeId: confirmationSource.sourceSwipeId,
+              sourceAgentSwipeId: confirmationSource.sourceAgentSwipeId,
+            ),
+          },
+        ],
+      })!;
       expect(
         await acceptBounded(
           parent.id,
@@ -137,7 +154,13 @@ void main() {
         await acceptBounded(
           parent.id,
           [
-            _event(parent.id, 'confirmation', [source['cut']!], boundary: cut),
+            _event(
+              parent.id,
+              'confirmation',
+              [confirmationSource],
+              boundary: cut,
+              semantics: semantics,
+            ),
           ],
           ['cut'],
           relations: [_link('retained-link', 'confirmation', 'promise')],
@@ -177,6 +200,10 @@ void main() {
       final inheritedConfirmation = inherited['confirmation']!;
       expect(inheritedPromise.id, isNot('promise'));
       expect(inheritedConfirmation.boundaryMessageId, cut.id);
+      expect(
+        inheritedConfirmation.semanticsJson,
+        jsonEncode(semantics.toJson()),
+      );
       expect(
         inherited.values.every(
           (row) => row.sessionId == child.id && row.branchId == child.id,
@@ -230,6 +257,7 @@ void main() {
       // Existing sync payloads carry the branch-local snapshot as ordinary canon.
       final sync = MemoryEventRegistrySyncRepo(db);
       final payload = (await sync.getBySessionId(child.id))!;
+      expect(payload['schemaVersion'], 3);
       expect(await sync.mergeBySessionId(child.id, payload), payload);
 
       // The branch does not follow later writes to its parent's registry, even
@@ -594,6 +622,7 @@ MemoryEventInput _event(
   List<MemoryEntry> entries, {
   ChatMessage? boundary,
   String state = 'open',
+  MemoryEventSemantics? semantics,
 }) => MemoryEventInput(
   id: id,
   sessionId: session,
@@ -601,6 +630,7 @@ MemoryEventInput _event(
   kind: 'promise',
   description: id,
   state: state,
+  semantics: semantics,
   boundaryMessageId: boundary?.id,
   boundarySwipeId: boundary?.swipeId,
   boundaryAgentSwipeId: boundary?.agentSwipeId,

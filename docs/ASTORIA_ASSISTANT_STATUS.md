@@ -41,6 +41,11 @@ catalog (`e388c654`) uses native ordinary/Studio macro and insertion definitions
 Saved syntax or local estimates do not establish historical expansion or provider
 token use.
 
+With both records admitted through Source4, ordinary Send can connect a
+required-tracker batch retry to its exact pre-generation phase (`5c9a4165`).
+The evidence keeps batch retries, transport failures and phase exhaustion
+separate. Verified against retained Studio runtime rows with a fake model transport.
+
 ## Memory and sync evidence
 
 - **Committed — consolidation queue (`7e2bbe2c`).** In `applicationData` →
@@ -57,6 +62,11 @@ token use.
   are exposed. A local event does not establish cloud presence or completeness.
   Both readers were also verified through ordinary Send on synthetic SQLite
   with a fake model transport and application-data read consent.
+- **Memory + Links — structured episode evidence.** The review shows quotes for
+  explicit participants, subjects, witnesses, language and comprehension. After
+  acceptance, prompt assembly rechecks source revisions and uses the verified
+  labels as historical narrator evidence. This does not implement per-character
+  knowledge filtering. Mixed-version sync of structured registries is unsupported.
 - **Committed — Cloud sync local status.** The `applicationData` →
   **Cloud sync local status (no remote verification)** read samples an already
   initialized owner. It returns the selected provider, local connection, operation

@@ -11,9 +11,13 @@ import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_book_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_consolidation_job_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_consolidation_pack_builder.dart';
+import 'package:glaze_flutter/core/db/repositories/memory_event_prompt_annotation_loader.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_event_registry_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_repo.dart';
 import 'package:glaze_flutter/core/llm/aux_llm_client.dart';
+import 'package:glaze_flutter/core/llm/memory_excerpt_selector.dart';
+import 'package:glaze_flutter/core/llm/memory_formatting.dart';
+import 'package:glaze_flutter/core/llm/memory_selector.dart';
 import 'package:glaze_flutter/core/llm/memory_draft_api_source.dart';
 import 'package:glaze_flutter/core/llm/memory_consolidation_batch_planner.dart';
 import 'package:glaze_flutter/core/models/api_config.dart';
@@ -28,6 +32,9 @@ import 'package:glaze_flutter/core/state/db_provider.dart';
 
 const _sessionId = 'batch-consolidation-session';
 const _characterId = 'batch-consolidation-character';
+const _promise =
+    'Mira promised in Elvish to return the brass key. '
+    'Lee witnessed the promise and did not understand the speech.';
 
 const _config = ApiConfig(
   id: 'batch-test-api',
@@ -39,7 +46,7 @@ const _config = ApiConfig(
 
 bool _alwaysCurrent() => true;
 
-/// Deterministic v2 package fixture: one promise and one result event, one
+/// Deterministic v3 package fixture: one promise and one result event, one
 /// `fulfills` link between the two newly proposed events.
 class _Transport {
   int calls = 0;
@@ -62,17 +69,38 @@ class _Transport {
       throw Exception('synthetic transport failure');
     }
     if (responseOverride case final response?) return response;
+    final prompt = messages.last['content']!;
     final ids = RegExp(
       r'"proposedEventIds":\["([^"]+)","([^"]+)"\]',
-    ).firstMatch(messages.last['content']!)!;
+    ).firstMatch(prompt)!;
+    final pack = jsonDecode(prompt.substring(prompt.indexOf('\n') + 1)) as Map;
+    final firstSource = (pack['sources'] as List).first as Map;
+    final claims = jsonEncode({
+      'version': 1,
+      'claims': [
+        for (final (kind, value) in [
+          ('participant', 'Mira'),
+          ('subject', 'brass key'),
+          ('witness', 'Lee'),
+          ('language', 'Elvish'),
+          ('did_not_understand', 'Lee'),
+        ])
+          {
+            'kind': kind,
+            'value': value,
+            'quote': _promise,
+            'sourceFingerprint': firstSource['fingerprint'],
+          },
+      ],
+    });
     return '''
 {
   "contract":"memory_event_consolidation",
-  "version":2,
+  "version":3,
   "outcome":"confirmed",
   "events":[
-    {"eventId":"${ids.group(1)}","kind":"promise","description":"Mira promised to return the brass key.","state":"open","sourceRefs":["entry:batch-entry-1"],"boundary":null},
-    {"eventId":"${ids.group(2)}","kind":"result","description":"Mira returned the brass key.","state":"completed","sourceRefs":["entry:batch-entry-2"],"boundary":null}
+    {"eventId":"${ids.group(1)}","kind":"promise","description":"Mira promised to return the brass key.","state":"open","sourceRefs":["entry:batch-entry-1"],"boundary":null,"semantics":$claims},
+    {"eventId":"${ids.group(2)}","kind":"result","description":"Mira returned the brass key.","state":"completed","sourceRefs":["entry:batch-entry-2"],"boundary":null,"semantics":null}
   ],
   "links":[{"linkId":"batch-link-1","fromEventId":"${ids.group(1)}","toEventId":"${ids.group(2)}","relation":"fulfills"}],
   "unverifiedSourceRefs":[],
@@ -136,9 +164,7 @@ Future<_Harness> _makeHarness({int Function()? clock}) async {
               ChatMessage(
                 id: 'batch-message-$i',
                 role: 'assistant',
-                content: i == 1
-                    ? 'Mira promised to return the brass key.'
-                    : 'Mira returned the brass key.',
+                content: i == 1 ? _promise : 'Mira returned the brass key.',
                 swipeId: 1,
                 agentSwipeId: 2,
                 time: '13.04.2026 · RP_Day 3 · 21:54',
@@ -171,7 +197,7 @@ Future<MemoryBook> _seedBook(
     final messageId = 'batch-message-$i';
     final entryId = 'batch-entry-$i';
     final baseContent = i == 1
-        ? 'Mira promised to return the brass key.'
+        ? _promise
         : (i == 2
               ? 'Mira returned the brass key.'
               : 'Mira noted the brass key again.');
@@ -325,6 +351,7 @@ void main() {
 
     final review = (await harness.batch.loadReview(job.id))!;
     expect(review.response.events, hasLength(2));
+    expect(review.response.events.first.semantics!.claims, hasLength(5));
     expect(review.response.links, hasLength(1));
     expect(review.pack.proposedEventIds, hasLength(2));
 
@@ -337,6 +364,39 @@ void main() {
     );
     expect(await harness.eventCount(), 2);
     expect(await harness.linkCount(), 1);
+    final history =
+        (await harness.container.read(chatRepoProvider).getById(_sessionId))!
+            .messages;
+    final persistedBook = (await harness.repo.getBySessionId(_sessionId))!;
+    final annotations = await MemoryEventPromptAnnotationLoader(harness.db)
+        .load(
+          sessionId: _sessionId,
+          branchId: _sessionId,
+          entries: persistedBook.entries,
+          history: history,
+        );
+    expect(annotations, contains('batch-entry-1'));
+    final annotation = annotations['batch-entry-1']!.single;
+    final workerCopy = MemoryEventPromptAnnotation.fromJson(
+      annotation.toJson(),
+    );
+    final prompt = formatMemoryItems([
+      MemoryInjectionItem(
+        entry: book.entries.first,
+        text: 'Source excerpt',
+        excerpt: false,
+        tokenCost: 2,
+        originalTokenCost: 2,
+        eventAnnotations: [workerCopy],
+      ),
+    ], includeContextHeader: true);
+    expect(prompt, contains('"participant":["Mira"]'));
+    expect(prompt, contains('"subject":["brass key"]'));
+    expect(prompt, contains('"witness":["Lee"]'));
+    expect(prompt, contains('"language":["Elvish"]'));
+    expect(prompt, contains('"did_not_understand":["Lee"]'));
+    expect(prompt, isNot(contains('"understood"')));
+    expect(prompt, contains('Missing facts are unknown'));
     expect(
       (await harness.db.select(harness.db.memoryEventRows).get()).every(
         (event) => event.forkEvidenceJson != null,

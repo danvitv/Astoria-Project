@@ -1,9 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/database_restore_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/support_repo.dart';
+import 'package:glaze_flutter/core/services/database_snapshot_service.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'database_restore_core_fixture.dart';
@@ -11,6 +13,112 @@ import 'restore_test_environment.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final version in [148, 149]) {
+    restoreCoreTest(
+      'Native restore accepts snapshot of migrated v$version',
+      'DELETE',
+      (f) async {
+        final destination = File('${f.directory.path}\\migrated-snapshot.db');
+        var raw = f.open(f.candidate);
+        try {
+          raw.execute(
+            'ALTER TABLE memory_event_rows DROP COLUMN semantics_json',
+          );
+          if (version == 148) {
+            for (final table in [
+              'memory_event_rows',
+              'memory_event_link_rows',
+            ]) {
+              raw.execute('ALTER TABLE $table DROP COLUMN fork_evidence_json');
+            }
+          }
+          raw.execute('PRAGMA user_version = $version');
+          raw.execute('''
+            INSERT INTO memory_event_rows
+              (id, session_id, branch_id, kind, description, state, accepted_at,
+               created_at)
+            VALUES ('event', 'core-chat', 'core-chat', 'promise', 'A promise',
+                    'open', 1, 1)
+          ''');
+          raw.execute('''
+            INSERT INTO memory_event_link_rows
+              (id, session_id, branch_id, from_event_id, to_event_id, relation, accepted_at)
+            VALUES ('link', 'core-chat', 'core-chat', 'event', 'other', 'continues', 1)
+          ''');
+          if (version == 149) {
+            raw.execute(
+              "UPDATE memory_event_rows SET fork_evidence_json = '{}'",
+            );
+          }
+          // ALTER touches SQLite's temp schema. Open the file on a fresh
+          // native handle, as a real launch would, before Drift migrates it.
+          f.closeRaw(raw);
+          raw = f.open(f.candidate);
+          final app = AppDatabase.openedNative(
+            raw,
+            closeUnderlyingOnClose: false,
+          );
+          try {
+            final event = await app.select(app.memoryEventRows).getSingle();
+            expect(event.semanticsJson, isNull);
+            expect(raw.select('PRAGMA user_version').single.values.single, 150);
+            expect(
+              raw.select('PRAGMA table_xinfo(memory_event_rows)').last['name'],
+              'semantics_json',
+            );
+            final native = app.nativeDataSourceIdentity!
+                .ownerForApprovedLocalFile(
+                  destinationPath: destination.path,
+                  isOriginalOwnerCurrent: () => !app.isClosing,
+                );
+            expect(native, isNotNull);
+            final snapshots = DatabaseSnapshotService(native: native!);
+            try {
+              final saved = await snapshots.create(
+                control: DatabaseSnapshotControl(isCurrent: () => true),
+              );
+              expect(
+                saved.status,
+                DatabaseSnapshotStatus.verified,
+                reason: 'Native identity boundary: ${native.identityFailure}',
+              );
+            } finally {
+              await snapshots.close();
+            }
+          } finally {
+            await app.close();
+          }
+          final repo = DatabaseRestoreRepo(
+            owner: NativeDatabaseRestoreOwner.acquire(
+              target: f.target,
+              candidate: destination,
+              payloadCipher: f.cipher,
+            ),
+          );
+          try {
+            final result = await repo.restore(
+              repo.confirm(await repo.prepare()),
+            );
+            expect(result.code, DatabaseRestoreCode.accepted);
+            final db = result.accepted!.database;
+            final restored = await db.select(db.memoryEventRows).getSingle();
+            expect(restored.id, 'event');
+            expect(restored.description, 'A promise');
+            expect(restored.forkEvidenceJson, version == 149 ? '{}' : null);
+            expect(restored.semanticsJson, isNull);
+            final link = await db.select(db.memoryEventLinkRows).getSingle();
+            expect(link.id, 'link');
+            expect(link.forkEvidenceJson, isNull);
+          } finally {
+            await repo.close();
+          }
+        } finally {
+          f.closeRaw(raw);
+          if (destination.existsSync()) destination.deleteSync();
+        }
+      },
+    );
+  }
   restoreCoreTest(
     'Restore core failed originals release never reports deleted original as retained',
     'DELETE',

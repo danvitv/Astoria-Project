@@ -12,6 +12,8 @@ import 'backup_secrets.dart';
 
 /// Runs entirely in a backup isolate. No platform channels or UI state.
 final class BackupArchiveWriter {
+  static const structuredMemorySchemaVersion = 16;
+
   BackupArchiveWriter(this._repo, this._reconciliation, AppDatabase db)
     : _manifests = LorebookManifestStorage(db);
 
@@ -40,20 +42,29 @@ final class BackupArchiveWriter {
     final encoder = ZipFileEncoder();
     try {
       encoder.create(output.path);
+      var archiveSchemaVersion = schemaVersion;
+      for (final table in tableNames) {
+        final staged = File(p.join(staging.path, '$table.jsonl'));
+        final hasStructuredMemory = await _writeTable(
+          table,
+          staged,
+          includeApiKeys: includeApiKeys,
+        );
+        if (hasStructuredMemory &&
+            archiveSchemaVersion < structuredMemorySchemaVersion) {
+          archiveSchemaVersion = structuredMemorySchemaVersion;
+        }
+        await _addTable(encoder, staged, 'tables/$table.jsonl');
+      }
       _addJson(encoder, 'manifest.json', {
         '_isGlazeBackup': true,
-        '_glazeVersion': schemaVersion,
+        '_glazeVersion': archiveSchemaVersion,
         '_source': 'flutter',
-        'schemaVersion': schemaVersion,
+        'schemaVersion': archiveSchemaVersion,
         'exportedAt': now.toIso8601String(),
         'tables': tableNames,
         BackupSecrets.manifestFlag: includeApiKeys,
       });
-      for (final table in tableNames) {
-        final staged = File(p.join(staging.path, '$table.jsonl'));
-        await _writeTable(table, staged, includeApiKeys: includeApiKeys);
-        await _addTable(encoder, staged, 'tables/$table.jsonl');
-      }
       _addJson(
         encoder,
         'preferences.json',
@@ -95,23 +106,27 @@ final class BackupArchiveWriter {
   void _addJson(ZipFileEncoder encoder, String name, Object data) => encoder
       .addArchiveFile(ArchiveFile.bytes(name, utf8.encode(jsonEncode(data))));
 
-  Future<void> _writeTable(
+  Future<bool> _writeTable(
     String table,
     File output, {
     required bool includeApiKeys,
   }) async {
     final file = output.openSync(mode: FileMode.write);
+    var hasStructuredMemory = false;
     try {
       final sink = _BackupFileSink(file);
       await for (final rows in _repo.pages(table)) {
         for (final row in rows) {
+          if (table == 'memory_event_rows' && row['semantics_json'] != null) {
+            hasStructuredMemory = true;
+          }
           // The backup carries logical rows: a reader of an older app, or of
           // a database without the snapshots, must not depend on this one.
           final wireRow = switch (table) {
-            'ledger_reconciliation_effects' =>
-              await _readReconciliationEffect(row['run_id'] as String),
-            'lorebook_use_manifests' ||
-            'lorebook_use_manifest_entries' =>
+            'ledger_reconciliation_effects' => await _readReconciliationEffect(
+              row['run_id'] as String,
+            ),
+            'lorebook_use_manifests' || 'lorebook_use_manifest_entries' =>
               await _manifests.logicalRawRow(table, row),
             _ => row,
           };
@@ -129,6 +144,7 @@ final class BackupArchiveWriter {
     } finally {
       file.closeSync();
     }
+    return hasStructuredMemory;
   }
 
   Future<Map<String, dynamic>> _readReconciliationEffect(String runId) async {

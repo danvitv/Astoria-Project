@@ -133,7 +133,7 @@ final class _Harness {
       ).firstMatch(prompt)!.group(1)!;
       return jsonEncode({
         'contract': 'memory_event_consolidation',
-        'version': 2,
+        'version': 3,
         'outcome': 'confirmed',
         'events': [
           {
@@ -143,6 +143,7 @@ final class _Harness {
             'state': 'completed',
             'sourceRefs': [sourceRef],
             'boundary': null,
+            'semantics': null,
           },
         ],
         'links': <Object>[],

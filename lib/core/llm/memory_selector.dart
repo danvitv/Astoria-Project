@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../models/memory_book.dart';
+import '../models/memory_event_semantics.dart';
 import '../models/memory_graph.dart';
 import 'memory_salience_scorer.dart';
 import 'tokenizer.dart';
@@ -18,6 +19,7 @@ class MemoryEventPromptAnnotation {
   /// event's first source message that carries one. Null when no source
   /// message carries a clock: the prompt then must not invent one.
   final String? sceneTime;
+  final MemoryEventSemantics? semantics;
 
   const MemoryEventPromptAnnotation({
     required this.eventId,
@@ -26,6 +28,7 @@ class MemoryEventPromptAnnotation {
     required this.state,
     required this.relation,
     this.sceneTime,
+    this.semantics,
   });
 
   Map<String, dynamic> toJson() => {
@@ -35,6 +38,7 @@ class MemoryEventPromptAnnotation {
     'state': state,
     'relation': relation,
     if (sceneTime != null) 'sceneTime': sceneTime,
+    if (semantics != null) 'semantics': semantics!.toJson(),
   };
 
   factory MemoryEventPromptAnnotation.fromJson(Map<String, dynamic> json) =>
@@ -45,6 +49,7 @@ class MemoryEventPromptAnnotation {
         state: json['state'] as String? ?? '',
         relation: json['relation'] as String? ?? '',
         sceneTime: json['sceneTime'] as String?,
+        semantics: MemoryEventSemantics.read(json['semantics']),
       );
 }
 

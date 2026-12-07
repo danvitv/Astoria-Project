@@ -153,7 +153,7 @@ Future<void> _assertCurrentSchema(
   AppDatabase db,
   Map<String, String> expected,
 ) async {
-  expect(db.schemaVersion, 149);
+  expect(db.schemaVersion, 150);
   expect(db.allTables, hasLength(77));
   expect(
     (await db.customSelect('PRAGMA user_version').getSingle()).read<int>(

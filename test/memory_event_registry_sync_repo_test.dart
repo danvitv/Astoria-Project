@@ -85,6 +85,48 @@ void main() {
   });
 
   test(
+    'structured evidence negotiates sync and survives legacy collisions',
+    () async {
+      final payload = _payload('event');
+      (payload['events'] as List).single['semanticsJson'] = jsonEncode({
+        'version': 1,
+        'claims': [
+          {
+            'kind': 'witness',
+            'value': 'Ari',
+            'sourceFingerprint': 'a' * 64,
+            'quote': 'Ari witnessed the event.',
+          },
+        ],
+      });
+      await expectLater(
+        sourceSync.mergeBySessionId('session', payload),
+        throwsFormatException,
+      );
+      payload['schemaVersion'] = 3;
+      final structured = await sourceSync.mergeBySessionId('session', payload);
+      expect(structured['schemaVersion'], 3);
+      expect(
+        await targetSync.mergeBySessionId('session', structured),
+        structured,
+      );
+
+      final merged = await targetSync.mergeBySessionId(
+        'session',
+        _payload('event'),
+      );
+      expect(merged['schemaVersion'], 3);
+      final events = (merged['events'] as List).cast<Map<String, dynamic>>();
+      expect(events, hasLength(2));
+      expect(
+        events.where((event) => event['semanticsJson'] != null),
+        hasLength(1),
+      );
+      expect(await targetSync.mergeBySessionId('session', merged), merged);
+    },
+  );
+
+  test(
     'schema v1 proof omission loses lineage without restoring it on merge',
     () async {
       final withProof = _payload('event', extraEvents: [_event('anchor')]);

@@ -109,7 +109,7 @@ void main() {
       final db = _memoryDb();
       addTearDown(db.close);
       final entities = await _integrityEntities(db);
-      expect(db.schemaVersion, 149);
+      expect(db.schemaVersion, 150);
       expect(db.allTables, hasLength(77));
       expect(
         entities.keys,
@@ -158,6 +158,30 @@ void main() {
       expect(link.forkEvidenceJson, isNull);
     },
   );
+
+  test('v149 accepted registry gains semantics without changing facts', () async {
+    final dir = _fixtureDirectory('astoria_v150_');
+    final file = File('${dir.path}/fixture.db');
+    addTearDown(() => dir.delete(recursive: true));
+    final old = AppDatabase.forTesting(NativeDatabase(file));
+    await old.customSelect('SELECT 1').get();
+    await old.customStatement(
+      'ALTER TABLE memory_event_rows DROP COLUMN semantics_json',
+    );
+    await old.customStatement(
+      "INSERT INTO memory_event_rows (id, session_id, branch_id, kind, description, state, accepted_at, created_at, fork_evidence_json) VALUES ('event', 'chat', 'chat', 'promise', 'A promise', 'open', 1, 1, '{}')",
+    );
+    await old.customStatement('PRAGMA user_version = 149');
+    await old.close();
+
+    final upgraded = AppDatabase.forTesting(NativeDatabase(file));
+    addTearDown(upgraded.close);
+    final event = await upgraded.select(upgraded.memoryEventRows).getSingle();
+    expect(event.id, 'event');
+    expect(event.description, 'A promise');
+    expect(event.forkEvidenceJson, '{}');
+    expect(event.semanticsJson, isNull);
+  });
 
   for (final version in [88, 89, 92, 135]) {
     test('realistic v$version upgrades to fresh index/trigger parity', () async {
