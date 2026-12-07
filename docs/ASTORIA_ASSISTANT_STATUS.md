@@ -97,7 +97,11 @@ separate. Verified against retained Studio runtime rows with a fake model transp
   separates retrieval, ranking, packing and the actual local Recall block. Recorded
   ranking facts distinguish lexical-only addition of the preceding assistant reply,
   overlap via Russian normalization, and provisional lexical admissions below the
-  semantic cutoff. They do not explain why a particular excerpt was included.
+  semantic cutoff. Per-fragment records can now explain local packing decisions
+  for up to 24 candidates per run, prioritizing packed fragments and reporting
+  omitted coverage. Exact positions in optional captured text are available only
+  when the assembled block matches the sanitized capture. These records do not
+  explain why retrieval ranked a particular excerpt or prove provider receipt.
   Under existing read consent, **Raw Recall evidence and captured text** can quote
   a non-truncated sanitized block only with an exact session/run/call/attempt and
   recorded position. The device-local **Settings → Advanced → Save Raw Recall text**

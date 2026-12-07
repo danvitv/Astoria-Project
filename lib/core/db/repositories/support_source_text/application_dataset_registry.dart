@@ -405,6 +405,12 @@ const _applicationDatasets = [
           '_capturedRecallText': _diagnosticRecallText,
           '_captureProtocol':
               '(SELECT c.protocol FROM llm_request_capture_rows c WHERE c.rowid=$_diagnosticRequestRow)',
+          '_captureExactRecallIndex': '''(SELECT CASE
+            WHEN c.truncated=0 AND octet_length(c.event_json)<=1048576
+              AND json_valid(c.event_json) THEN
+              CASE WHEN json_type(c.event_json,'\$.exactRecallMessageIndex')='integer'
+                THEN json_extract(c.event_json,'\$.exactRecallMessageIndex') END
+            END FROM llm_request_capture_rows c WHERE c.rowid=$_diagnosticRequestRow)''',
         },
       ),
       _ApplicationTable(

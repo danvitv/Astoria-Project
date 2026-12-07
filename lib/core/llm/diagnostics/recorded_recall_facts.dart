@@ -1,4 +1,5 @@
 import '../message_recall_result.dart';
+import 'recorded_recall_fragment_decisions.dart';
 
 /// Counts only. Never copies the search query, source text, IDs or scores.
 abstract final class RecordedRecallFacts {
@@ -7,6 +8,7 @@ abstract final class RecordedRecallFacts {
     'lexicalAdmissionsBelowThreshold',
   };
   static const _rankingFields = {'lexicalAntecedentAdded', ..._rankingCounts};
+  static const _optionalFields = {'fragmentDecisions', ..._rankingFields};
   static const _packingReasons = {
     'success',
     'legacyContent',
@@ -25,6 +27,7 @@ abstract final class RecordedRecallFacts {
     required String? originalBlock,
     required String? finalBlock,
     required int? requestMessageIndex,
+    Map<String, Object?>? fragmentDecisions,
   }) {
     final retrieval = recall is Map ? recall : const <String, Object?>{};
     final rawCounters = retrieval['counters'];
@@ -45,6 +48,7 @@ abstract final class RecordedRecallFacts {
       'alreadyVisibleExcluded': packing['visibleRejected'],
       'duplicatesExcluded': packing['duplicates'],
       'selectedBeforeTransforms': selected is List ? selected.length : null,
+      'fragmentDecisions': ?fragmentDecisions,
       'requestMessageIndex': finalBlock == null || finalBlock.trim().isEmpty
           ? null
           : requestMessageIndex,
@@ -59,7 +63,7 @@ abstract final class RecordedRecallFacts {
   static Map<String, Object?>? validate(Object? value) {
     if (value is! Map<String, Object?>) return null;
     final baseLength = value.keys
-        .where((key) => !_rankingFields.contains(key))
+        .where((key) => !_optionalFields.contains(key))
         .length;
     if ((baseLength != 8 && baseLength != 9) ||
         (value.containsKey('lexicalAntecedentAdded') &&
@@ -112,7 +116,17 @@ abstract final class RecordedRecallFacts {
             block != 'absent')) {
       return null;
     }
-    return Map<String, Object?>.unmodifiable(value);
+    final fragmentDecisions = RecordedRecallFragmentDecisions.validate(
+      value['fragmentDecisions'],
+      candidateCount: candidates,
+      packedCount: selected,
+      packingOutcome: packing as String,
+    );
+    return Map<String, Object?>.unmodifiable({
+      for (final entry in value.entries)
+        if (entry.key != 'fragmentDecisions') entry.key: entry.value,
+      'fragmentDecisions': ?fragmentDecisions,
+    });
   }
 
   static bool _count(Object? value) =>

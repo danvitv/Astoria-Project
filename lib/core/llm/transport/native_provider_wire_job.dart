@@ -299,6 +299,7 @@ final class _NativeWireJob {
         context: context,
         text: fragment.text,
         index: fragment.index,
+        exactAssembledText: request.exactRecallCaptureText,
         redactor: redactor(),
         isAllowed: allowed,
       );

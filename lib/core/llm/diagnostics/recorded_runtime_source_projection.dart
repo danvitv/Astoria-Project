@@ -30,6 +30,8 @@ abstract final class RecordedRuntimeSourceProjection {
       if (value is! Map<String, Object?>) return null;
       final result = <String, Object?>{};
       for (final entry in value.entries) {
+        // Raw Recall has its own bounded projection and exact capture join.
+        if (entry.key == 'fragmentDecisions') continue;
         final key = _safeKeys[entry.key] ?? entry.key;
         if (SecretRedactor.isSecretField(key) || result.containsKey(key)) {
           return null;

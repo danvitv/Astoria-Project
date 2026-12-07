@@ -251,8 +251,8 @@ abstract final class StudioRuntimeCallFacts {
         utf8.encode(raw).length > maxPayloadBytes) {
       return null;
     }
-    // The native contract is exactly two object levels and has no arrays.
-    // Bound structure BEFORE decoding or re-encoding an adversarial saved unit.
+    // Two object levels outside the optional ordinary Recall extension. Bound
+    // the whole unit before decoding, then enforce the narrow structure below.
     var depth = 0;
     var quoted = false, escaped = false;
     for (final code in raw.codeUnits) {
@@ -266,24 +266,24 @@ abstract final class StudioRuntimeCallFacts {
         }
       } else if (code == 34) {
         quoted = true;
-      } else if (code == 123) {
-        if (++depth > 2) return null;
-      } else if (code == 125) {
+      } else if (code == 123 || code == 91) {
+        if (++depth > 5) return null;
+      } else if (code == 125 || code == 93) {
         if (--depth < 0) return null;
-      } else if (code == 91 || code == 93) {
-        return null;
       }
     }
     if (depth != 0 || quoted) return null;
     try {
       final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, Object?> || !_savedShape(decoded)) {
+        return null;
+      }
       // The native sink writes canonical jsonEncode output. Duplicate keys,
       // alternate escaped keys and partial/truncated units are not that output.
       if (jsonEncode(decoded) != raw) return null;
       // The transport event wraps typed facts with its own attempt timing.
-      if (decoded is Map<String, Object?> &&
-          (decoded.containsKey('startedAtMs') ||
-              decoded.containsKey('elapsedMs'))) {
+      if (decoded.containsKey('startedAtMs') ||
+          decoded.containsKey('elapsedMs')) {
         final started = decoded['startedAtMs'];
         final elapsed = decoded['elapsedMs'];
         if (started is! int || started < 0 || elapsed is! int || elapsed < 0) {
@@ -299,6 +299,24 @@ abstract final class StudioRuntimeCallFacts {
     } catch (_) {
       return null;
     }
+  }
+
+  static bool _savedShape(Map<String, Object?> value) {
+    for (final entry in value.entries) {
+      final child = entry.value;
+      if (child is List) return false;
+      if (child is! Map) continue;
+      for (final leaf in child.entries) {
+        if (entry.key == 'recallPacking' &&
+            value[versionKey] == 5 &&
+            leaf.key == 'fragmentDecisions') {
+          // The finite extension has its own field and row validator.
+          continue;
+        }
+        if (leaf.value is Map || leaf.value is List) return false;
+      }
+    }
+    return true;
   }
 
   static Map<String, Object?>? validate(Object? value) {

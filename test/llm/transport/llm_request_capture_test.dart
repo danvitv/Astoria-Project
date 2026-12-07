@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glaze_flutter/core/credentials/secret_redactor.dart';
 import 'package:glaze_flutter/core/llm/converters/prompt_post_processing.dart';
 import 'package:glaze_flutter/core/llm/transport/chat_transport.dart';
 import 'package:glaze_flutter/core/llm/transport/chat_transport_request.dart';
@@ -64,7 +65,56 @@ ChatTransportRequest _request({Object? content = 'hello'}) =>
 void main() {
   tearDown(() {
     LlmRequestCapture.sink = null;
+    LlmRequestCapture.redactor = null;
     LlmRequestDump.enabled = false;
+  });
+
+  test('capture position attests equal input and stored text only', () {
+    const original = 'Recorded historical evidence.';
+    final altered =
+        'An API key was here: https://example.test/?token=secret-value';
+    final redactor = SecretRedactor();
+    final sink = _RecordingSink();
+    LlmRequestCapture.sink = sink;
+    const context = LlmCaptureContext(stage: 'main', attempt: 1);
+    for (final (sent, assembled, exact) in [
+      (original, original, true),
+      (original, 'Different assembled text', false),
+      (altered, altered, false),
+    ]) {
+      final request = ChatTransportRequest(
+        endpoint: 'https://example.test/v1',
+        apiKey: '',
+        model: 'model',
+        messages: [
+          {'role': 'system', 'content': sent},
+        ],
+        maxTokens: 20,
+        temperature: .2,
+        topP: 1,
+        nativeRecallCaptureIndex: 0,
+        exactRecallCaptureText: assembled,
+        captureContext: context,
+      );
+      final capture = LlmRequestCapture.build(request);
+      expect(capture.toJson()['exactRecallMessageIndex'], exact ? 0 : null);
+      LlmRequestCapture.recordProtectedRecall(
+        context: context,
+        text: sent,
+        index: 0,
+        redactor: redactor,
+        isAllowed: () => true,
+        exactAssembledText: assembled,
+      );
+      final protected = sink.events.last.toJson();
+      expect(protected['exactRecallMessageIndex'], exact ? 0 : null);
+      if (sent == original) {
+        expect(protected['recallText'], original);
+      } else {
+        expect(protected['recallText'], isNot(contains('secret-value')));
+      }
+    }
+    expect(sink.events, hasLength(3));
   });
 
   test('captures one sanitized event and never includes credentials', () async {

@@ -75,6 +75,7 @@ class LlmRequestCapture {
     required int index,
     required SecretRedactor redactor,
     required bool Function() isAllowed,
+    String? exactAssembledText,
   }) {
     const maxBytes = 32768;
     if (!hasSink ||
@@ -111,6 +112,8 @@ class LlmRequestCapture {
           'protectedRecallCaptureVersion': 1,
           'recallMessageIndex': index,
           'recallText': safeText,
+          if (safeText == text && text == exactAssembledText)
+            'exactRecallMessageIndex': index,
         }),
         truncated: false,
       ),
@@ -127,12 +130,33 @@ class LlmRequestCapture {
         ? null
         : sanitizer.redactText(protocol);
     final safeContext = _sanitizeContext(request.captureContext, sanitizer);
+    final index = request.nativeRecallCaptureIndex;
+    final expected = request.exactRecallCaptureText;
+    final messages = sanitized.request['messages'];
+    final exactRecall =
+        !sanitizer.truncated &&
+        index != null &&
+        index >= 0 &&
+        index < request.messages.length &&
+        expected != null &&
+        request.messages[index]['role'] == 'system' &&
+        request.messages[index]['content'] == expected &&
+        messages is List &&
+        index < messages.length &&
+        messages[index] is Map &&
+        messages[index]['role'] == 'system' &&
+        messages[index]['content'] == expected;
     return LlmRequestCaptureEvent(
       sequence: _sequence++,
       createdAt: DateTime.now().toUtc(),
       protocol: safeProtocol,
       context: safeContext,
-      request: sanitized.request,
+      request: exactRecall
+          ? Map.unmodifiable({
+              ...sanitized.request,
+              'exactRecallMessageIndex': index,
+            })
+          : sanitized.request,
       truncated: sanitizer.truncated,
     );
   }

@@ -118,6 +118,8 @@ class ChatTransportRequest {
   // into a credential-bearing request.
   final int? nativeRecallCaptureIndex;
   final bool Function()? nativeRecallCaptureAllowed;
+  // Only used for equality checks before stamping local capture evidence.
+  final String? exactRecallCaptureText;
 
   /// Runtime-only finite completion observation. Never serialized into a
   /// provider request or persisted directly.
@@ -180,6 +182,7 @@ class ChatTransportRequest {
     this.captureContext,
     this.nativeRecallCaptureIndex,
     this.nativeRecallCaptureAllowed,
+    this.exactRecallCaptureText,
     this.completionMetadataSink,
   });
 
@@ -200,6 +203,7 @@ class ChatTransportRequest {
     LlmCaptureContext? captureContext,
     int? nativeRecallCaptureIndex,
     bool Function()? nativeRecallCaptureAllowed,
+    String? exactRecallCaptureText,
     SavedConnectionAuth? savedConnectionAuth,
     bool Function()? nativeSourceIsCurrent,
     void Function(ChatTransportCompletionMetadata metadata)?
@@ -246,6 +250,7 @@ class ChatTransportRequest {
     captureContext: captureContext,
     nativeRecallCaptureIndex: nativeRecallCaptureIndex,
     nativeRecallCaptureAllowed: nativeRecallCaptureAllowed,
+    exactRecallCaptureText: exactRecallCaptureText,
     completionMetadataSink: completionMetadataSink,
   );
 

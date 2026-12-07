@@ -90,8 +90,10 @@ and [cloud sync payloads](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-m
 Participant and witness semantics, bounded additional source reads, and accepted
 event revision history remain separate consolidation slices.
 
-Remaining Recall scope includes excerpt-level ranking evidence if needed, other
-Studio agent lanes and provider/device verification. Never reconstruct missing
+Ordinary preset-based Send records bounded per-fragment packing decisions. The
+reader links packed fragments to exact positions only in an unchanged, opted-in
+capture. Retrieval-stage decisions for individual excerpts, other Studio agent
+lanes and provider/device verification remain open. Never reconstruct missing
 historical data from current settings. The Studio Main Writer routing counts do
 not extend ordinary captured-text access to Studio requests.
 

@@ -29,6 +29,7 @@ import '../../../core/llm/prompt/prompt_result.dart';
 import '../../../core/llm/context_calculator.dart';
 import '../../../core/llm/context_budget_guard.dart';
 import '../../../core/llm/diagnostics/generation_runtime_call_facts.dart';
+import '../../../core/llm/diagnostics/recorded_recall_fragment_decisions.dart';
 import '../../../core/llm/converters/prompt_post_processing.dart';
 import '../../../core/state/native_recall_capture_provider.dart';
 import '../../../core/llm/stream_accumulator.dart';
@@ -423,9 +424,15 @@ class StreamGenerationService {
         throw StateError('chat_context_budget_exceeded'.tr());
       }
       final nativeSource = _nativeSource;
-      final assembledRecall = studioConfig == null
+      final promptRecallFacts = studioConfig == null
           ? promptResult.recordedRecallFacts
           : null;
+      final assembledRecall =
+          promptRecallFacts == null ||
+              (ordinarySend && finalPayload.preset != null)
+          ? promptRecallFacts
+          : (Map<String, Object?>.of(promptRecallFacts)
+              ..remove('fragmentDecisions'));
       final recallIndex = assembledRecall?['requestMessageIndex'] as int?;
       if (nativeSource?.savedConnectionAuth != null && recallIndex != null) {
         try {
@@ -1074,6 +1081,19 @@ class StreamGenerationService {
         userName: inputs.persona?.name ?? 'User',
         captureContext: captureContext,
         nativeRecallCaptureIndex: recallIndex,
+        exactRecallCaptureText:
+            recallIndex != null &&
+                assembledRecall?['fragmentDecisions'] != null &&
+                assembledRecall?['assembledBlock'] == 'present_unchanged' &&
+                PromptPostProcessing.normalize(
+                      apiConfig.promptPostProcessing,
+                    ) ==
+                    PromptPostProcessing.none
+            ? promptResult.messages
+                  .where((message) => message.isInjectedRawRecall)
+                  .singleOrNull
+                  ?.content
+            : null,
         nativeRecallCaptureAllowed: nativeSource == null
             ? null
             : () =>
@@ -1085,12 +1105,32 @@ class StreamGenerationService {
           GenerationRuntimeCallFacts.constructedRequest(request);
       // The logging transport sees the post-processed messages. Merge and
       // role-conversion modes can invalidate the original absolute position.
-      final recallPackingFacts =
-          assembledRecall == null ||
-              PromptPostProcessing.normalize(request.promptPostProcessing) ==
-                  PromptPostProcessing.none
-          ? assembledRecall
-          : <String, Object?>{...assembledRecall, 'requestMessageIndex': null};
+      final exactRecallText = request.exactRecallCaptureText;
+      final fragmentDecisions = assembledRecall?['fragmentDecisions'];
+      var recallPackingFacts = assembledRecall;
+      if (assembledRecall != null) {
+        if (PromptPostProcessing.normalize(request.promptPostProcessing) !=
+            PromptPostProcessing.none) {
+          recallPackingFacts = {
+            ...assembledRecall,
+            'requestMessageIndex': null,
+          };
+        } else if (exactRecallText != null &&
+            exactRecallText.length <= 32768 &&
+            fragmentDecisions is Map<String, Object?> &&
+            _ref.read(nativeRecallCaptureProvider).asData?.value == true) {
+          recallPackingFacts = {
+            ...assembledRecall,
+            'fragmentDecisions': {
+              ...fragmentDecisions,
+              RecordedRecallFragmentDecisions.captureDigestField:
+                  RecordedRecallFragmentDecisions.captureDigest(
+                    exactRecallText,
+                  ),
+            },
+          };
+        }
+      }
       final contextPlanningFacts = studioConfig == null
           ? GenerationRuntimeCallFacts.contextPlanning(
               breakdown: promptResult.breakdown,

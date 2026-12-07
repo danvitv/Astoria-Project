@@ -1,11 +1,207 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:glaze_flutter/core/llm/diagnostics/generation_runtime_call_facts.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/recorded_recall_facts.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/recorded_recall_fragment_decisions.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/recorded_runtime_source_projection.dart';
 import 'package:glaze_flutter/core/llm/prompt/recalled_message_chunk.dart';
 import 'package:glaze_flutter/core/llm/prompt/recalled_messages_resolver.dart';
 import 'package:glaze_flutter/core/llm/tokenizer.dart';
+import 'package:glaze_flutter/core/llm/transport/chat_transport_request.dart';
 
 void main() {
   const resolver = RecalledMessagesResolver();
+
+  Map<String, Object?> record(
+    RecalledMessagesResolution result, {
+    String? finalBlock,
+  }) => RecordedRecallFacts.fromPacking(
+    recall: null,
+    packing: result.diagnostics,
+    fragmentDecisions: {
+      ...result.fragmentDecisions,
+      if (result.content case final block?)
+        RecordedRecallFragmentDecisions.captureDigestField:
+            RecordedRecallFragmentDecisions.captureDigest(block),
+    },
+    originalBlock: result.content,
+    finalBlock: finalBlock ?? result.content,
+    requestMessageIndex: result.content == null ? null : 1,
+  )!;
+
+  test('records real packing decisions and exact UTF-16 capture ranges', () {
+    final result = resolver.resolveWithDiagnostics(
+      chunks: const [
+        RecalledMessageChunk(
+          text: 'hidden by private-id',
+          messageIds: ['private-id'],
+        ),
+        RecalledMessageChunk(text: '  '),
+        RecalledMessageChunk(
+          text: '  🐈 first\n---\nrepeat  ',
+          messageIds: ['group-a'],
+          score: 3,
+        ),
+        RecalledMessageChunk(
+          text: 'an alias header',
+          rawText: '🐈 first --- repeat',
+          score: 2,
+        ),
+        RecalledMessageChunk(
+          text: 'second',
+          messageIds: ['group-a'],
+          score: 1.5,
+        ),
+        RecalledMessageChunk(
+          text: 'crossing from a different group',
+          messageIds: ['group-b'],
+          score: 1,
+        ),
+      ],
+      visibleMessageIds: const {'private-id'},
+      maxTokens: 10,
+      tokenCounter: (block) => block.contains('crossing') ? 13 : 7,
+    );
+    final saved = jsonEncode(record(result));
+    expect(saved, isNot(contains('private-id')));
+    expect(saved, isNot(contains('first')));
+    expect(saved, isNot(contains('group-a')));
+    final facts = (jsonDecode(saved) as Map).cast<String, Object?>();
+    final projection = RecordedRecallFragmentDecisions.project(
+      facts,
+      capturedBlockIsExact: true,
+      capturedText: result.content,
+    )!;
+    final rows = (projection['fragments'] as List).cast<Map<String, Object?>>();
+    expect(rows.map((row) => row['candidatePosition']), [1, 2, 3, 4, 5, 6]);
+    expect(rows.map((row) => row['packingDecision']), [
+      'already_visible',
+      'empty_text',
+      'packed',
+      'duplicate_text',
+      'budget_stopped',
+      'packed',
+    ]);
+    expect(rows[2]['packedPosition'], 1);
+    expect(rows[5]['packedPosition'], 2);
+    expect(rows[5]['estimatedBlockUnits'], 13);
+    expect(
+      result.content!.substring(
+        rows[2]['captureStart'] as int,
+        rows[2]['captureEnd'] as int,
+      ),
+      '🐈 first\n---\nrepeat',
+    );
+    expect(
+      result.content!.substring(
+        rows[5]['captureStart'] as int,
+        rows[5]['captureEnd'] as int,
+      ),
+      'crossing from a different group',
+    );
+    expect(jsonEncode(projection), isNot(contains('blockStart')));
+    expect(jsonEncode(projection), isNot(contains('captureBlockDigest')));
+
+    for (final (packing, exact, displayed) in [
+      (facts, false, result.content),
+      (facts, true, 'too short'),
+      (facts, true, result.content!.replaceFirst('repeat', 'REPEAT')),
+      (record(result, finalBlock: 'transformed'), true, result.content),
+      ({...facts, 'requestMessageIndex': null}, true, result.content),
+    ]) {
+      final unpositioned = RecordedRecallFragmentDecisions.project(
+        packing,
+        capturedBlockIsExact: exact,
+        capturedText: displayed,
+      );
+      expect(unpositioned, isNotNull);
+      expect(jsonEncode(unpositioned), isNot(contains('captureStart')));
+    }
+  });
+
+  test('bounds the saved pool and drops malformed extensions only', () {
+    final result = resolver.resolveWithDiagnostics(
+      chunks: List.generate(
+        50,
+        (index) => RecalledMessageChunk(text: 'text $index'),
+      ),
+      visibleMessageIds: const {},
+      topK: 1,
+      tokenCounter: (_) => 1,
+    );
+    final facts = record(result);
+    final payload = GenerationRuntimeCallFacts.payload(
+      request: GenerationRuntimeCallFacts.constructedRequest(
+        const ChatTransportRequest(
+          endpoint: 'https://example.test/v1',
+          apiKey: '',
+          model: 'fixture',
+          messages: [
+            {'role': 'system', 'content': 'request fixture'},
+          ],
+          maxTokens: 512,
+          temperature: .5,
+          topP: 1,
+        ),
+      ),
+      elapsedMs: 6,
+      chunkCount: 1,
+      firstChunkMs: 5,
+      maxChunkGapMs: 0,
+      contentOffset: 1,
+      reasoningOffset: 0,
+      completionReason: 'complete',
+      recallPacking: facts,
+    );
+    final persisted = GenerationRuntimeCallFacts.fromSavedPayload(
+      jsonEncode({...payload, 'startedAtMs': 1, 'elapsedMs': 6}),
+    );
+    expect(persisted?['recallPacking'], facts);
+    final generic = RecordedRuntimeSourceProjection.fromRuntime(persisted!);
+    expect(generic, isNotNull);
+    expect(jsonEncode(generic), isNot(contains('fragmentDecisions')));
+    final diagnostics = RecordedRecallFragmentDecisions.project(
+      persisted['recallPacking'] as Map<String, Object?>,
+      capturedBlockIsExact: false,
+      capturedText: null,
+    )!;
+    final rows = diagnostics['fragments'] as List;
+    expect(diagnostics['candidateCount'], 50);
+    expect(rows, hasLength(RecordedRecallFragmentDecisions.maxFragments));
+    expect(diagnostics['omittedCount'], 50 - rows.length);
+    expect(rows.last, containsPair('packingDecision', 'top_k_stopped'));
+    final saved = facts['fragmentDecisions'] as Map<String, Object?>;
+    final bad = RecordedRecallFacts.validate({
+      ...facts,
+      'fragmentDecisions': {...saved, 'unexpected': 'private-value'},
+    });
+    expect(bad, isNotNull);
+    expect(bad!.containsKey('fragmentDecisions'), isFalse);
+    expect(bad['selectedBeforeTransforms'], 1);
+  });
+
+  test('retains packed positions beyond the bounded exclusion sample', () {
+    final result = resolver.resolveWithDiagnostics(
+      chunks: [
+        for (var i = 0; i < 49; i++)
+          const RecalledMessageChunk(text: 'visible', messageIds: ['seen']),
+        const RecalledMessageChunk(text: 'packed'),
+      ],
+      visibleMessageIds: const {'seen'},
+    );
+    final projection = RecordedRecallFragmentDecisions.project(
+      record(result),
+      capturedBlockIsExact: false,
+      capturedText: null,
+    )!;
+    final rows = projection['fragments'] as List;
+    expect(rows, hasLength(RecordedRecallFragmentDecisions.maxFragments));
+    expect(rows.first, containsPair('packingDecision', 'already_visible'));
+    expect(rows.last, containsPair('candidatePosition', 50));
+    expect(rows.last, containsPair('packedPosition', 1));
+  });
 
   test('uses legacy content only when structured chunks are absent', () {
     expect(

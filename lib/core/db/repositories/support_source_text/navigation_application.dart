@@ -620,7 +620,10 @@ extension _NavApplication on SupportSourceNavigationRepo {
       final summary = {
         'finding': 'recorded_raw_recall',
         'recordedAtEpochMillis': row['created_at_ms'],
-        'recallPacking': packing,
+        'recallPacking': {
+          for (final entry in packing.entries)
+            if (entry.key != 'fragmentDecisions') entry.key: entry.value,
+        },
         'capturedTextStatus': text != null
             ? row['_captureProtocol'] == 'protected_recall'
                   ? 'linked_sanitized_protected_recall_fragment'
@@ -636,6 +639,21 @@ extension _NavApplication on SupportSourceNavigationRepo {
       if (_projectionPolicy!.redactText(encoded) == encoded) {
         emit(summary, 'recordedRawRecall');
         if (text != null) emit(text, 'capturedRawRecallText');
+      }
+      final fragments = RecordedRecallFragmentDecisions.project(
+        packing,
+        capturedBlockIsExact:
+            text != null &&
+            text == raw &&
+            packing['requestMessageIndex'] == row['_captureExactRecallIndex'],
+        capturedText: text,
+      );
+      if (fragments != null) {
+        final encodedFragments = jsonEncode(fragments);
+        if (_projectionPolicy!.redactText(encodedFragments) ==
+            encodedFragments) {
+          emit(fragments, 'recordedRawRecallFragments');
+        }
       }
       return result;
     }

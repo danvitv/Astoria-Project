@@ -1134,6 +1134,7 @@ PromptResult _assembleMessages({
     recordedRecallFacts: RecordedRecallFacts.fromPacking(
       recall: payload.memoryCoverage['rawRecall'],
       packing: recallResolution.diagnostics,
+      fragmentDecisions: recallResolution.fragmentDecisions,
       originalBlock: injectedRecall?.content,
       finalBlock: finalRecall?.toApiMap()['content'] as String?,
       requestMessageIndex: finalRecall?.includedInApiMessages == true
