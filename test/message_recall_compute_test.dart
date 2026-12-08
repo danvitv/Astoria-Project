@@ -8,6 +8,8 @@ import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/embedding_repo.dart';
 import 'package:glaze_flutter/core/llm/embedding_service.dart';
 import 'package:glaze_flutter/core/llm/message_recall_compute.dart';
+import 'package:glaze_flutter/core/llm/message_recall_decisions.dart';
+import 'package:glaze_flutter/core/llm/message_recall_selection.dart';
 import 'package:glaze_flutter/core/llm/message_recall_service.dart';
 import 'package:glaze_flutter/core/llm/vector_math.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
@@ -47,6 +49,59 @@ EmbeddingRow _row(String id, String text, {String? hash}) => EmbeddingRow(
 );
 
 void main() {
+  test('records the bounded input prefix without changing ranking', () async {
+    MessageRecallCandidate candidate(
+      int index,
+      List<double> vector, {
+      String text = 'private source text',
+    }) => MessageRecallCandidate(
+      entryId: 'private-entry-$index',
+      chunkIndex: index,
+      text: text,
+      vector: vector,
+      messageIds: ['private-source-$index'],
+    );
+    final candidates = [
+      candidate(0, [1]),
+      candidate(1, [double.maxFinite, 0]),
+      candidate(2, [0, 1]),
+      candidate(3, [0, 1], text: 'copper gears'),
+      for (var i = 4; i < 20; i++) candidate(i, [1, 0]),
+    ];
+    RecallRankingInput input(bool record) => RecallRankingInput(
+      candidates,
+      const [
+        [2, 0],
+      ],
+      0.25,
+      const {'dimensionMismatch': 0},
+      queryText: 'copper gears',
+      recordRetrievalDecisions: record,
+    );
+    final baseline = rankRecallCandidates(input(false));
+    final actual = await rankRecallInIsolate(input(true));
+    expect(baseline.recordedAdmissions, isEmpty);
+    expect(actual.counters, baseline.counters);
+    expect(
+      actual.matches.map((match) => match.toJson()).toList(),
+      baseline.matches.map((match) => match.toJson()).toList(),
+    );
+    expect(actual.recordedAdmissions, [
+      RecallRetrievalDecision.dimensionMismatch,
+      RecallRetrievalDecision.nonFiniteSimilarity,
+      RecallRetrievalDecision.belowThreshold,
+      RecallRetrievalDecision.lexical,
+      ...List.filled(12, RecallRetrievalDecision.semantic),
+    ]);
+    expect(actual.matches.last.rankingInputPosition, 4);
+    expect(
+      actual.matches
+          .where((match) => match.rankingInputPosition == null)
+          .length,
+      4,
+    );
+  });
+
   test(
     'worker preserves source proofs, counters, ranking and attribution',
     () async {
@@ -161,6 +216,7 @@ void main() {
           currentText: 'source',
           config: const EmbeddingConfig(endpoint: 'fake'),
           cancelToken: token,
+          recordRetrievalDecisions: true,
           sourceMessages: {
             'old': const ChatMessage(
               id: 'old',
@@ -175,6 +231,7 @@ void main() {
         final result = await pending;
         expect(result.reason, MessageRecallReason.cancelled);
         expect(result.matches, isEmpty);
+        expect(result.toJson(), isNot(contains('retrievalDecisions')));
         expect(embedder.calls, cancelDuring == 'prepare' ? 0 : 1);
       },
     );

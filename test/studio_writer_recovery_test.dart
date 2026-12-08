@@ -490,6 +490,7 @@ class _InputsBuilder implements PromptPayloadBuilder {
     bool readOnlyEffectiveCanon = false,
     String? excludeSnapshotMessageId,
     bool allowRemoteRetrieval = true,
+    bool recordRecallRetrievalDecisions = false,
     bool Function()? shouldAbort,
     CancelToken? cancelToken,
     void Function(GenerationPhase)? onPhase,

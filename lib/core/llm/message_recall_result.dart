@@ -1,3 +1,5 @@
+import 'message_recall_decisions.dart';
+
 /// Finite outcomes: an empty index is not an embedding failure or a cancellation.
 enum MessageRecallReason {
   notRequested,
@@ -64,6 +66,9 @@ class MessageRecallMatch {
   final int chunkIndex;
   final List<MessageRecallSourceSpan> sourceSpans;
 
+  /// Diagnostic ordinal for a sampled ranking input, never a source ordinal.
+  final int? rankingInputPosition;
+
   const MessageRecallMatch({
     required this.entryId,
     required this.text,
@@ -73,6 +78,7 @@ class MessageRecallMatch {
     this.messageIds = const [],
     this.chunkIndex = 0,
     this.sourceSpans = const [],
+    this.rankingInputPosition,
   });
 
   Map<String, dynamic> toJson() => {
@@ -96,12 +102,14 @@ class MessageRecallResult {
   /// Local diagnostic only: never contains config endpoints or credentials.
   final String query;
   final Map<String, int> counters;
+  final RecallRetrievalDecisions? retrievalDecisions;
 
   const MessageRecallResult({
     this.matches = const [],
     this.reason = MessageRecallReason.notRequested,
     this.query = '',
     this.counters = const {},
+    this.retrievalDecisions,
   });
 
   bool get isEmpty => matches.isEmpty;
@@ -113,5 +121,6 @@ class MessageRecallResult {
     'counters': counters,
     // Do not persist every raw candidate or claim they were all injected.
     'candidateCount': matches.length,
+    'retrievalDecisions': ?retrievalDecisions?.toJson(),
   };
 }

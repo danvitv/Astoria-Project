@@ -1,3 +1,4 @@
+import '../message_recall_decisions.dart';
 import '../message_recall_result.dart';
 import 'recorded_recall_fragment_decisions.dart';
 
@@ -8,7 +9,11 @@ abstract final class RecordedRecallFacts {
     'lexicalAdmissionsBelowThreshold',
   };
   static const _rankingFields = {'lexicalAntecedentAdded', ..._rankingCounts};
-  static const _optionalFields = {'fragmentDecisions', ..._rankingFields};
+  static const _optionalFields = {
+    'fragmentDecisions',
+    'retrievalDecisions',
+    ..._rankingFields,
+  };
   static const _packingReasons = {
     'success',
     'legacyContent',
@@ -49,6 +54,7 @@ abstract final class RecordedRecallFacts {
       'duplicatesExcluded': packing['duplicates'],
       'selectedBeforeTransforms': selected is List ? selected.length : null,
       'fragmentDecisions': ?fragmentDecisions,
+      'retrievalDecisions': retrieval['retrievalDecisions'],
       'requestMessageIndex': finalBlock == null || finalBlock.trim().isEmpty
           ? null
           : requestMessageIndex,
@@ -122,10 +128,84 @@ abstract final class RecordedRecallFacts {
       packedCount: selected,
       packingOutcome: packing as String,
     );
+    final retrievalDecisions =
+        retrieved is int &&
+            const {
+              'success',
+              'belowThreshold',
+              'dimensionMismatch',
+              'noUsableCandidates',
+            }.contains(retrieval)
+        ? _validateRetrieval(value['retrievalDecisions'], retrieved)
+        : null;
     return Map<String, Object?>.unmodifiable({
       for (final entry in value.entries)
-        if (entry.key != 'fragmentDecisions') entry.key: entry.value,
+        if (entry.key != 'fragmentDecisions' &&
+            entry.key != 'retrievalDecisions')
+          entry.key: entry.value,
       'fragmentDecisions': ?fragmentDecisions,
+      'retrievalDecisions': ?retrievalDecisions,
+    });
+  }
+
+  /// The trace is a bounded prefix, independent of the packing/capture pool.
+  /// A malformed trace must not hide otherwise valid aggregate or packing facts.
+  static Map<String, Object?>? _validateRetrieval(
+    Object? value,
+    int retrieved,
+  ) {
+    if (value is! Map<String, Object?> || value.length != 2) return null;
+    final count = value['consideredCount'];
+    final rows = value['candidates'];
+    if (count is! int ||
+        !_count(count) ||
+        count == 0 ||
+        count < retrieved ||
+        rows is! List) {
+      return null;
+    }
+    const cap = RecallRetrievalDecisions.maxCandidates;
+    if (rows.length != (count > cap ? cap : count)) return null;
+    final clean = <Map<String, Object?>>[];
+    final ranks = <int>{};
+    for (final (index, row) in rows.indexed) {
+      if (row is! Map<String, Object?> ||
+          row['candidatePosition'] is! int ||
+          row['candidatePosition'] != index + 1) {
+        return null;
+      }
+      final decision = RecallRetrievalDecision.values
+          .where((item) => item.wireName == row['retrievalDecision'])
+          .firstOrNull;
+      if (decision == null) return null;
+      final hasRank = switch (decision) {
+        RecallRetrievalDecision.semantic ||
+        RecallRetrievalDecision.lexical ||
+        RecallRetrievalDecision.continuityPair => true,
+        _ => false,
+      };
+      final rank = row['rankedPosition'];
+      if (row.length != (hasRank ? 3 : 2) ||
+          (decision == RecallRetrievalDecision.continuityPair && rank != 1) ||
+          (hasRank &&
+              (rank is! int ||
+                  rank < 1 ||
+                  rank > retrieved ||
+                  !ranks.add(rank)))) {
+        return null;
+      }
+      clean.add(
+        Map.unmodifiable({
+          'candidatePosition': index + 1,
+          'retrievalDecision': decision.wireName,
+          if (hasRank) 'rankedPosition': rank,
+        }),
+      );
+    }
+    if (count == rows.length && ranks.length != retrieved) return null;
+    return Map.unmodifiable({
+      'consideredCount': count,
+      'candidates': List<Map<String, Object?>>.unmodifiable(clean),
     });
   }
 

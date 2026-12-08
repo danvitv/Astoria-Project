@@ -106,7 +106,13 @@ separate. Verified against retained Studio runtime rows with a fake model transp
   for up to 24 candidates per run, prioritizing packed fragments and reporting
   omitted coverage. Exact positions in optional captured text are available only
   when the assembled block matches the sanitized capture. These records do not
-  explain why retrieval ranked a particular excerpt or prove provider receipt.
+  prove provider receipt. A separate retrieval record shows the first 16 prepared
+  ranking candidates, the omitted count, and observed decisions such as semantic
+  or lexical admission, cutoff rejection, and source verification rejection.
+  It contains no query, excerpt text, raw score or source identifier, and does
+  not link ranking positions to captured text.
+  Existing call records remain readable. Older builds do not decode the new
+  version of the call facts on records containing retrieval details.
   Under existing read consent, **Raw Recall evidence and captured text** can quote
   a non-truncated sanitized block only with an exact session/run/call/attempt and
   recorded position. The device-local **Settings → Advanced → Save Raw Recall text**

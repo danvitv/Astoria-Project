@@ -622,7 +622,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
         'recordedAtEpochMillis': row['created_at_ms'],
         'recallPacking': {
           for (final entry in packing.entries)
-            if (entry.key != 'fragmentDecisions') entry.key: entry.value,
+            if (entry.key != 'fragmentDecisions' &&
+                entry.key != 'retrievalDecisions')
+              entry.key: entry.value,
         },
         'capturedTextStatus': text != null
             ? row['_captureProtocol'] == 'protected_recall'
@@ -653,6 +655,20 @@ extension _NavApplication on SupportSourceNavigationRepo {
         if (_projectionPolicy!.redactText(encodedFragments) ==
             encodedFragments) {
           emit(fragments, 'recordedRawRecallFragments');
+        }
+      }
+      final retrieval = packing['retrievalDecisions'];
+      if (retrieval is Map<String, Object?>) {
+        final projected = {
+          ...retrieval,
+          'omittedCount':
+              (retrieval['consideredCount'] as int) -
+              (retrieval['candidates'] as List).length,
+        };
+        final encodedRetrieval = jsonEncode(projected);
+        if (_projectionPolicy!.redactText(encodedRetrieval) ==
+            encodedRetrieval) {
+          emit(projected, 'recordedRawRecallRetrieval');
         }
       }
       return result;

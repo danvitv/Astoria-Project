@@ -128,6 +128,7 @@ void main() {
           currentText: 'new query',
           recentHistory: [tail],
           config: const EmbeddingConfig(endpoint: 'test'),
+          recordRetrievalDecisions: true,
           sourceMessages: {'old': old, 'edited': edited, 'tail': tail},
           readIndexedSources: (ids) async {
             expect(ids, {'old', 'edited'});
@@ -142,6 +143,22 @@ void main() {
         final result = await recall();
         expect(result.matches.single.messageIds, ['old']);
         expect(result.counters['hashRejected'], 1);
+        final decisions = result.toJson()['retrievalDecisions'] as Map;
+        expect(
+          decisions.keys,
+          unorderedEquals(['consideredCount', 'candidates']),
+        );
+        expect(decisions['consideredCount'], 2);
+        final candidates = (decisions['candidates'] as List)
+            .cast<Map<String, Object?>>();
+        expect(candidates.map((row) => row['candidatePosition']), [1, 2]);
+        expect(
+          candidates.map((row) => {...row}..remove('candidatePosition')),
+          unorderedEquals([
+            {'retrievalDecision': 'semantic', 'rankedPosition': 1},
+            {'retrievalDecision': 'verification_rejected'},
+          ]),
+        );
         embedder.beforeResponse = () async {
           await chats.mutateMessage(
             sessionId: 's1',
@@ -154,6 +171,7 @@ void main() {
         final stale = await recall();
         expect(stale.reason, MessageRecallReason.cancelled);
         expect(stale.matches, isEmpty);
+        expect(stale.retrievalDecisions, isNull);
       },
     );
 
@@ -291,6 +309,7 @@ void main() {
           sessionId: 's1',
           currentText: 'test',
           config: const EmbeddingConfig(endpoint: 'test'),
+          recordRetrievalDecisions: true,
           readPositionedIndexedSources: (_) async => {
             'last': (message: last, position: 10000),
             'first': (message: first, position: 1024),
@@ -300,6 +319,18 @@ void main() {
         expect(
           result.matches.last.score,
           closeTo(1 + 0.025 * 1024 / 10000, 1e-14),
+        );
+        final decisions = result.toJson()['retrievalDecisions'] as Map;
+        final candidates = (decisions['candidates'] as List)
+            .cast<Map<String, Object?>>();
+        expect(
+          candidates.map((row) => row['rankedPosition']),
+          List.generate(2, (index) {
+            return result.matches.indexWhere(
+                  (match) => match.rankingInputPosition == index + 1,
+                ) +
+                1;
+          }),
         );
       },
     );
@@ -318,6 +349,7 @@ void main() {
           sessionId: 's1',
           currentText: 'Faith repaired copper gears',
           config: const EmbeddingConfig(endpoint: 'test'),
+          recordRetrievalDecisions: true,
           participantAliases: {'Faith'},
           readPositionedIndexedSources: (_) async {
             reads++;
@@ -326,6 +358,12 @@ void main() {
         );
         expect(result.reason, MessageRecallReason.belowThreshold);
         expect(reads, 0);
+        expect(result.toJson()['retrievalDecisions'], {
+          'consideredCount': 1,
+          'candidates': [
+            {'candidatePosition': 1, 'retrievalDecision': 'below_threshold'},
+          ],
+        });
       },
     );
 
@@ -607,6 +645,13 @@ void main() {
         indexedGroupText: groupText,
         vector: [1, 0],
       );
+      await putChunk(
+        entryId: 'overlapping-pair',
+        messageIds: ['u1', 'a1'],
+        text: 'Фейт узнала',
+        indexedGroupText: groupText,
+        vector: [1, 0],
+      );
 
       final result = await service.recall(
         sessionId: 's1',
@@ -614,12 +659,23 @@ void main() {
         config: const EmbeddingConfig(endpoint: 'test'),
         sourceMessages: {for (final message in messages) message.id: message},
         participantAliases: const {'Фейт'},
+        recordRetrievalDecisions: true,
       );
 
       expect(result.matches.single.entryId, endsWith(':continuity-pair'));
       expect(result.matches.single.messageIds, ['u1', 'a1']);
       expect(result.matches.single.text, contains(messages[0].content));
       expect(result.matches.single.text, contains(messages[1].content));
+      final decisions = result.toJson()['retrievalDecisions'] as Map;
+      final candidates = (decisions['candidates'] as List)
+          .cast<Map<String, Object?>>();
+      expect(
+        candidates.map((row) => {...row}..remove('candidatePosition')),
+        unorderedEquals([
+          {'retrievalDecision': 'continuity_pair', 'rankedPosition': 1},
+          {'retrievalDecision': 'continuity_overlap'},
+        ]),
+      );
     });
 
     test('requires every source allowed, available and visible', () async {

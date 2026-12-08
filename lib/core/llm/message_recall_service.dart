@@ -7,6 +7,7 @@ import '../models/chat_message.dart';
 import 'chat_message_embedding_service.dart';
 import 'embedding_service.dart';
 import 'message_recall_compute.dart';
+import 'message_recall_decisions.dart';
 import 'message_recall_query.dart';
 import 'message_recall_result.dart';
 import 'transport/llm_capture_context.dart';
@@ -60,6 +61,7 @@ class MessageRecallService {
     CancelToken? cancelToken,
     bool Function()? shouldAbort,
     Set<String> participantAliases = const {},
+    bool recordRetrievalDecisions = false,
   }) async {
     final query = MessageRecallQuery.build(
       currentText: currentText,
@@ -80,11 +82,13 @@ class MessageRecallService {
     MessageRecallResult finish(
       MessageRecallReason reason, [
       List<MessageRecallMatch> matches = const [],
+      RecallRetrievalDecisions? retrievalDecisions,
     ]) => MessageRecallResult(
       matches: List.unmodifiable(matches),
       reason: reason,
       query: query,
       counters: Map.unmodifiable({...counters, 'ranked': matches.length}),
+      retrievalDecisions: retrievalDecisions,
     );
     bool aborted() =>
         cancelToken?.isCancelled == true || shouldAbort?.call() == true;
@@ -160,6 +164,7 @@ class MessageRecallService {
           counters,
           queryText: lexical.text,
           participantAliases: participantAliases,
+          recordRetrievalDecisions: recordRetrievalDecisions,
         ),
       );
       // Worker completion never owns publication: cancellation/source ownership
@@ -270,26 +275,49 @@ class MessageRecallService {
         return finish(MessageRecallReason.cancelled);
       }
       if (aborted()) return finish(MessageRecallReason.cancelled);
-      if (ranked.matches.isNotEmpty) {
-        return finish(
-          MessageRecallReason.success,
-          _withContinuityPair(
-            ranked.matches,
-            continuitySources,
-            allowedSourceMessageIds,
-            hasExplicitParticipantAlias: hasExplicitParticipantAlias,
-            visibleIds: indexed ? visibleMessageIds : const {},
-            useExactPairOffsets: indexed,
+      MessageRecallResult finishRanked(
+        MessageRecallReason reason, [
+        List<MessageRecallMatch> matches = const [],
+        int? pairedPosition,
+      ]) => finish(
+        reason,
+        matches,
+        RecallRetrievalDecisions.finish(
+          consideredCount: prepared.candidates.length,
+          admissions: ranked.recordedAdmissions,
+          verifiedPositions: ranked.matches
+              .map((match) => match.rankingInputPosition)
+              .nonNulls,
+          finalInputPositions: matches.map(
+            (match) => match.rankingInputPosition,
           ),
+          pairedPosition: pairedPosition,
+        ),
+      );
+      if (ranked.matches.isNotEmpty) {
+        int? pairedPosition;
+        final matches = _withContinuityPair(
+          ranked.matches,
+          continuitySources,
+          allowedSourceMessageIds,
+          hasExplicitParticipantAlias: hasExplicitParticipantAlias,
+          visibleIds: indexed ? visibleMessageIds : const {},
+          useExactPairOffsets: indexed,
+          onPair: (position) => pairedPosition = position,
+        );
+        return finishRanked(
+          MessageRecallReason.success,
+          matches,
+          pairedPosition,
         );
       }
       if (hadIndexedAdmission) {
-        return finish(MessageRecallReason.noUsableCandidates);
+        return finishRanked(MessageRecallReason.noUsableCandidates);
       }
       if (counters['dimensionMismatch'] == prepared.candidates.length) {
-        return finish(MessageRecallReason.dimensionMismatch);
+        return finishRanked(MessageRecallReason.dimensionMismatch);
       }
-      return finish(MessageRecallReason.belowThreshold);
+      return finishRanked(MessageRecallReason.belowThreshold);
     } on TimeoutException {
       return finish(
         aborted() ? MessageRecallReason.cancelled : MessageRecallReason.timeout,
@@ -315,6 +343,7 @@ class MessageRecallService {
     required bool hasExplicitParticipantAlias,
     Set<String> visibleIds = const {},
     bool useExactPairOffsets = false,
+    required void Function(int?) onPair,
   }) {
     final anchor = _continuityAnchor(matches, hasExplicitParticipantAlias);
     if (anchor == null || sources == null || sources.isEmpty) {
@@ -393,7 +422,9 @@ class MessageRecallService {
       continuityScore: anchor.continuityScore,
       messageIds: [user.id, assistant.id],
       sourceSpans: spans,
+      rankingInputPosition: anchor.rankingInputPosition,
     );
+    onPair(anchor.rankingInputPosition);
     return [
       pairMatch,
       ...matches.where(

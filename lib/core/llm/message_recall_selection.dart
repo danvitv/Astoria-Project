@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import '../models/chat_message.dart';
 import 'glaze_matcher.dart';
+import 'message_recall_decisions.dart';
 import 'message_recall_result.dart';
 import 'vector_math.dart';
 
@@ -35,6 +36,7 @@ abstract final class MessageRecallSelection {
     required Map<String, int> counters,
     String queryText = '',
     Set<String> participantAliases = const {},
+    List<RecallRetrievalDecision>? recordedAdmissions,
   }) {
     final querySignals = _ContinuitySignals.from(queryText, participantAliases);
     var normalizedOnlyOverlap = 0;
@@ -45,11 +47,21 @@ abstract final class MessageRecallSelection {
     );
     final scored =
         <
-          ({MessageRecallCandidate candidate, double score, double continuity})
+          ({
+            MessageRecallCandidate candidate,
+            double score,
+            double continuity,
+            int? rankingInputPosition,
+          })
         >[];
-    for (final candidate in candidates) {
+    for (var index = 0; index < candidates.length; index++) {
+      final candidate = candidates[index];
+      final decisions = index < RecallRetrievalDecisions.maxCandidates
+          ? recordedAdmissions
+          : null;
       if (candidate.vector.length != queryVectors.first.length) {
         counters['dimensionMismatch'] = counters['dimensionMismatch']! + 1;
+        decisions?.add(RecallRetrievalDecision.dimensionMismatch);
         continue;
       }
       var semanticScore = -1.0;
@@ -59,16 +71,26 @@ abstract final class MessageRecallSelection {
           cosineSimilarity(query, candidate.vector),
         );
       }
-      if (!semanticScore.isFinite) continue;
+      if (!semanticScore.isFinite) {
+        decisions?.add(RecallRetrievalDecision.nonFiniteSimilarity);
+        continue;
+      }
       final continuity = querySignals.score(candidate.text);
       if (continuity.normalizedOnlyOverlap) normalizedOnlyOverlap++;
       // Participant identity is compatibility evidence, not evidence that two
       // scenes describe the same action or situation. It may rerank a semantic
       // match, but cannot independently admit an otherwise unrelated episode.
       if (semanticScore < threshold && continuity.nonAliasScore < 0.20) {
+        decisions?.add(RecallRetrievalDecision.belowThreshold);
         continue;
       }
-      if (semanticScore < threshold) lexicalAdmissions++;
+      final lexicalAdmission = semanticScore < threshold;
+      if (lexicalAdmission) lexicalAdmissions++;
+      decisions?.add(
+        lexicalAdmission
+            ? RecallRetrievalDecision.lexical
+            : RecallRetrievalDecision.semantic,
+      );
       final recency = _recency(candidate.sourceOrdinal, maxOrdinal);
       // Semantic similarity remains the primary signal. Strong same-actor,
       // same-action lexical evidence can lift a source above merely topical
@@ -79,6 +101,7 @@ abstract final class MessageRecallSelection {
         candidate: candidate,
         score: score,
         continuity: continuity.totalScore,
+        rankingInputPosition: decisions == null ? null : index + 1,
       ));
     }
     counters['aboveThreshold'] = scored.length;
@@ -86,7 +109,12 @@ abstract final class MessageRecallSelection {
     counters['lexicalAdmissionsBelowThreshold'] = lexicalAdmissions;
     return [
       for (final item in scored)
-        _match(item.candidate, item.score, item.continuity),
+        _match(
+          item.candidate,
+          item.score,
+          item.continuity,
+          rankingInputPosition: item.rankingInputPosition,
+        ),
     ]..sort(_compareMatches);
   }
 
@@ -113,6 +141,7 @@ abstract final class MessageRecallSelection {
           candidate,
           provisional.score + recency * 0.025,
           provisional.continuityScore,
+          rankingInputPosition: provisional.rankingInputPosition,
         ),
       );
     }
@@ -132,8 +161,9 @@ abstract final class MessageRecallSelection {
   static MessageRecallMatch _match(
     MessageRecallCandidate candidate,
     double score,
-    double continuity,
-  ) => MessageRecallMatch(
+    double continuity, {
+    int? rankingInputPosition,
+  }) => MessageRecallMatch(
     entryId: candidate.entryId,
     chunkIndex: candidate.chunkIndex,
     text: _attributedText(candidate),
@@ -142,6 +172,7 @@ abstract final class MessageRecallSelection {
     continuityScore: continuity,
     messageIds: candidate.messageIds,
     sourceSpans: candidate.sourceSpans,
+    rankingInputPosition: rankingInputPosition,
   );
 
   static String _attributedText(MessageRecallCandidate candidate) {

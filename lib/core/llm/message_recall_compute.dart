@@ -8,6 +8,7 @@ import '../db/repositories/embedding_repo.dart';
 import '../models/chat_message.dart';
 import '../utils/cast_helpers.dart';
 import 'chat_message_embedding_service.dart';
+import 'message_recall_decisions.dart';
 import 'message_recall_result.dart';
 import 'message_recall_selection.dart';
 
@@ -315,7 +316,11 @@ Future<RankedRecallCandidates> verifyIndexedRecallInIsolate(
     verified.candidates,
   );
   counters['aboveThreshold'] = matches.length;
-  return RankedRecallCandidates(matches, counters);
+  return RankedRecallCandidates(
+    matches,
+    counters,
+    recordedAdmissions: admitted.recordedAdmissions,
+  );
 });
 
 class RecallRankingInput {
@@ -325,6 +330,7 @@ class RecallRankingInput {
   final Map<String, int> counters;
   final String queryText;
   final Set<String> participantAliases;
+  final bool recordRetrievalDecisions;
   const RecallRankingInput(
     this.candidates,
     this.queryVectors,
@@ -332,13 +338,19 @@ class RecallRankingInput {
     this.counters, {
     this.queryText = '',
     this.participantAliases = const {},
+    this.recordRetrievalDecisions = false,
   });
 }
 
 class RankedRecallCandidates {
   final List<MessageRecallMatch> matches;
   final Map<String, int> counters;
-  const RankedRecallCandidates(this.matches, this.counters);
+  final List<RecallRetrievalDecision> recordedAdmissions;
+  const RankedRecallCandidates(
+    this.matches,
+    this.counters, {
+    this.recordedAdmissions = const [],
+  });
 }
 
 Future<RankedRecallCandidates> rankRecallInIsolate(RecallRankingInput input) =>
@@ -346,6 +358,9 @@ Future<RankedRecallCandidates> rankRecallInIsolate(RecallRankingInput input) =>
 
 RankedRecallCandidates rankRecallCandidates(RecallRankingInput input) {
   final counters = Map<String, int>.of(input.counters);
+  final recordedAdmissions = input.recordRetrievalDecisions
+      ? <RecallRetrievalDecision>[]
+      : null;
   final matches = MessageRecallSelection.rank(
     candidates: input.candidates,
     queryVectors: input.queryVectors,
@@ -353,6 +368,11 @@ RankedRecallCandidates rankRecallCandidates(RecallRankingInput input) {
     counters: counters,
     queryText: input.queryText,
     participantAliases: input.participantAliases,
+    recordedAdmissions: recordedAdmissions,
   );
-  return RankedRecallCandidates(matches, counters);
+  return RankedRecallCandidates(
+    matches,
+    counters,
+    recordedAdmissions: recordedAdmissions ?? const [],
+  );
 }

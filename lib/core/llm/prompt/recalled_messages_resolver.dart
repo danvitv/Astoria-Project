@@ -273,7 +273,10 @@ class RecalledMessagesResolution {
     return {
       ...coverage,
       'rawRecall': {
-        if (rawRecall is Map) ...Map<String, dynamic>.from(rawRecall),
+        if (rawRecall is Map)
+          // The per-candidate facts belong to the recorded request only.
+          ...(Map<String, dynamic>.from(rawRecall)
+            ..remove('retrievalDecisions')),
         'finalPacking': diagnostics,
       },
     };

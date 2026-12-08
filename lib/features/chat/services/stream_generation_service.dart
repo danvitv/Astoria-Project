@@ -274,6 +274,13 @@ class StreamGenerationService {
         studioFinalOnly ? GenerationPhase.writer : GenerationPhase.preparing,
       );
       final builder = _ref.read(promptPayloadBuilderProvider);
+      final ordinarySend =
+          studioConfig == null &&
+          saveSession == null &&
+          regenTargetId == null &&
+          continueTargetId == null &&
+          !studioFinalOnly &&
+          session.messages.lastOrNull?.role == 'user';
       final inputs = await builder.collectGenerationContext(
         charId: _charId,
         session: session,
@@ -283,6 +290,7 @@ class StreamGenerationService {
             ? null
             : kContinueInstruction,
         includeEffectiveCanon: turnConfig.enabled,
+        recordRecallRetrievalDecisions: ordinarySend,
         // Reproduce the exact canon/summary projection that produced the
         // saved controller phase. A checkpoint from full regeneration used
         // its replaced message ID; one from an initial send used null.
@@ -388,13 +396,6 @@ class StreamGenerationService {
       if (_isAborted() || cancelToken.isCancelled) {
         return currentState.copyWith(isGenerating: false);
       }
-      final ordinarySend =
-          studioConfig == null &&
-          saveSession == null &&
-          regenTargetId == null &&
-          continueTargetId == null &&
-          !studioFinalOnly &&
-          session.messages.lastOrNull?.role == 'user';
       final promptSource = await OrdinaryGenerationPrompt.prepare(
         ordinarySend: ordinarySend,
         session: session,
@@ -432,7 +433,8 @@ class StreamGenerationService {
               (ordinarySend && finalPayload.preset != null)
           ? promptRecallFacts
           : (Map<String, Object?>.of(promptRecallFacts)
-              ..remove('fragmentDecisions'));
+              ..remove('fragmentDecisions')
+              ..remove('retrievalDecisions'));
       final recallIndex = assembledRecall?['requestMessageIndex'] as int?;
       if (nativeSource?.savedConnectionAuth != null && recallIndex != null) {
         try {

@@ -31,7 +31,10 @@ abstract final class RecordedRuntimeSourceProjection {
       final result = <String, Object?>{};
       for (final entry in value.entries) {
         // Raw Recall has its own bounded projection and exact capture join.
-        if (entry.key == 'fragmentDecisions') continue;
+        if (entry.key == 'fragmentDecisions' ||
+            entry.key == 'retrievalDecisions') {
+          continue;
+        }
         final key = _safeKeys[entry.key] ?? entry.key;
         if (SecretRedactor.isSecretField(key) || result.containsKey(key)) {
           return null;

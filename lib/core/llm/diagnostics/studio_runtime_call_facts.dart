@@ -205,6 +205,8 @@ abstract final class StudioRuntimeCallFacts {
     final candidate = <String, Object?>{
       versionKey: routing != null
           ? 6
+          : recall?['retrievalDecisions'] != null
+          ? 7
           : recall != null
           ? 5
           : context != null
@@ -308,8 +310,9 @@ abstract final class StudioRuntimeCallFacts {
       if (child is! Map) continue;
       for (final leaf in child.entries) {
         if (entry.key == 'recallPacking' &&
-            value[versionKey] == 5 &&
-            leaf.key == 'fragmentDecisions') {
+            ((leaf.key == 'fragmentDecisions' &&
+                    (value[versionKey] == 5 || value[versionKey] == 7)) ||
+                (leaf.key == 'retrievalDecisions' && value[versionKey] == 7))) {
           // The finite extension has its own field and row validator.
           continue;
         }
@@ -327,12 +330,13 @@ abstract final class StudioRuntimeCallFacts {
       return null;
     }
     final version = value[versionKey] as int;
+    final isRecall = version == 5 || version == 7;
     final context = value['contextPlanning'];
     final studioBudget = value['studioRequestBudget'];
     final routing = version == 6
         ? StudioRecallRouting.validate(value['studioRecallRouting'])
         : null;
-    final recall = version == 5
+    final recall = isRecall
         ? RecordedRecallFacts.validate(value['recallPacking'])
         : null;
     if ((version == 1 && (value.length != 3 || context != null)) ||
@@ -352,8 +356,13 @@ abstract final class StudioRuntimeCallFacts {
                       studioBudget,
                     )?['historySelectionPolicy'] ==
                     null)) ||
-        (version == 5 &&
+        (isRecall &&
             (recall == null ||
+                (version == 7 &&
+                    !(value['recallPacking'] as Map).containsKey(
+                      'retrievalDecisions',
+                    )) ||
+                (version == 5 && recall.containsKey('retrievalDecisions')) ||
                 value.containsKey('studioRequestBudget') ||
                 (value.containsKey('contextPlanning')
                     ? value.length != 5 ||
@@ -364,7 +373,7 @@ abstract final class StudioRuntimeCallFacts {
             (value.length != 5 ||
                 routing == null ||
                 StudioRequestBudgetFacts.validate(studioBudget) == null)) ||
-        (version < 1 || version > 6)) {
+        (version < 1 || version > 7)) {
       return null;
     }
     final request = value['constructedRequest'];
@@ -465,7 +474,7 @@ abstract final class StudioRuntimeCallFacts {
               entry.value,
       }),
       'streamObservation': Map<String, Object?>.unmodifiable(stream),
-      if (version == 2 || (version == 5 && context != null))
+      if (version == 2 || (isRecall && context != null))
         'contextPlanning': GenerationContextPlanningFacts.validate(context)!,
       if (version == 3 || version == 4 || version == 6)
         'studioRequestBudget': StudioRequestBudgetFacts.validate(studioBudget)!,
@@ -477,7 +486,7 @@ abstract final class StudioRuntimeCallFacts {
         3 => 'constructed_studio_request_budget_not_provider_accounting',
         4 => 'recorded_studio_history_selection_not_provider_accounting',
         6 => 'recorded_studio_recall_routing_not_provider_accounting',
-        5 when context != null =>
+        5 || 7 when context != null =>
           'recorded_prompt_builder_plan_not_provider_accounting',
         _ => 'constructed_message_counts_not_context_budget',
       },

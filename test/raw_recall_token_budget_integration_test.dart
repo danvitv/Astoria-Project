@@ -142,11 +142,28 @@ void main() {
     });
   }
 
-  test('ordinary prompt worker round-trip preserves candidate ranking', () {
+  test('ordinary prompt worker records retrieval separately from coverage', () {
     const payload = PromptPayload(
       character: Character(id: 'c', name: 'Character'),
       history: [],
       apiConfig: ApiConfig(id: 'api'),
+      preset: Preset(id: 'p', name: 'Fixture'),
+      memoryCoverage: {
+        'rawRecall': {
+          'reason': 'success',
+          'candidateCount': 1,
+          'retrievalDecisions': {
+            'consideredCount': 1,
+            'candidates': [
+              {
+                'candidatePosition': 1,
+                'retrievalDecision': 'semantic',
+                'rankedPosition': 1,
+              },
+            ],
+          },
+        },
+      },
       recalledMessageChunks: [
         RecalledMessageChunk(
           entryId: 'g',
@@ -162,6 +179,15 @@ void main() {
     expect(
       restored.recalledMessageChunks.single.toJson(),
       payload.recalledMessageChunks.single.toJson(),
+    );
+    final result = buildPrompt(restored);
+    expect(
+      result.recordedRecallFacts?['retrievalDecisions'],
+      (payload.memoryCoverage['rawRecall'] as Map)['retrievalDecisions'],
+    );
+    expect(
+      result.memoryCoverage['rawRecall'],
+      isNot(contains('retrievalDecisions')),
     );
   });
 }

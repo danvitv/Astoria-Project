@@ -169,6 +169,7 @@ class PromptPayloadBuilder {
     bool readOnlyEffectiveCanon = false,
     String? excludeSnapshotMessageId,
     bool allowRemoteRetrieval = true,
+    bool recordRecallRetrievalDecisions = false,
     bool Function()? shouldAbort,
     CancelToken? cancelToken,
     void Function(GenerationPhase)? onPhase,
@@ -521,6 +522,7 @@ class PromptPayloadBuilder {
                       ? null
                       : recallCurrent,
                   participantAliases: recallParticipantAliases,
+                  recordRetrievalDecisions: recordRecallRetrievalDecisions,
                 )
                 .timeout(
                   const Duration(seconds: 30),

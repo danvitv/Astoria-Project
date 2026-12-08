@@ -31,6 +31,23 @@ void main() {
     requestMessageIndex: result.content == null ? null : 1,
   )!;
 
+  test('chat memory coverage does not retain recorded retrieval decisions', () {
+    final resolution = resolver.resolveWithDiagnostics(
+      chunks: const [],
+      visibleMessageIds: const {},
+    );
+    final retrieval = <String, dynamic>{
+      'reason': 'belowThreshold',
+      'retrievalDecisions': {'consideredCount': 1, 'candidates': <Object?>[]},
+    };
+    final coverage = resolution.withCoverage({'rawRecall': retrieval});
+    expect(coverage['rawRecall'], {
+      'reason': 'belowThreshold',
+      'finalPacking': resolution.diagnostics,
+    });
+    expect(retrieval.containsKey('retrievalDecisions'), isTrue);
+  });
+
   test('records real packing decisions and exact UTF-16 capture ranges', () {
     final result = resolver.resolveWithDiagnostics(
       chunks: const [
