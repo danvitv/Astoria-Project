@@ -181,9 +181,22 @@ class AgentStreamRunner {
             historySelection: studioHistorySelection,
           );
     final transport = _pickTransport(resolved.protocol);
-    final recallRouting = constructedRequestFacts != null && isFinalResponse
-        ? studioRecallRouting?.observe(request.messages)
-        : null;
+    final recallRouting = constructedRequestFacts == null
+        ? null
+        : switch ((captureContext.stage, isFinalResponse)) {
+            ('studio.final', true) => studioRecallRouting?.observe(
+              request.messages,
+            ),
+            ('studio.controller', false) => studioRecallRouting?.observe(
+              request.messages,
+              lane: isThinkController ? 'think' : 'tracker',
+            ),
+            ('studio.post_processing', false) => studioRecallRouting?.observe(
+              request.messages,
+              lane: 'post_processing',
+            ),
+            _ => null,
+          };
     final startedAt = DateTime.now();
     final startedAtMs = startedAt.millisecondsSinceEpoch;
     Timer? idleTimer;

@@ -7,7 +7,10 @@ final class StudioRecallRouting {
   final String? source;
   final List<int> positions;
 
-  Map<String, Object?>? observe(List<Map<String, dynamic>> request) {
+  Map<String, Object?>? observe(
+    List<Map<String, dynamic>> request, {
+    String? lane,
+  }) {
     final recall = coverage['rawRecall'];
     final packing = recall is Map ? recall['finalPacking'] : null;
     if (packing is! Map || packing['selected'] is! List) return null;
@@ -27,11 +30,21 @@ final class StudioRecallRouting {
       'packingReason': packing['reason'],
       'routedBlockCount': positions.length,
       'unchangedBlockCount': unchanged,
+      'lane': ?lane,
     });
   }
 
   static Map<String, Object?>? validate(Object? value) {
-    if (value is! Map<String, Object?> || value.length != 5) return null;
+    if (value is! Map<String, Object?> ||
+        value.length != (value.containsKey('lane') ? 6 : 5) ||
+        (value.containsKey('lane') &&
+            !const {
+              'think',
+              'tracker',
+              'post_processing',
+            }.contains(value['lane']))) {
+      return null;
+    }
     final candidates = value['candidateCount'];
     final packed = value['packedFragmentCount'];
     final reason = value['packingReason'];

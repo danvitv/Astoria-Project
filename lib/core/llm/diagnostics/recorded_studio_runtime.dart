@@ -126,9 +126,20 @@ abstract final class RecordedStudioRuntime {
         _ => false,
       };
       if (!consistent) callFacts = null;
-      if (stage != 'studio.final' &&
-          callFacts?['studioRecallRouting'] != null) {
-        callFacts = null;
+      final routing = callFacts?['studioRecallRouting'];
+      if (routing is Map<String, Object?> &&
+          !switch ((stage, routing['lane'])) {
+            ('studio.final', null) ||
+            ('studio.controller', 'think' || 'tracker') ||
+            ('studio.post_processing', 'post_processing') => true,
+            _ => false,
+          }) {
+        callFacts = Map.unmodifiable(
+          Map<String, Object?>.of(callFacts!)
+            ..remove('studioRecallRouting')
+            ..['contextEvidence'] =
+                'constructed_studio_request_budget_not_provider_accounting',
+        );
       }
     }
     return {

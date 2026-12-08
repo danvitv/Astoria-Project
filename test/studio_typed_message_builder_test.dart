@@ -866,6 +866,93 @@ void main() {
     },
   );
 
+  test('Think tracks Recall positions in both parts of its prompt', () {
+    const body = 'Recall body';
+    const recallContext = StudioContext(
+      slots: {
+        StudioContextSlot.recalledMessages: [
+          PromptMessage(role: 'system', content: body),
+        ],
+      },
+      history: [],
+      sessionVars: {},
+      globalVars: {},
+      macroContext: MacroContext(
+        charName: 'Lucy',
+        charId: 'char',
+        sessionId: 'session',
+      ),
+      diagnostics: StudioContextDiagnostics(
+        memoryCoverage: {
+          'rawRecall': {
+            'finalPacking': {
+              'candidates': 1,
+              'selected': ['fragment'],
+              'reason': 'success',
+            },
+          },
+        },
+      ),
+    );
+    final observations = <StudioRecallRouting>[];
+    final messages = builder.buildThinkControllerMessages(
+      agent: const StudioAgent(id: 'think', controllerId: 'think'),
+      finalAgent: const StudioAgent(id: 'final', controllerId: 'final'),
+      context: recallContext,
+      config: config,
+      studioPreset: const StudioPreset(
+        id: 'studio',
+        blocks: [
+          StudioPresetBlock(
+            id: 'same-text-instruction',
+            injectionPoint: 'final',
+            content: body,
+          ),
+          StudioPresetBlock(
+            id: 'final-recall',
+            injectionPoint: 'final',
+            type: StudioBlockType.context,
+            contextSlot: StudioContextSlot.recalledMessages,
+            order: 1,
+          ),
+          StudioPresetBlock(
+            id: 'think-instruction',
+            injectionPoint: 'specificAgent',
+            targetAgentId: 'think',
+            content: 'Review the scene.',
+          ),
+          StudioPresetBlock(
+            id: 'think-recall',
+            injectionPoint: 'specificAgent',
+            targetAgentId: 'think',
+            type: StudioBlockType.context,
+            contextSlot: StudioContextSlot.recalledMessages,
+            order: 1,
+          ),
+        ],
+      ),
+      finalContextOverride: 0,
+      reasoningHistoryCount: 0,
+      excludeReasoningFromContextBudget: false,
+      onRecallRouting: observations.add,
+    );
+
+    final routing = observations.single;
+    expect(routing.positions, [1, 3]);
+    expect(messages.take(4).map((message) => message['content']), [
+      body,
+      body,
+      'Review the scene.',
+      body,
+    ]);
+    expect(routing.observe(messages)?['unchangedBlockCount'], 2);
+    final rewritten = [...messages];
+    rewritten[3] = {...rewritten[3], 'content': 'Rewritten body'};
+    final observed = routing.observe(rewritten)!;
+    expect(observed['routedBlockCount'], 2);
+    expect(observed['unchangedBlockCount'], 1);
+  });
+
   test('instruction blocks pass through author-set user/assistant roles', () {
     final messages = builder.buildAgentMessages(
       agent: const StudioAgent(id: 'final'),

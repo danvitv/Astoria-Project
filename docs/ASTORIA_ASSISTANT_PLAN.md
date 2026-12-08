@@ -93,10 +93,11 @@ event revision history remain separate consolidation slices.
 Ordinary preset-based Send records bounded ranking and packing decisions. Ranking
 details cover a prefix of prepared candidates, with ordinal positions and reasons
 but no source identities. The reader links packed fragments to exact positions
-only in an unchanged, opted-in capture. Retrieval-to-text attribution, other
-Studio agent lanes and provider/device verification remain open. Never reconstruct missing
-historical data from current settings. The Studio Main Writer routing counts do
-not extend ordinary captured-text access to Studio requests.
+only in an unchanged, opted-in capture. Studio records dedicated Recall routing
+for Main Writer, Think, individual trackers and post-processing calls. Shared
+controller batches, retrieval-to-text attribution and provider/device verification
+remain open. Never reconstruct missing historical data from current settings or
+extend ordinary captured-text access to Studio requests.
 
 ## 3. Extended actions and conditional Undo
 

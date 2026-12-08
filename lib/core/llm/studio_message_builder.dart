@@ -499,7 +499,9 @@ class StudioMessageBuilder {
     required int reasoningHistoryCount,
     required bool excludeReasoningFromContextBudget,
     void Function(StudioHistorySelectionPlan plan)? onHistorySelection,
+    void Function(StudioRecallRouting routing)? onRecallRouting,
   }) {
+    StudioRecallRouting? baseRouting, thinkRouting;
     final messages = buildAgentMessages(
       agent: finalAgent,
       context: context,
@@ -512,6 +514,9 @@ class StudioMessageBuilder {
       excludeReasoningFromContextBudget: excludeReasoningFromContextBudget,
       onHistorySelection: onHistorySelection,
       isThinkingPass: true,
+      onRecallRouting: onRecallRouting == null
+          ? null
+          : (routing) => baseRouting = routing,
     );
     final thinkAgentId = StudioControllerOntology.specForAgent(agent)?.id;
     if (thinkAgentId == null) {
@@ -536,6 +541,7 @@ class StudioMessageBuilder {
                 )
               : block,
         );
+    final thinkOffset = messages.length;
     messages.addAll(
       buildAgentMessages(
         agent: agent,
@@ -545,8 +551,21 @@ class StudioMessageBuilder {
         priorBriefs: const [],
         isFinalResponse: false,
         isThinkController: true,
+        onRecallRouting: onRecallRouting == null
+            ? null
+            : (routing) => thinkRouting = routing,
       ),
     );
+    if (baseRouting case final base?) {
+      if (thinkRouting case final think?) {
+        onRecallRouting?.call(
+          StudioRecallRouting(base.coverage, base.source, [
+            ...base.positions,
+            for (final position in think.positions) thinkOffset + position,
+          ]),
+        );
+      }
+    }
     messages.add({
       'role': 'user',
       'content':

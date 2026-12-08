@@ -44,6 +44,35 @@ import '../support_app_backup_loop_fixture.dart';
 const _session = 'runtime-private-game';
 const _prompt = 'RUNTIME_PRIVATE_PROMPT';
 const _output = 'RUNTIME_PRIVATE_OUTPUT';
+const _recallBody = 'PRIVATE_RECALL_BODY';
+const _recallContext = StudioContext(
+  slots: {
+    StudioContextSlot.recalledMessages: [
+      PromptMessage(role: 'system', content: _recallBody),
+    ],
+  },
+  history: [],
+  sessionVars: {},
+  globalVars: {},
+  macroContext: MacroContext(
+    charName: _prompt,
+    charId: 'runtime-character',
+    sessionId: _session,
+  ),
+  diagnostics: StudioContextDiagnostics(
+    memoryCoverage: {
+      'rawRecall': {
+        'finalPacking': {
+          'candidates': 3,
+          'selected': [
+            {'key': 'PRIVATE_RECALL_ID'},
+          ],
+          'reason': 'success',
+        },
+      },
+    },
+  ),
+);
 
 // Inherits the existing fixture's file/native/socket tripwires. No dispatcher,
 // broker, probe or HTTP request is invoked by this synthetic original transport.
@@ -103,12 +132,13 @@ final class _Transport implements ChatTransport {
         );
       }
     } else {
-      onComplete?.call(
-        request.captureContext?.stage == 'studio.post_processing'
-            ? _output
-            : '<result agent="continuity">Focus: $_output</result>',
-        null,
-      );
+      final capture = request.captureContext;
+      final text = switch ((capture?.stage, capture?.agentId)) {
+        ('studio.post_processing', _) => _output,
+        ('studio.controller', 'think') => '<audit>$_output</audit>',
+        _ => '<result agent="continuity">Focus: $_output</result>',
+      };
+      onComplete?.call(text, null);
     }
   }
 
@@ -164,6 +194,7 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
   String? streamScenario,
   bool finalResponse = false,
   bool? routeRecall,
+  List<StudioPresetBlock>? recallBlocks,
   int invalidBatchResponses = 0,
 }) async {
   final api = (await native.apiRepo.getById('runtime-studio-api'))!;
@@ -225,6 +256,7 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
           type: StudioBlockType.context,
           contextSlot: StudioContextSlot.recalledMessages,
         ),
+      ...?recallBlocks,
     ],
     agents: disabled
         ? const []
@@ -250,6 +282,7 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
     ),
     diagnostics: StudioContextDiagnostics(),
   );
+  final activeContext = recallBlocks != null ? _recallContext : context;
   final sink = LlmRequestCaptureRepo(native.db);
   final previous = LlmCallEventCapture.sink;
   final requests = LlmRequestCapture.sink;
@@ -261,34 +294,7 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
     if (routeRecall != null) {
       final output = await executor.runFinalGenerator(
         agent: preset.agents.last,
-        context: const StudioContext(
-          slots: {
-            StudioContextSlot.recalledMessages: [
-              PromptMessage(role: 'system', content: 'PRIVATE_RECALL_BODY'),
-            ],
-          },
-          history: [],
-          sessionVars: {},
-          globalVars: {},
-          macroContext: MacroContext(
-            charName: _prompt,
-            charId: 'runtime-character',
-            sessionId: _session,
-          ),
-          diagnostics: StudioContextDiagnostics(
-            memoryCoverage: {
-              'rawRecall': {
-                'finalPacking': {
-                  'candidates': 3,
-                  'selected': [
-                    {'key': 'PRIVATE_RECALL_ID'},
-                  ],
-                  'reason': 'success',
-                },
-              },
-            },
-          ),
-        ),
+        context: _recallContext,
         apiConfig: api,
         config: const StudioConfig(sessionId: _session),
         studioPreset: preset,
@@ -323,13 +329,15 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
       );
     } else if (postProcessing) {
       final brief = await executor.runPostProcessingTracker(
-        agent: const StudioAgent(
-          id: 'post-runtime',
-          controllerId: 'continuity',
-          phase: 'post_processing',
-        ),
+        agent:
+            tracker ??
+            const StudioAgent(
+              id: 'post-runtime',
+              controllerId: 'continuity',
+              phase: 'post_processing',
+            ),
         mainResponse: _prompt,
-        context: context,
+        context: activeContext,
         apiConfig: api,
         config: const StudioConfig(sessionId: _session),
         studioPreset: preset,
@@ -353,8 +361,10 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
           history: const [],
           apiConfig: api,
         ),
-        context: context,
-        finalContext: context,
+        context: tracker?.reasoningMode == 'think-replacement'
+            ? context
+            : activeContext,
+        finalContext: activeContext,
         apiConfig: api,
         sessionId: _session,
         token: token,
@@ -911,9 +921,7 @@ void main() {
             routeRecall: routed,
           );
           expect(
-            sent.single.messages.any(
-              (m) => m['content'] == 'PRIVATE_RECALL_BODY',
-            ),
+            sent.single.messages.any((m) => m['content'] == _recallBody),
             routed,
           );
           final (reader, source, fields) = await _summaries(f);
@@ -946,6 +954,148 @@ void main() {
         });
       },
     );
+  }
+
+  const writerRecall = StudioPresetBlock(
+    id: 'final-recall',
+    injectionPoint: 'final',
+    type: StudioBlockType.context,
+    contextSlot: StudioContextSlot.recalledMessages,
+  );
+  const trackerRecall = StudioPresetBlock(
+    id: 'tracker-recall',
+    injectionPoint: 'specificAgent',
+    targetAgentId: 'continuity',
+    type: StudioBlockType.context,
+    contextSlot: StudioContextSlot.recalledMessages,
+  );
+  const individualTracker = StudioAgent(
+    id: 'continuity',
+    controllerId: 'continuity',
+    name: 'Runtime lorebook',
+  );
+  for (final (name, lane, agent, blocks, routedCount) in const [
+    (
+      'Think',
+      'think',
+      StudioAgent(
+        id: 'think',
+        controllerId: 'think',
+        reasoningMode: 'think-replacement',
+      ),
+      [
+        writerRecall,
+        StudioPresetBlock(
+          id: 'think-recall',
+          injectionPoint: 'specificAgent',
+          targetAgentId: 'think',
+          type: StudioBlockType.context,
+          contextSlot: StudioContextSlot.recalledMessages,
+        ),
+      ],
+      2,
+    ),
+    ('individual tracker', 'tracker', individualTracker, [trackerRecall], 1),
+    ('unrouted tracker', 'tracker', individualTracker, [writerRecall], 0),
+    (
+      'post-processing',
+      'post_processing',
+      StudioAgent(
+        id: 'post_clean',
+        controllerId: 'post_clean',
+        phase: 'post_processing',
+      ),
+      [
+        StudioPresetBlock(
+          id: 'post-recall',
+          injectionPoint: 'cleaner',
+          type: StudioBlockType.context,
+          contextSlot: StudioContextSlot.recalledMessages,
+        ),
+      ],
+      1,
+    ),
+    ('batched tracker', null, null, [trackerRecall], 0),
+  ]) {
+    test('native $name reports only its own Studio Recall routing', () async {
+      await automaticSourcesTest((f) async {
+        await _seed(f.native);
+        final isPostProcessing = lane == 'post_processing';
+        final stage = isPostProcessing
+            ? 'studio.post_processing'
+            : 'studio.controller';
+        final (result, sent) = await _recordPhase(
+          f.native,
+          fail: false,
+          tracker: agent,
+          postProcessing: isPostProcessing,
+          recallBlocks: blocks,
+        );
+        expect(result.status, 'ok');
+        final request = sent.single;
+        expect(request.captureContext!.stage, stage);
+        if (lane == null) {
+          expect(
+            request.messages.map((m) => m['content']).join('\n'),
+            contains(_recallBody),
+          );
+        } else {
+          expect(
+            request.messages.where(
+              (m) => m['role'] == 'system' && m['content'] == _recallBody,
+            ),
+            hasLength(routedCount),
+          );
+        }
+        final expected = lane == null
+            ? null
+            : {
+                'lane': lane,
+                'candidateCount': 3,
+                'packedFragmentCount': 1,
+                'packingReason': 'success',
+                'routedBlockCount': routedCount,
+                'unchangedBlockCount': routedCount,
+              };
+        final repo = LlmRequestCaptureRepo(f.native.db);
+        try {
+          final events = await repo.newestCallEventsForSession(_session);
+          final completed = events.singleWhere(
+            (event) => event.parserCode == 'transport_completed',
+          );
+          expect(completed.stage, stage);
+          expect(completed.callId, request.captureContext!.callId);
+          expect(completed.attempt, request.captureContext!.attempt);
+          final payload = jsonDecode(completed.payloadJson) as Map;
+          expect(payload['studioRecallRouting'], expected);
+          expect(completed.payloadJson, isNot(contains('PRIVATE_RECALL_')));
+          expect(await repo.newestForSession(_session), isEmpty);
+        } finally {
+          await repo.close();
+        }
+
+        final (reader, source, fields) = await _summaries(f);
+        try {
+          final observations = <Map<String, Object?>>[];
+          for (final field in fields) {
+            final page = await reader.read(
+              source,
+              reader.approvalScope(source)!,
+              nav.ReadQuery(field.selection, 0, 0),
+              const nav.WorkBound(),
+            );
+            final fact = page.items.single.payload as Map<String, Object?>;
+            if (fact['reason'] == 'transport_completed') observations.add(fact);
+          }
+          final fact = observations.single;
+          expect(fact['stage'], stage);
+          expect((fact['callFacts'] as Map)['studioRecallRouting'], expected);
+          expect(jsonEncode(fact), isNot(contains('PRIVATE_RECALL_')));
+        } finally {
+          reader.retire();
+        }
+      });
+    });
   }
 
   for (final scenario in [

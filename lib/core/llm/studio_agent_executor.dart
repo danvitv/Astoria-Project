@@ -102,6 +102,7 @@ class StudioAgentExecutor {
       final isThink = agent.reasoningMode == 'think-replacement';
       final settings = turnConfig?.pipelineSettings ?? _readPipelineSettings();
       StudioHistorySelectionPlan? historySelection;
+      StudioRecallRouting? recallRouting;
       if (isThink && (finalAgent == null || finalContext == null)) {
         throw StateError('Think controller requires the Main Writer context.');
       }
@@ -119,6 +120,7 @@ class StudioAgentExecutor {
                   .studioAgent
                   .studioFinalExcludeReasoningFromContextBudget,
               onHistorySelection: (plan) => historySelection = plan,
+              onRecallRouting: (routing) => recallRouting = routing,
             )
           : _messageBuilder.buildAgentMessages(
               agent: agent,
@@ -129,6 +131,7 @@ class StudioAgentExecutor {
               isFinalResponse: false,
               trackerContextOverride: trackerContextOverride,
               onHistorySelection: (plan) => historySelection = plan,
+              onRecallRouting: (routing) => recallRouting = routing,
             );
       final result = await _runner.runAgent(
         agent: agent,
@@ -144,6 +147,7 @@ class StudioAgentExecutor {
         onIntermediateUpdate: onIntermediateUpdate,
         diagnosticContext: diagnosticContext,
         studioHistorySelection: historySelection,
+        studioRecallRouting: recallRouting,
       );
       return StudioStageBrief(
         agentId: agent.id,
@@ -218,6 +222,7 @@ class StudioAgentExecutor {
                 .studioAgent
                 .studioPostControllerContextSize;
         StudioHistorySelectionPlan? historySelection;
+        StudioRecallRouting? recallRouting;
         final messages = _messageBuilder.buildAgentMessages(
           agent: agent,
           trackerContextOverride: override,
@@ -228,6 +233,7 @@ class StudioAgentExecutor {
           isFinalResponse: false,
           mainResponse: mainResponse,
           onHistorySelection: (plan) => historySelection = plan,
+          onRecallRouting: (routing) => recallRouting = routing,
         );
         final result = await _runner.runAgent(
           agent: agent,
@@ -242,6 +248,7 @@ class StudioAgentExecutor {
           userName: context.macroContext.userName,
           diagnosticContext: attemptContext,
           studioHistorySelection: historySelection,
+          studioRecallRouting: recallRouting,
         );
         final text = result.text.trim();
         return StudioStageBrief(

@@ -204,6 +204,61 @@ void main() {
     expect(jsonEncode(result), isNot(contains('PRIVATE_')));
   });
 
+  test('saved Studio Recall routing requires an exact lane and stage pair', () {
+    const counts = {
+      'candidateCount': 1,
+      'packedFragmentCount': 1,
+      'packingReason': 'success',
+      'routedBlockCount': 1,
+      'unchangedBlockCount': 1,
+    };
+    final withRouting = StudioRuntimeCallFacts.payload(
+      request: StudioRuntimeCallFacts.constructedRequest(request),
+      elapsedMs: 50,
+      chunkCount: 2,
+      firstChunkMs: 10,
+      maxChunkGapMs: 20,
+      contentOffset: 8,
+      reasoningOffset: 5,
+      completionReason: 'complete',
+      studioRequestBudget: StudioRequestBudgetFacts.fromRequest(
+        request,
+        contextSize: 8192,
+      )!,
+      studioRecallRouting: counts,
+    );
+    const stageByLane = <String?, String>{
+      null: 'studio.final',
+      'think': 'studio.controller',
+      'tracker': 'studio.controller',
+      'post_processing': 'studio.post_processing',
+    };
+    for (final lane in [
+      ...stageByLane.keys,
+      'writer',
+      'PRIVATE_UNKNOWN_LANE',
+    ]) {
+      for (final stage in stageByLane.values.toSet()) {
+        final routing = {...counts, 'lane': ?lane};
+        final result = RecordedStudioRuntime.fromColumns({
+          ...completion,
+          'stage': stage,
+          'payload_json': jsonEncode({
+            ...withRouting,
+            'studioRecallRouting': routing,
+          }),
+        });
+        expect(result, isNotNull);
+        expect(
+          (result!['callFacts'] as Map?)?['studioRecallRouting'],
+          stageByLane[lane] == stage ? routing : null,
+          reason: 'lane=$lane, stage=$stage',
+        );
+        expect(jsonEncode(result), isNot(contains('PRIVATE_UNKNOWN_LANE')));
+      }
+    }
+  });
+
   test('finite projected output limit retains whole-unit redaction', () {
     final result = RecordedStudioRuntime.fromColumns(completion)!;
     final encoded = jsonEncode(result);

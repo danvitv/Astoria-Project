@@ -118,8 +118,12 @@ separate. Verified against retained Studio runtime rows with a fake model transp
   recorded position. The device-local **Settings → Advanced → Save Raw Recall text**
   toggle defaults off for protected saved connections. When on, it retains only the
   redacted Recall fragment in request history; disabling it stops future capture.
-  Older/missing or ambiguously mapped captures are unavailable. Studio Main Writer
-  routing counts do not offer captured Recall excerpts.
+  Older/missing or ambiguously mapped captures are unavailable. Studio records
+  routing counts per Main Writer, Think, individual tracker and post-processing
+  attempt. The counts cover dedicated Recall blocks in the constructed request,
+  without captured excerpts. Shared controller batches have no per-tracker
+  routing facts. Older readers still recognize Writer routing but do not decode
+  the expanded call facts for the added lanes.
 
 ## November 5, 2026 checkpoint and earlier deliveries
 
@@ -356,7 +360,7 @@ or sent.
 | Setup and actions | Theme/provider entries open native settings. Existing bounded UI/configuration and character/persona/lorebook/preset/Studio/Memory tools retain their original action-specific restrictions; the read grant does not enable every action. This is not arbitrary application control or a universal mutation/Undo engine. |
 | Loaded roleplay title | Exact native-confirmed rename and retained conditional Undo for one selected, idle original chat owner. Absent/null/empty/text titles, unrelated data and native replacement/cascade retirement are covered. No bootstrap or full roleplay CRUD; external/untracked ABA is not certified. |
 | Recorded Studio diagnosis | Finite phase/controller/call outcomes with stable attempts and opaque references; separate post-processing selection, Send/Regenerate/retry local commits, and Continue append outcomes. Native credential-backed Studio calls omit raw captures. Missing branches remain unknown. |
-| Recorded Raw Recall | Ordinary preset-based Send separates lexical reranking and provisional admission from packing and optional sanitized captured text. Studio Main Writer reports dedicated Recall routing counts only. Neither reader attests provider receipt. |
+| Recorded Raw Recall | Ordinary preset-based Send separates lexical reranking and provisional admission from packing and optional sanitized captured text. Studio reports dedicated Recall routing counts for Main Writer, Think, individual trackers and post-processing. Neither reader attests provider receipt. |
 | Passive rich replies | Native selectable headings/lists/literal code fences without links, loaders, HTML execution or actions. Current-policy projected text remains the only input. |
 | Chub credentials | Dedicated guarded vault custody and native consumers; provider state has no key, logout records an empty tombstone, HTTP publication preserves original and current redaction. Legacy plaintext is retained; other credential families and native-device validation remain open. |
 | Saucepan credentials | Dedicated guarded bearer-token custody, native extraction/account consumers, newest login/set/logout admission and empty tombstone. Failed storage permits no fallback; corrupt handle metadata does not hide authentication. Legacy plaintext stays; device/URL-dialog UI validation is not claimed. |
