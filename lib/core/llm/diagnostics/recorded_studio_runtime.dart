@@ -130,7 +130,7 @@ abstract final class RecordedStudioRuntime {
       if (routing is Map<String, Object?> &&
           !switch ((stage, routing['lane'])) {
             ('studio.final', null) ||
-            ('studio.controller', 'think' || 'tracker') ||
+            ('studio.controller', 'think' || 'tracker' || 'controller_batch') ||
             ('studio.post_processing', 'post_processing') => true,
             _ => false,
           }) {

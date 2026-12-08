@@ -34,7 +34,9 @@ import 'package:glaze_flutter/core/llm/transport/llm_capture_context.dart';
 import 'package:glaze_flutter/core/llm/transport/llm_request_capture.dart';
 import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/pipeline_settings.dart';
+import 'package:glaze_flutter/core/models/preset.dart';
 import 'package:glaze_flutter/core/models/studio_config.dart';
+import 'package:glaze_flutter/core/models/studio_regex.dart';
 import 'package:glaze_flutter/core/support/source_navigation.dart' as nav;
 import 'package:glaze_flutter/features/support_assistant/models/support_permission_preferences.dart';
 
@@ -195,6 +197,7 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
   bool finalResponse = false,
   bool? routeRecall,
   List<StudioPresetBlock>? recallBlocks,
+  List<StudioRegex> regexes = const [],
   int invalidBatchResponses = 0,
 }) async {
   final api = (await native.apiRepo.getById('runtime-studio-api'))!;
@@ -209,6 +212,7 @@ Future<(PreGenPhaseResult, List<ChatTransportRequest>)> _recordPhase(
   final builder = StudioMessageBuilder(
     const StudioPromptText(),
     StudioBriefDeduper(parser),
+    readStudioRegexes: () => regexes,
   );
   final runner = AgentRunner(
     configResolver: AgentConfigResolver(
@@ -1016,11 +1020,13 @@ void main() {
       1,
     ),
     ('batched tracker', null, null, [trackerRecall], 0),
+    ('transformed batch', null, null, [trackerRecall], 0),
   ]) {
     test('native $name reports only its own Studio Recall routing', () async {
       await automaticSourcesTest((f) async {
         await _seed(f.native);
         final isPostProcessing = lane == 'post_processing';
+        final transformed = name == 'transformed batch';
         final stage = isPostProcessing
             ? 'studio.post_processing'
             : 'studio.controller';
@@ -1030,6 +1036,21 @@ void main() {
           tracker: agent,
           postProcessing: isPostProcessing,
           recallBlocks: blocks,
+          regexes: transformed
+              ? const [
+                  StudioRegex(
+                    script: PresetRegex(
+                      id: 'remove-recall',
+                      name: 'Remove Recall',
+                      regex: 'PRIVATE_RECALL_BODY',
+                      replacement: '',
+                      placement: [4],
+                      promptOnly: true,
+                    ),
+                    stages: {'pregen'},
+                  ),
+                ]
+              : const [],
         );
         expect(result.status, 'ok');
         final request = sent.single;
@@ -1037,7 +1058,7 @@ void main() {
         if (lane == null) {
           expect(
             request.messages.map((m) => m['content']).join('\n'),
-            contains(_recallBody),
+            transformed ? isNot(contains(_recallBody)) : contains(_recallBody),
           );
         } else {
           expect(
@@ -1047,16 +1068,15 @@ void main() {
             hasLength(routedCount),
           );
         }
-        final expected = lane == null
-            ? null
-            : {
-                'lane': lane,
-                'candidateCount': 3,
-                'packedFragmentCount': 1,
-                'packingReason': 'success',
-                'routedBlockCount': routedCount,
-                'unchangedBlockCount': routedCount,
-              };
+        final expected = {
+          'lane': lane ?? 'controller_batch',
+          'candidateCount': 3,
+          'packedFragmentCount': 1,
+          'packingReason': 'success',
+          'routedBlockCount': lane == null ? 1 : routedCount,
+          if (!transformed)
+            'unchangedBlockCount': lane == null ? 1 : routedCount,
+        };
         final repo = LlmRequestCaptureRepo(f.native.db);
         try {
           final events = await repo.newestCallEventsForSession(_session);

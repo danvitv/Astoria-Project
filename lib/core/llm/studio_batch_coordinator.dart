@@ -9,6 +9,7 @@ import 'studio_turn_config_snapshot.dart';
 import 'studio/studio_context.dart';
 import 'studio/studio_history_limiter.dart';
 import 'diagnostics/studio_runtime_diagnostics.dart';
+import 'diagnostics/studio_recall_routing.dart';
 import 'transport/llm_capture_context.dart';
 
 /// Runs a batch group of Studio chat-time trackers: builds the batched
@@ -51,10 +52,12 @@ class StudioBatchCoordinator {
     StudioTurnConfigSnapshot? turnConfig,
   }) async {
     StudioHistorySelectionPlan? historySelection;
+    var recallBlockCount = 0;
     final sharedMessages = _messageBuilder.buildSharedBatchMessages(
       context: context,
       batchContextSize: batchContextSize,
       onHistorySelection: (plan) => historySelection = plan,
+      onRecallBlocks: (count) => recallBlockCount = count,
     );
     final perAgentTask = <String, String>{};
     for (final agent in group.agents) {
@@ -88,6 +91,11 @@ class StudioBatchCoordinator {
       ],
       stages: const {'pregen', 'specificAgent'},
       context: context,
+    );
+    final recallRouting = StudioRecallRouting.batch(
+      context.diagnostics.memoryCoverage,
+      systemPrompt,
+      recallBlockCount,
     );
     // The batch runs under the first agent's identity (the API config is
     // resolved from the group's `resolved` config anyway), but with the
@@ -130,6 +138,7 @@ class StudioBatchCoordinator {
           userName: context.macroContext.userName,
           diagnosticContext: lastCall,
           studioHistorySelection: historySelection,
+          studioRecallRouting: recallRouting,
         );
         final parsed = _batcher.parseBatchResponse(result.text, group);
         if (_allOk(parsed)) {

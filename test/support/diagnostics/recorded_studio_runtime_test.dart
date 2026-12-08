@@ -231,6 +231,7 @@ void main() {
       null: 'studio.final',
       'think': 'studio.controller',
       'tracker': 'studio.controller',
+      'controller_batch': 'studio.controller',
       'post_processing': 'studio.post_processing',
     };
     for (final lane in [

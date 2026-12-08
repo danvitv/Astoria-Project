@@ -94,8 +94,8 @@ Ordinary preset-based Send records bounded ranking and packing decisions. Rankin
 details cover a prefix of prepared candidates, with ordinal positions and reasons
 but no source identities. The reader links packed fragments to exact positions
 only in an unchanged, opted-in capture. Studio records dedicated Recall routing
-for Main Writer, Think, individual trackers and post-processing calls. Shared
-controller batches, retrieval-to-text attribution and provider/device verification
+for Main Writer, Think, individual trackers, shared controller batches and
+post-processing calls. Retrieval-to-text attribution and provider/device verification
 remain open. Never reconstruct missing historical data from current settings or
 extend ordinary captured-text access to Studio requests.
 

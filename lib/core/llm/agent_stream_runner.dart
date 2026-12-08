@@ -189,7 +189,11 @@ class AgentStreamRunner {
             ),
             ('studio.controller', false) => studioRecallRouting?.observe(
               request.messages,
-              lane: isThinkController ? 'think' : 'tracker',
+              lane: studioRecallRouting.batchBlockCount != null
+                  ? 'controller_batch'
+                  : isThinkController
+                  ? 'think'
+                  : 'tracker',
             ),
             ('studio.post_processing', false) => studioRecallRouting?.observe(
               request.messages,

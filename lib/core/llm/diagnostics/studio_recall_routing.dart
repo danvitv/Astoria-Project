@@ -1,11 +1,18 @@
 /// Transient provenance for the dedicated Recall slot, never serialized into
 /// a provider request. Positions are collected as the builder emits messages.
 final class StudioRecallRouting {
-  const StudioRecallRouting(this.coverage, this.source, this.positions);
+  const StudioRecallRouting(this.coverage, this.source, this.positions)
+    : batchBlockCount = null;
+
+  const StudioRecallRouting.batch(this.coverage, String systemPrompt, int count)
+    : source = systemPrompt,
+      positions = const [],
+      batchBlockCount = count;
 
   final Map<String, dynamic> coverage;
   final String? source;
   final List<int> positions;
+  final int? batchBlockCount;
 
   Map<String, Object?>? observe(
     List<Map<String, dynamic>> request, {
@@ -14,6 +21,24 @@ final class StudioRecallRouting {
     final recall = coverage['rawRecall'];
     final packing = recall is Map ? recall['finalPacking'] : null;
     if (packing is! Map || packing['selected'] is! List) return null;
+    if (batchBlockCount case final count?) {
+      if (lane != 'controller_batch' ||
+          request.firstOrNull?['role'] != 'system') {
+        return null;
+      }
+      return validate({
+        'lane': lane,
+        'candidateCount': packing['candidates'],
+        'packedFragmentCount': (packing['selected'] as List).length,
+        'packingReason': packing['reason'],
+        'routedBlockCount': count,
+        // XML escaping is part of the original serialization. If any part
+        // changes later, do not try to find the private excerpt by text.
+        if (count == 0 || request.first['content'] == source)
+          'unchangedBlockCount': count,
+      });
+    }
+    if (lane == 'controller_batch') return null;
     var unchanged = 0;
     for (final position in positions) {
       if (position < 0 || position >= request.length || source == null) {
@@ -35,13 +60,17 @@ final class StudioRecallRouting {
   }
 
   static Map<String, Object?>? validate(Object? value) {
-    if (value is! Map<String, Object?> ||
-        value.length != (value.containsKey('lane') ? 6 : 5) ||
+    if (value is! Map<String, Object?>) return null;
+    final batch = value['lane'] == 'controller_batch';
+    final unverifiedBatch = batch && !value.containsKey('unchangedBlockCount');
+    if (value.length !=
+            (value.containsKey('lane') && !unverifiedBatch ? 6 : 5) ||
         (value.containsKey('lane') &&
             !const {
               'think',
               'tracker',
               'post_processing',
+              'controller_batch',
             }.contains(value['lane']))) {
       return null;
     }
@@ -59,9 +88,12 @@ final class StudioRecallRouting {
         routed is! int ||
         routed < 0 ||
         routed > 4096 ||
-        unchanged is! int ||
-        unchanged < 0 ||
-        unchanged > routed ||
+        (unverifiedBatch
+            ? routed == 0
+            : unchanged is! int ||
+                  unchanged < 0 ||
+                  unchanged > routed ||
+                  (batch && unchanged != routed)) ||
         !const {
           'success',
           'legacyContent',

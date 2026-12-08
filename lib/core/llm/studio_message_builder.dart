@@ -877,10 +877,25 @@ class StudioMessageBuilder {
     required StudioContext context,
     required int batchContextSize,
     void Function(StudioHistorySelectionPlan plan)? onHistorySelection,
+    void Function(int blockCount)? onRecallBlocks,
   }) {
+    final dynamicContext = context.dynamicContext;
+    if (onRecallBlocks != null) {
+      final recall = Set<PromptMessage>.identity()
+        ..addAll(context.messagesFor(StudioContextSlot.recalledMessages));
+      // The batch protocol serializes only nonempty shared messages.
+      onRecallBlocks(
+        dynamicContext
+            .where(
+              (message) =>
+                  recall.contains(message) && message.content.isNotEmpty,
+            )
+            .length,
+      );
+    }
     final messages = <Map<String, dynamic>>[
       ...context.staticContext.map((message) => message.toApiMap()),
-      ...context.dynamicContext.map((message) => message.toApiMap()),
+      ...dynamicContext.map((message) => message.toApiMap()),
     ];
     final plan = StudioHistoryLimiter.planTrackerHistory(
       context.history,
