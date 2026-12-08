@@ -6,8 +6,7 @@ import '../state/support_workspace_provider.dart';
 
 /// Empty history is not a readable session or a permission grant.
 class SupportSettingsStartSession extends ConsumerStatefulWidget {
-  const SupportSettingsStartSession({super.key, required this.enabled});
-  final bool enabled;
+  const SupportSettingsStartSession({super.key});
 
   @override
   ConsumerState<SupportSettingsStartSession> createState() =>
@@ -18,7 +17,15 @@ class _StartSessionState extends ConsumerState<SupportSettingsStartSession> {
   bool _busy = false, _failed = false;
 
   Future<void> _start() async {
-    if (_busy || !widget.enabled) return;
+    if (_busy) return;
+    final workspace = ref.read(supportWorkspaceProvider);
+    if (workspace.isLoading ||
+        workspace.isBusy ||
+        !workspace.settingsAvailable ||
+        workspace.activeSessionId.isNotEmpty ||
+        workspace.sessions.isNotEmpty) {
+      return;
+    }
     final original = ref.read(supportWorkspaceProvider.notifier);
     setState(() {
       _busy = true;
@@ -53,9 +60,8 @@ class _StartSessionState extends ConsumerState<SupportSettingsStartSession> {
         ),
         const SizedBox(height: 12),
         const Text(
-          'Профиль и разрешения общие для Астории, история — отдельная для каждого чата. '
-          'Создай чат или выбери существующий, чтобы работать с историей и выбранными источниками. '
-          'Создание чата само по себе не отправляет запрос модели и не даёт новых разрешений.',
+          'Чтобы включить чтение, сначала создай сессию Астории. '
+          'После этого сможешь отдельно разрешить доступ. Запрос модели не отправится.',
         ),
         const SizedBox(height: 16),
         GlazeActionButton(
@@ -65,7 +71,9 @@ class _StartSessionState extends ConsumerState<SupportSettingsStartSession> {
           tone: GlazeActionTone.primary,
           expand: true,
           busy: _busy,
-          onTap: widget.enabled && !_busy ? _start : null,
+          onTap: ref.watch(supportWorkspaceProvider).isBusy || _busy
+              ? null
+              : _start,
         ),
         if (_failed) ...[
           const SizedBox(height: 12),

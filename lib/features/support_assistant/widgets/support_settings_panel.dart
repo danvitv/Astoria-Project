@@ -258,7 +258,14 @@ class SupportSettingsPanel extends ConsumerWidget {
               ),
             ),
           if (focus.includes(SupportSettingsFocus.privacy))
-            SupportPrivacyGroup(focusedPermission: focusedPermission),
+            SupportPrivacyGroup(
+              focusedPermission: focusedPermission,
+              canStartFirstSession:
+                  isOriginalUiCurrent == null &&
+                  !workspace.isLoading &&
+                  workspace.activeSessionId.isEmpty &&
+                  workspace.sessions.isEmpty,
+            ),
           if (focus == SupportSettingsFocus.all) ...[
             MenuGroup(
               header: 'Репорт разработчику',

@@ -186,10 +186,36 @@ void main() {
 
                 if (empty) {
                   expect(state().sessions, isEmpty);
-                  await _tap(tester, find.byTooltip('+ Новая сессия'));
+                  final start = find.byKey(
+                    const ValueKey('support_settings_start_session'),
+                  );
+                  if (start.evaluate().isEmpty) {
+                    await tester.scrollUntilVisible(
+                      start,
+                      250,
+                      scrollable: find
+                          .descendant(
+                            of: find.byKey(
+                              const ValueKey('support_settings_scroll'),
+                            ),
+                            matching: find.byType(Scrollable),
+                          )
+                          .first,
+                    );
+                  }
+                  expect(
+                    find.byType(SupportApplicationDataConsentSheet),
+                    findsNothing,
+                  );
+                  await _tap(tester, start);
                   await _until(
                     tester,
                     () => state().activeSessionId.isNotEmpty && !state().isBusy,
+                  );
+                  expect(start, findsNothing);
+                  expect(
+                    find.byType(SupportApplicationDataConsentSheet),
+                    findsNothing,
                   );
                 }
                 final id = state().activeSessionId;

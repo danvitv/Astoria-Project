@@ -9,6 +9,7 @@ import '../state/support_native_provider.dart';
 import '../state/support_data_consent_admission.dart';
 import 'support_application_data_consent.dart';
 import 'support_privacy_review_sheet.dart';
+import 'support_settings_start_session.dart';
 
 /// One application-wide read control shared by desktop and mobile. Existing
 /// contextual cards may navigate here, but cannot open a picker or grant data.
@@ -18,10 +19,12 @@ class SupportPrivacyGroup extends ConsumerStatefulWidget {
     this.focusedPermission,
     this.initialSessionSource,
     this.initialRecipientReview = false,
+    this.canStartFirstSession = false,
   });
   final SupportPermission? focusedPermission;
   final SupportConsentSelectionSource? initialSessionSource;
   final bool initialRecipientReview;
+  final bool canStartFirstSession;
 
   @override
   ConsumerState<SupportPrivacyGroup> createState() => _PrivacyGroupState();
@@ -147,6 +150,8 @@ class _PrivacyGroupState extends ConsumerState<SupportPrivacyGroup> {
         .firstOrNull;
     final available =
         view.availability == SupportPermissionAvailability.available;
+    final needsFirstSession =
+        widget.canStartFirstSession && view.sessionId.isEmpty;
     return MenuGroup(
       key: const ValueKey('support_privacy_group'),
       header: 'Данные и приватность',
@@ -164,7 +169,9 @@ class _PrivacyGroupState extends ConsumerState<SupportPrivacyGroup> {
             onChanged: (enabled) => _change(view, enabled),
           ),
         ),
-        if (!available)
+        if (needsFirstSession)
+          const SupportSettingsStartSession()
+        else if (!available)
           Padding(
             padding: const EdgeInsets.all(16),
             child: Text(
