@@ -435,6 +435,193 @@ Future<void> _acceptSeedEvent(
 }
 
 void main() {
+  test(
+    'only the explicit draft successor of the exact original is recorded',
+    () async {
+      final harness = await _makeHarness();
+      final registry = MemoryEventRegistryRepo(harness.db);
+      await _seedBook(harness);
+      final entries = (await harness.repo.getBySessionId(_sessionId))!.entries;
+      await _acceptSeedEvent(registry, 'exact-original', entries);
+      await _acceptSeedEvent(registry, 'shares-all-sources', entries);
+      final first = entries.first;
+      final revised = (await harness.repo.reviseEntry(
+        sessionId: _sessionId,
+        expected: first,
+        proposed: first.copyWith(content: 'Current promise evidence.'),
+      ))!;
+      final job = (await harness.batch.enqueueEventRebuild(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        eventId: 'exact-original',
+      ))!;
+      final items = await harness.jobRepo.getItems(job.id);
+      final firstId = items
+          .singleWhere((item) => item.memoryEntryId == first.id)
+          .proposedEventId;
+      final secondId = items
+          .singleWhere((item) => item.memoryEntryId == entries.last.id)
+          .proposedEventId;
+      harness.transport.respond = (_, pack) async {
+        final draft =
+            jsonDecode(_singleEventDraft(pack)) as Map<String, dynamic>;
+        draft['events'] = [
+          for (final (id, ref) in [
+            (firstId, first.id),
+            (secondId, entries.last.id),
+          ])
+            {
+              'eventId': id,
+              'kind': 'action',
+              'description': 'Reviewed event $ref',
+              'state': 'completed',
+              'sourceRefs': ['entry:$ref'],
+              'boundary': null,
+              'semantics': null,
+            },
+        ];
+        return jsonEncode(draft);
+      };
+      expect(await _run(harness, 'rebuild-runner'), isTrue);
+      final review = (await harness.batch.loadSessionReview(_sessionId))!;
+      expect(review.rebuildOriginal?.id, 'exact-original');
+      expect(
+        await harness.batch.acceptReviewed(
+          jobId: job.id,
+          expectedVersion: review.jobVersion,
+          isCurrent: _alwaysCurrent,
+          replacementEventId: 'shares-all-sources',
+        ),
+        isFalse,
+      );
+      expect((await harness.job(job.id))!.status, 'review_pending');
+      expect(await harness.eventCount(), 2);
+
+      await harness.jobRepo.cancel(job.id);
+      await harness.jobRepo.revive(job.id);
+      expect(await _run(harness, 'redraft-runner'), isTrue);
+      final redraft = (await harness.batch.loadReview(job.id))!;
+      expect(redraft.jobVersion, isNot(review.jobVersion));
+      expect(
+        await harness.batch.acceptReviewed(
+          jobId: job.id,
+          expectedVersion: review.jobVersion,
+          isCurrent: _alwaysCurrent,
+          replacementEventId: secondId,
+        ),
+        isFalse,
+      );
+      expect(
+        await harness.batch.reject(job.id, expectedVersion: review.jobVersion),
+        isFalse,
+      );
+      expect((await harness.job(job.id))!.status, 'review_pending');
+      expect(await harness.eventCount(), 2);
+
+      await harness.db.customStatement(
+        '''CREATE TRIGGER block_replacement_test
+      BEFORE UPDATE OF status ON memory_consolidation_job_rows
+      WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'test failure'); END''',
+      );
+      await expectLater(
+        harness.batch.acceptReviewed(
+          jobId: job.id,
+          expectedVersion: redraft.jobVersion,
+          isCurrent: _alwaysCurrent,
+          replacementEventId: secondId,
+        ),
+        throwsA(anything),
+      );
+      expect(await harness.eventCount(), 2);
+      expect(
+        await harness.db.select(harness.db.memoryEventReplacementRows).get(),
+        isEmpty,
+      );
+      expect((await harness.job(job.id))!.status, 'review_pending');
+      await harness.db.customStatement('DROP TRIGGER block_replacement_test');
+
+      final choices = await Future.wait([
+        for (final id in [secondId, firstId])
+          harness.batch.acceptReviewed(
+            jobId: job.id,
+            expectedVersion: redraft.jobVersion,
+            isCurrent: _alwaysCurrent,
+            replacementEventId: id,
+          ),
+      ]);
+      expect(choices, [true, false]);
+      expect((await harness.job(job.id))!.status, 'completed');
+      expect(await harness.eventCount(), 4);
+      expect(await harness.linkCount(), 0);
+      Future<List<MemoryEventReplacementRow>> edges() => registry
+          .getReplacementEdges(sessionId: _sessionId, branchId: _sessionId);
+      final edge = (await edges()).single;
+      expect(edge.originalEventId, 'exact-original');
+      expect(edge.successorEventId, secondId);
+      final latestEntry = (await harness.repo.getBySessionId(
+        _sessionId,
+      ))!.entries.singleWhere((entry) => entry.id == entries.last.id);
+      await harness.repo.reviseEntry(
+        sessionId: _sessionId,
+        expected: latestEntry,
+        proposed: latestEntry.copyWith(title: 'Changed successor evidence.'),
+      );
+      final history = await registry.getInvalidatedEventHistory(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+      );
+      expect(
+        history
+            .singleWhere((row) => row.event.id == 'exact-original')
+            .replacements
+            .single
+            .id,
+        secondId,
+      );
+      expect(
+        history
+            .singleWhere((row) => row.event.id == 'shares-all-sources')
+            .replacements,
+        isEmpty,
+      );
+      expect(history.map((row) => row.event.id), contains(secondId));
+      expect(await edges(), [edge]);
+      expect(
+        (await registry.getActiveEvents(
+          sessionId: _sessionId,
+          branchId: _sessionId,
+        )).map((event) => event.id),
+        [firstId],
+      );
+      expect(revised.id, first.id);
+
+      final wire = (await MemoryEventRegistrySyncRepo(
+        harness.db,
+      ).getBySessionId(_sessionId))!;
+      expect(wire['schemaVersion'], 4);
+      expect(wire['links'], isEmpty);
+      final target = await _makeHarness();
+      final sync = MemoryEventRegistrySyncRepo(target.db);
+      final bad = {
+        ...wire,
+        'replacements': [edge.copyWith(successorEventId: 'missing').toJson()],
+      };
+      await expectLater(
+        sync.mergeBySessionId(_sessionId, bad),
+        throwsFormatException,
+      );
+      expect(await target.eventCount(), 0);
+      expect(await sync.mergeBySessionId(_sessionId, wire), wire);
+      expect(await sync.mergeBySessionId(_sessionId, wire), wire);
+      expect(await target.linkCount(), 0);
+      await sync.deleteBySessionId(_sessionId);
+      expect(
+        await target.db.select(target.db.memoryEventReplacementRows).get(),
+        isEmpty,
+      );
+    },
+  );
+
   test('a newer event rebuild retires only its stale review', () async {
     final harness = await _makeHarness();
     await _seedBook(harness);
@@ -613,6 +800,7 @@ void main() {
           ({
             MemoryEventRow event,
             List<MemoryEventInvalidationRow> invalidations,
+            List<MemoryEventRow> replacements,
           })
         >
       >
@@ -658,6 +846,7 @@ void main() {
       expect(await harness.eventCount(), 3);
       final review = (await harness.batch.loadReview(job.id))!;
       expect(review.modelCallCount, 1);
+      expect(review.rebuildOriginal, old.event);
       expect(
         await harness.batch.acceptReviewed(
           jobId: job.id,
@@ -669,6 +858,7 @@ void main() {
       final preserved = (await history()).single;
       expect(preserved.event, old.event);
       expect(preserved.invalidations, old.invalidations);
+      expect(preserved.replacements, isEmpty);
       final active = await registry.getActiveEvents(
         sessionId: _sessionId,
         branchId: _sessionId,

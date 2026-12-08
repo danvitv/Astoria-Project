@@ -259,11 +259,60 @@ class MemoryEventRegistryRepo {
             ]))
           .get();
 
+  /// Historical-only, even when the successor has since been invalidated.
+  Future<List<MemoryEventReplacementRow>> getReplacementEdges({
+    required String sessionId,
+    required String branchId,
+  }) async {
+    final replacements = db.memoryEventReplacementRows;
+    final original = db.alias(db.memoryEventRows, 'replacement_original');
+    final successor = db.alias(db.memoryEventRows, 'replacement_successor');
+    final invalidation = db.memoryEventInvalidationRows;
+    final invalidated = db.selectOnly(invalidation)
+      ..addColumns([invalidation.targetId])
+      ..where(
+        invalidation.sessionId.equals(sessionId) &
+            invalidation.branchId.equals(branchId) &
+            invalidation.targetType.equals('event'),
+      );
+    final query =
+        db.select(replacements).join([
+            innerJoin(
+              original,
+              original.id.equalsExp(replacements.originalEventId) &
+                  original.sessionId.equals(sessionId) &
+                  original.branchId.equals(branchId) &
+                  original.status.equals('active'),
+            ),
+            innerJoin(
+              successor,
+              successor.id.equalsExp(replacements.successorEventId) &
+                  successor.sessionId.equals(sessionId) &
+                  successor.branchId.equals(branchId) &
+                  successor.status.equals('active'),
+            ),
+          ])
+          ..where(
+            replacements.sessionId.equals(sessionId) &
+                replacements.branchId.equals(branchId) &
+                replacements.originalEventId.isInQuery(invalidated),
+          )
+          ..orderBy([
+            OrderingTerm.asc(replacements.acceptedAt),
+            OrderingTerm.asc(replacements.successorEventId),
+          ]);
+    return [for (final row in await query.get()) row.readTable(replacements)];
+  }
+
   /// Historical accepted rows with their recorded event invalidations. Links
   /// have separate invalidation records, and shared sources imply no lineage.
   Future<
     List<
-      ({MemoryEventRow event, List<MemoryEventInvalidationRow> invalidations})
+      ({
+        MemoryEventRow event,
+        List<MemoryEventInvalidationRow> invalidations,
+        List<MemoryEventRow> replacements,
+      })
     >
   >
   getInvalidatedEventHistory({
@@ -292,10 +341,28 @@ class MemoryEventRegistryRepo {
                 (row) => OrderingTerm.asc(row.id),
               ]))
             .get();
+    final eventsById = {for (final event in events) event.id: event};
+    final replacementsByOriginal = <String, List<MemoryEventRow>>{};
+    for (final edge in await getReplacementEdges(
+      sessionId: sessionId,
+      branchId: branchId,
+    )) {
+      if (eventsById[edge.successorEventId] case final successor?) {
+        replacementsByOriginal
+            .putIfAbsent(edge.originalEventId, () => [])
+            .add(successor);
+      }
+    }
     return [
       for (final event in events)
         if (byEvent[event.id] case final invalidations?)
-          (event: event, invalidations: List.unmodifiable(invalidations)),
+          (
+            event: event,
+            invalidations: List.unmodifiable(invalidations),
+            replacements: List.unmodifiable(
+              replacementsByOriginal[event.id] ?? [],
+            ),
+          ),
     ];
   });
 

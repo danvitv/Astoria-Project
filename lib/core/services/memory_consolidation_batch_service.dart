@@ -33,6 +33,8 @@ final class MemoryConsolidationPackageReview {
     required this.response,
     this.boundedStoryInput = false,
     this.modelCallCount = 1,
+    this.rebuildOriginal,
+    this.jobVersion,
   });
 
   final String jobId;
@@ -40,6 +42,8 @@ final class MemoryConsolidationPackageReview {
   final MemoryConsolidationPackageResponse response;
   final bool boundedStoryInput;
   final int modelCallCount;
+  final MemoryEventRow? rebuildOriginal;
+  final int? jobVersion;
 }
 
 /// One bounded slice of the initial book scan: the entries that would be
@@ -666,7 +670,7 @@ class MemoryConsolidationBatchService {
             ))
             .getSingleOrNull();
     if (job == null) return null;
-    return _decodeEnvelope(job.id, job.packageDraftJson!);
+    return _loadReviewEnvelope(job);
   }
 
   /// Returns a portable local-only diagnostic report for a failed package.
@@ -729,7 +733,25 @@ class MemoryConsolidationBatchService {
               ..limit(1))
             .getSingleOrNull();
     if (job == null) return null;
-    return _decodeEnvelope(job.id, job.packageDraftJson!);
+    return _loadReviewEnvelope(job);
+  }
+
+  Future<MemoryConsolidationPackageReview> _loadReviewEnvelope(
+    MemoryConsolidationJobRow job,
+  ) async {
+    final review = _decodeEnvelope(job.id, job.packageDraftJson!);
+    return MemoryConsolidationPackageReview(
+      jobId: review.jobId,
+      jobVersion: job.version,
+      pack: review.pack,
+      response: review.response,
+      boundedStoryInput: review.boundedStoryInput,
+      modelCallCount: review.modelCallCount,
+      rebuildOriginal: await jobRepo.resolveRebuildOriginal(
+        job,
+        reviewedPack: review.pack,
+      ),
+    );
   }
 
   /// Accepts the reviewed package graph atomically: the acceptance callback
@@ -738,13 +760,28 @@ class MemoryConsolidationBatchService {
   Future<bool> acceptReviewed({
     required String jobId,
     required bool Function() isCurrent,
+    int? expectedVersion,
     String acceptedBy = 'user',
+    String? replacementEventId,
   }) async {
     try {
       return await jobRepo.acceptReviewedPackage(
         jobId: jobId,
+        expectedVersion: expectedVersion,
+        replacementEventId: replacementEventId,
         acceptReviewed: (draftJson, job) async {
           final review = _decodeEnvelope(jobId, draftJson);
+          if (replacementEventId != null &&
+              (!review.response.events.any(
+                    (event) => event.eventId == replacementEventId,
+                  ) ||
+                  await jobRepo.resolveRebuildOriginal(
+                        job,
+                        reviewedPack: review.pack,
+                      ) ==
+                      null)) {
+            throw const _InvalidReplacementSelection();
+          }
           final isEventRebuild = MemoryConsolidationJobRepo.isEventRebuild(job);
           if ((isEventRebuild || review.modelCallCount == 2) &&
               !await packBuilder.isPackCurrent(
@@ -760,13 +797,19 @@ class MemoryConsolidationBatchService {
             acceptedBy: acceptedBy,
             boundedStoryInput: review.boundedStoryInput,
           );
-          if (!accepted) {
+          if (!accepted || !isCurrent()) {
             throw const MemoryConsolidationStaleException();
           }
         },
       );
+    } on _InvalidReplacementSelection {
+      return false;
     } on MemoryConsolidationStaleException {
-      await jobRepo.cancel(jobId, reason: 'source_context_changed');
+      await jobRepo.cancel(
+        jobId,
+        reason: 'source_context_changed',
+        expectedVersion: expectedVersion,
+      );
       return false;
     }
   }
@@ -776,8 +819,11 @@ class MemoryConsolidationBatchService {
   /// the registry.
   /// A rejected review is also a user decision, but distinct from a plain
   /// cancel so the queue can tell "отклонено при проверке" from "отменено".
-  Future<bool> reject(String jobId) =>
-      jobRepo.cancel(jobId, reason: 'rejected_by_user');
+  Future<bool> reject(String jobId, {int? expectedVersion}) => jobRepo.cancel(
+    jobId,
+    reason: 'rejected_by_user',
+    expectedVersion: expectedVersion,
+  );
 
   MemoryEntryRevision _activeRevision(MemoryEntry entry) {
     final revisionId = entry.activeRevisionId;
@@ -906,4 +952,8 @@ class MemoryConsolidationBatchService {
       modelCallCount: envelope['modelCallCount'] == 2 ? 2 : 1,
     );
   }
+}
+
+class _InvalidReplacementSelection implements Exception {
+  const _InvalidReplacementSelection();
 }

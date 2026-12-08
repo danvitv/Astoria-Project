@@ -71,6 +71,7 @@ class _V136Database extends AppDatabase {
     'reconciliation_state_checkpoint_rows',
     'reconciliation_state_transition_rows',
     'lorebook_entry_snapshots', // v148
+    'memory_event_replacement_rows', // v151
   };
 
   @override
@@ -153,8 +154,8 @@ Future<void> _assertCurrentSchema(
   AppDatabase db,
   Map<String, String> expected,
 ) async {
-  expect(db.schemaVersion, 150);
-  expect(db.allTables, hasLength(77));
+  expect(db.schemaVersion, 151);
+  expect(db.allTables, hasLength(78));
   expect(
     (await db.customSelect('PRAGMA user_version').getSingle()).read<int>(
       'user_version',

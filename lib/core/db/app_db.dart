@@ -92,6 +92,7 @@ part 'migrations/upgrade_v148.dart';
     MemoryEventSourceRows,
     MemoryEventLinkRows,
     MemoryEventInvalidationRows,
+    MemoryEventReplacementRows,
     MemoryConsolidationJobRows,
     MemoryConsolidationJobItemRows,
     StudioConfigRows,
@@ -325,7 +326,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 150;
+  int get schemaVersion => 151;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -426,6 +427,15 @@ class AppDatabase extends _$AppDatabase {
                       names.indexOf('created_at'))) {
             await m.alterTable(TableMigration(table));
           }
+        }
+      }
+      if (from < 151) {
+        await m.createTable(memoryEventReplacementRows);
+        final columns = await customSelect(
+          'PRAGMA table_info(memory_consolidation_job_rows)',
+        ).get();
+        if (!columns.any((row) => row.read<String>('name') == 'rebuild_original_event_id')) {
+          await m.addColumn(memoryConsolidationJobRows, memoryConsolidationJobRows.rebuildOriginalEventId);
         }
       }
       if (from < 146) await _installChatMessageStagingLifecycle();

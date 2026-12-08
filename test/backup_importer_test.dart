@@ -1064,7 +1064,7 @@ void main() {
         ..addFile(
           ArchiveFile.bytes(
             'manifest.json',
-            utf8.encode(jsonEncode({'schemaVersion': 17})),
+            utf8.encode(jsonEncode({'schemaVersion': 18})),
           ),
         );
 
@@ -1122,6 +1122,7 @@ void main() {
       bool malformedInvalidation = false,
       String sourceMessageId = 'message-1',
       bool includeMemoryBook = true,
+      String? replacementSuccessor,
     }) {
       final archive = Archive()
         ..addFile(
@@ -1134,7 +1135,30 @@ void main() {
           ArchiveFile.bytes(
             'tables/memory_event_rows.jsonl',
             utf8.encode(
-              '${jsonEncode({'id': 'event-$generation', 'session_id': 'session-1', 'branch_id': 'session-1', 'kind': 'promise', 'description': 'Return the key', 'state': 'open', 'accepted_at': 10, 'created_at': 10, 'semantics_json': ?semantics})}\n',
+              [
+                {
+                  'id': 'event-$generation',
+                  'session_id': 'session-1',
+                  'branch_id': 'session-1',
+                  'kind': 'promise',
+                  'description': 'Return the key',
+                  'state': 'open',
+                  'accepted_at': 10,
+                  'created_at': 10,
+                  'semantics_json': ?semantics,
+                },
+                if (replacementSuccessor != null)
+                  {
+                    'id': 'another-event',
+                    'session_id': 'session-1',
+                    'branch_id': 'session-1',
+                    'kind': 'action',
+                    'description': 'Returned the key',
+                    'state': 'completed',
+                    'accepted_at': 12,
+                    'created_at': 12,
+                  },
+              ].map((row) => '${jsonEncode(row)}\n').join(),
             ),
           ),
         )
@@ -1183,6 +1207,17 @@ void main() {
           ),
         );
 
+      if (replacementSuccessor != null) {
+        archive.addFile(
+          ArchiveFile.bytes(
+            'tables/memory_event_replacement_rows.jsonl',
+            utf8.encode(
+              '${jsonEncode({'session_id': 'session-1', 'branch_id': 'session-1', 'original_event_id': 'event-$generation', 'successor_event_id': replacementSuccessor, 'accepted_at': 12})}\n',
+            ),
+          ),
+        );
+      }
+
       for (final (table, row) in [
         (
           'chat_sessions',
@@ -1212,6 +1247,84 @@ void main() {
       (await db.select(db.memoryEventLinkRows).getSingle()).id,
       (await db.select(db.memoryEventInvalidationRows).getSingle()).targetId,
     ];
+
+    test('legacy ZIP restores owners and clears history atomically', () async {
+      await importArchive(
+        registryArchive(version: 17, replacementSuccessor: 'another-event'),
+      );
+      final before = await db.select(db.memoryEventReplacementRows).getSingle();
+      expect(before.successorEventId, 'another-event');
+      Archive partial([ArchiveFile? file]) {
+        final archive = Archive()
+          ..addFile(
+            ArchiveFile.bytes(
+              'manifest.json',
+              utf8.encode('{"schemaVersion":15}'),
+            ),
+          )
+          ..addFile(ArchiveFile.bytes('preferences.json', utf8.encode('{}')));
+        if (file != null) archive.addFile(file);
+        return archive;
+      }
+
+      await importArchive(partial());
+      expect(
+        await db.select(db.memoryEventReplacementRows).getSingle(),
+        before,
+      );
+      for (final table in ['chat_sessions', 'memory_book_rows']) {
+        final badTypedRow = table == 'chat_sessions'
+            ? {
+                'session_id': 'bad',
+                'character_id': 'c',
+                'session_index': 'bad',
+                'messages_json': '[]',
+              }
+            : {'session_id': 'bad', 'last_processed_message_count': 'bad'};
+        for (final data in ['{bad', '{"unknown":1}', jsonEncode(badTypedRow)]) {
+          await expectLater(
+            importArchive(
+              partial(
+                ArchiveFile.bytes('tables/$table.jsonl', utf8.encode(data)),
+              ),
+            ),
+            throwsFormatException,
+          );
+        }
+      }
+
+      await expectLater(
+        importArchive(
+          registryArchive(version: 17, replacementSuccessor: 'missing'),
+        ),
+        throwsFormatException,
+      );
+      await expectLater(
+        importArchive(
+          registryArchive(generation: '2', malformedInvalidation: true),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        (await db.select(db.chatSessions).getSingle()).sessionId,
+        'session-1',
+      );
+      expect(
+        (await db.select(db.memoryBookRows).getSingle()).sessionId,
+        'session-1',
+      );
+      expect(
+        await db.select(db.memoryEventReplacementRows).getSingle(),
+        before,
+      );
+
+      await importArchive(registryArchive(generation: '2'));
+      expect(
+        (await db.select(db.chatSessions).getSingle()).sessionId,
+        'session-2',
+      );
+      expect(await db.select(db.memoryEventReplacementRows).get(), isEmpty);
+    });
 
     test(
       'restores event registry rows and invalidations from backup schema v15',

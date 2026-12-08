@@ -30,7 +30,8 @@ class FlutterBackupImporter extends BackupHelpers {
   /// back from disk instead of being materialised in memory.
   static const int _spillToDiskBytes = 8 * 1024 * 1024;
   static const int _structuredMemorySchemaVersion = 16;
-  static const int _maxSchemaVersion = _structuredMemorySchemaVersion;
+  static const int _replacementHistorySchemaVersion = 17;
+  static const int _maxSchemaVersion = _replacementHistorySchemaVersion;
   // Never restore device-local support state, the physical compact backend,
   // or its transient verification ticket through the generic importer.
   static const Set<String> _excludedArchiveTables = {
@@ -269,6 +270,18 @@ class FlutterBackupImporter extends BackupHelpers {
         )
         .toList();
     final structuredMemory = schemaVersion >= _structuredMemorySchemaVersion;
+    final replacementHistory =
+        schemaVersion >= _replacementHistorySchemaVersion;
+    const replacementTable =
+        PortableBackupRestoreRepo.memoryEventReplacementTable;
+    final replacementFiles = tableFiles.where(
+      (file) => tableNameOf(file) == replacementTable,
+    );
+    if (replacementFiles.length != (replacementHistory ? 1 : 0)) {
+      throw const FormatException(
+        'Backup replacement history does not match its schema.',
+      );
+    }
     if (structuredMemory) {
       final names = tableFiles.map(tableNameOf).toSet();
       if (!names.containsAll(
@@ -320,6 +333,7 @@ class FlutterBackupImporter extends BackupHelpers {
       'session_lorebook_evolution_rows',
       'session_lorebook_revision_rows',
       ...PortableBackupRestoreRepo.memoryEventRegistryTables,
+      replacementTable,
     ];
     int rank(ArchiveFile file) {
       final index = importOrder.indexOf(tableNameOf(file));
@@ -340,7 +354,9 @@ class FlutterBackupImporter extends BackupHelpers {
         for (final file in tableFiles) {
           final name = tableNameOf(file);
           if (!existingColumns.containsKey(name)) continue;
-          (PortableBackupRestoreRepo.memoryEventRegistryTables.contains(name)
+          (name == replacementTable ||
+                      PortableBackupRestoreRepo.memoryEventRegistryTables
+                          .contains(name)
                   ? registry
                   : other)
               .add(file);
@@ -366,9 +382,15 @@ class FlutterBackupImporter extends BackupHelpers {
             );
           },
           clearLegacyAgentOps: schemaVersion < 12,
-          checkpoint: !structuredMemory,
+          checkpoint: false,
         );
-        if (registry.isNotEmpty || schemaVersion < 15) {
+        if (registry.isNotEmpty ||
+            other.any(
+              (file) => const {
+                'chat_sessions',
+                'memory_book_rows',
+              }.contains(tableNameOf(file)),
+            )) {
           await _restoreRepo.restoreMemoryEventRegistry(
             () async {
               for (final file in registry) {
@@ -385,9 +407,9 @@ class FlutterBackupImporter extends BackupHelpers {
             },
             schemaVersion: schemaVersion,
             structuredMemory: structuredMemory,
+            replacementHistory: replacementHistory,
             checkCancellation: _cancel.check,
           );
-          if (!structuredMemory) await _restoreRepo.checkpointWal();
         }
         if (schemaVersion < 13) {
           await _restoreRepo.clearLegacyCollectorCadence();
@@ -401,14 +423,10 @@ class FlutterBackupImporter extends BackupHelpers {
         _cancel.check();
       }
 
-      if (structuredMemory) {
-        // Keep chats, Memory books, registry, and their trigger side effects
-        // together without changing table order or the compact Ledger span.
-        await _restoreRepo.restoreStructuredArchiveTables(restoreTables);
-        await _restoreRepo.checkpointWal();
-      } else {
-        await restoreTables();
-      }
+      // Old ZIPs can replace owners without carrying any registry rows. Keep
+      // those writes and the edge clear atomic, including on cancellation.
+      await _restoreRepo.restoreArchiveTables(restoreTables);
+      await _restoreRepo.checkpointWal();
     } finally {
       await _restoreRepo.enableForeignKeys();
     }
@@ -603,7 +621,9 @@ class FlutterBackupImporter extends BackupHelpers {
     await _restoreRepo.clearTableForRestore(
       tableName,
       _cancel.check,
-      strict: allowStructuredMemory,
+      strict:
+          allowStructuredMemory ||
+          PortableBackupRestoreRepo.structuredMemoryInputs.contains(tableName),
     );
 
     // This table is inserted in a specific order (variation rows first), so its
@@ -740,6 +760,9 @@ class FlutterBackupImporter extends BackupHelpers {
   }) async {
     if (lines.isEmpty) return;
     _cancel.check();
+    final strictMemoryRows =
+        PortableBackupRestoreRepo.structuredMemoryInputs.contains(tableName) ||
+        tableName == PortableBackupRestoreRepo.memoryEventReplacementTable;
     Iterable<Map<String, dynamic>> prepareRows() sync* {
       for (final line in lines) {
         Map<String, dynamic> row;
@@ -811,13 +834,7 @@ class FlutterBackupImporter extends BackupHelpers {
             );
           }
         } catch (_) {
-          if (PortableBackupRestoreRepo.memoryEventRegistryTables.contains(
-                tableName,
-              ) ||
-              (allowStructuredMemory &&
-                  PortableBackupRestoreRepo.structuredMemoryInputs.contains(
-                    tableName,
-                  ))) {
+          if (strictMemoryRows) {
             throw const FormatException('Invalid Memory backup row.');
           }
           continue;
@@ -828,12 +845,32 @@ class FlutterBackupImporter extends BackupHelpers {
             allowStructured: allowStructuredMemory,
           );
         }
-        if (allowStructuredMemory &&
-            PortableBackupRestoreRepo.structuredMemoryInputs.contains(
-              tableName,
-            ) &&
-            !row.keys.any(knownCols.contains)) {
+        if (tableName ==
+                PortableBackupRestoreRepo.memoryEventReplacementTable &&
+            (row.length != 5 ||
+                row['session_id'] is! String ||
+                row['branch_id'] is! String ||
+                row['original_event_id'] is! String ||
+                row['successor_event_id'] is! String ||
+                row['accepted_at'] is! int)) {
+          throw const FormatException('Invalid Memory replacement backup row.');
+        }
+        if (strictMemoryRows && !row.keys.any(knownCols.contains)) {
           throw const FormatException('Invalid Memory backup row.');
+        }
+        final ownerIntegerColumns = switch (tableName) {
+          'chat_sessions' => const ['session_index', 'updated_at'],
+          'memory_book_rows' => const [
+            'last_processed_message_count',
+            'updated_at',
+          ],
+          _ => const <String>[],
+        };
+        // SQLite affinity alone does not reject strings in integer columns.
+        for (final column in ownerIntegerColumns) {
+          if (row.containsKey(column) && row[column] is! int) {
+            throw const FormatException('Invalid Memory owner backup row.');
+          }
         }
         yield row;
       }
@@ -847,19 +884,35 @@ class FlutterBackupImporter extends BackupHelpers {
     void Function(String stage)? onProgress,
   }) async {
     final existingColumns = await _restoreRepo.readExistingColumns();
+    if (tables.containsKey(
+      PortableBackupRestoreRepo.memoryEventReplacementTable,
+    )) {
+      throw const FormatException(
+        'Legacy backup cannot carry Memory replacement history.',
+      );
+    }
 
     await _restoreRepo.disableForeignKeys();
     try {
-      await _restoreTableSequence(
-        [
-          for (final entry in tables.entries)
-            if (!_excludedArchiveTables.contains(entry.key) &&
-                existingColumns.containsKey(entry.key) &&
-                (entry.value as List<dynamic>).isNotEmpty)
-              entry,
-        ],
-        (entry) => entry.key,
-        (entry, tableName) async {
+      final entries = [
+        for (final entry in tables.entries)
+          if (!_excludedArchiveTables.contains(entry.key) &&
+              existingColumns.containsKey(entry.key) &&
+              (entry.value as List<dynamic>).isNotEmpty)
+            entry,
+      ];
+      await _restoreRepo.restoreArchiveTables(() async {
+        if (entries.any(
+          (entry) => PortableBackupRestoreRepo.structuredMemoryInputs.contains(
+            entry.key,
+          ),
+        )) {
+          await _restoreRepo.clearMemoryReplacementHistory();
+        }
+        await _restoreTableSequence(entries, (entry) => entry.key, (
+          entry,
+          tableName,
+        ) async {
           onProgress?.call('Importing $tableName...');
           _cancel.check();
           final knownCols = existingColumns[tableName]!;
@@ -875,7 +928,13 @@ class FlutterBackupImporter extends BackupHelpers {
               );
             }
           }
-          await _restoreRepo.clearTableForRestore(tableName, _cancel.check);
+          await _restoreRepo.clearTableForRestore(
+            tableName,
+            _cancel.check,
+            strict: PortableBackupRestoreRepo.structuredMemoryInputs.contains(
+              tableName,
+            ),
+          );
           Iterable<Map<String, dynamic>> prepareRows() sync* {
             var i = 0;
             for (final row in rows) {
@@ -887,11 +946,13 @@ class FlutterBackupImporter extends BackupHelpers {
           }
 
           await _restoreRepo.insertRows(tableName, knownCols, prepareRows());
-        },
-      );
-      await _restoreRepo.applyLegacyStudioRuntimePayloads(
-        _legacyStudioRuntimeRows,
-      );
+        }, checkpoint: false);
+        await _restoreRepo.applyLegacyStudioRuntimePayloads(
+          _legacyStudioRuntimeRows,
+        );
+        _cancel.check();
+      });
+      await _restoreRepo.checkpointWal();
     } finally {
       await _restoreRepo.enableForeignKeys();
     }

@@ -1233,10 +1233,12 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
     }
     final accepted = await _reviewPackageSheet(review);
     if (accepted == null || !mounted || epoch != _packageEpoch) return;
-    if (accepted == true) {
+    if (accepted.accept) {
       final saved = await batch.acceptReviewed(
         jobId: review.jobId,
+        expectedVersion: review.jobVersion!,
         isCurrent: () => mounted && epoch == _packageEpoch,
+        replacementEventId: accepted.replacementEventId,
       );
       if (!mounted || epoch != _packageEpoch) return;
       GlazeToast.show(
@@ -1246,31 +1248,50 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
             : 'memory_consolidation_stale'.tr(),
       );
     } else {
-      await batch.reject(review.jobId);
+      final rejected = await batch.reject(
+        review.jobId,
+        expectedVersion: review.jobVersion!,
+      );
+      if (!rejected && mounted && epoch == _packageEpoch) {
+        GlazeToast.show(context, 'memory_consolidation_stale'.tr());
+      }
     }
   }
 
-  Future<bool?> _reviewPackageSheet(MemoryConsolidationPackageReview review) =>
-      GlazeBottomSheet.show<bool>(
-        context,
-        title: 'memory_consolidation_package_review_title'.tr(),
-        child: _MemoryConsolidationPackageReview(review: review),
-        items: [
-          if (review.response.outcome != 'unable_to_verify')
-            BottomSheetItem(
-              icon: Icons.check_rounded,
-              label: 'memory_consolidation_accept'.tr(),
-              centered: true,
-              onTap: () => Navigator.of(context, rootNavigator: true).pop(true),
-            ),
+  Future<({bool accept, String? replacementEventId})?> _reviewPackageSheet(
+    MemoryConsolidationPackageReview review,
+  ) {
+    String? replacementEventId;
+    return GlazeBottomSheet.show<({bool accept, String? replacementEventId})>(
+      context,
+      title: 'memory_consolidation_package_review_title'.tr(),
+      child: _MemoryConsolidationPackageReview(
+        review: review,
+        onReplacementChanged: (id) => replacementEventId = id,
+      ),
+      items: [
+        if (review.response.outcome != 'unable_to_verify')
           BottomSheetItem(
-            icon: Icons.close_rounded,
-            label: 'memory_consolidation_reject'.tr(),
+            icon: Icons.check_rounded,
+            label: 'memory_consolidation_accept'.tr(),
             centered: true,
-            onTap: () => Navigator.of(context, rootNavigator: true).pop(false),
+            onTap: () => Navigator.of(
+              context,
+              rootNavigator: true,
+            ).pop((accept: true, replacementEventId: replacementEventId)),
           ),
-        ],
-      );
+        BottomSheetItem(
+          icon: Icons.close_rounded,
+          label: 'memory_consolidation_reject'.tr(),
+          centered: true,
+          onTap: () => Navigator.of(
+            context,
+            rootNavigator: true,
+          ).pop((accept: false, replacementEventId: null as String?)),
+        ),
+      ],
+    );
+  }
 
   void _packageFinish(int epoch) {
     if (mounted && epoch == _packageEpoch) {
@@ -1720,13 +1741,27 @@ class _MemoryConsolidationReview extends StatelessWidget {
   );
 }
 
-class _MemoryConsolidationPackageReview extends StatelessWidget {
-  const _MemoryConsolidationPackageReview({required this.review});
+class _MemoryConsolidationPackageReview extends StatefulWidget {
+  const _MemoryConsolidationPackageReview({
+    required this.review,
+    required this.onReplacementChanged,
+  });
 
   final MemoryConsolidationPackageReview review;
+  final ValueChanged<String?> onReplacementChanged;
+
+  @override
+  State<_MemoryConsolidationPackageReview> createState() =>
+      _MemoryConsolidationPackageReviewState();
+}
+
+class _MemoryConsolidationPackageReviewState
+    extends State<_MemoryConsolidationPackageReview> {
+  String? _replacementEventId;
 
   @override
   Widget build(BuildContext context) {
+    final review = widget.review;
     final response = review.response;
     final outcomeKey = switch (response.outcome) {
       'confirmed' => 'memory_consolidation_outcome_confirmed',
@@ -1747,6 +1782,17 @@ class _MemoryConsolidationPackageReview extends StatelessWidget {
             Text('memory_consolidation_follow_up_used'.tr()),
           ],
           if (response.events.isNotEmpty) ...[
+            if (review.rebuildOriginal case final original?) ...[
+              const SizedBox(height: 16),
+              _sectionTitle(
+                context,
+                'memory_consolidation_replacement_original'.tr(),
+              ),
+              const SizedBox(height: 4),
+              SelectableText(original.description),
+              const SizedBox(height: 4),
+              Text('memory_consolidation_replacement_review_hint'.tr()),
+            ],
             const SizedBox(height: 20),
             _sectionTitle(context, 'memory_consolidation_package_events'.tr()),
             for (final event in response.events) ...[
@@ -1757,6 +1803,9 @@ class _MemoryConsolidationPackageReview extends StatelessWidget {
                   '${_eventKindLabel(event.kind)} · '
                   '${_eventStateLabel(event.state)}',
                 ),
+                subtitle: _replacementEventId == event.eventId
+                    ? Text('memory_consolidation_replacement_selected'.tr())
+                    : null,
                 children: [
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
@@ -1766,6 +1815,19 @@ class _MemoryConsolidationPackageReview extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
                       child: SelectableText(semantics.reviewText),
+                    ),
+                  if (review.rebuildOriginal != null)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'memory_consolidation_replacement_choose'.tr(),
+                      ),
+                      value: _replacementEventId == event.eventId,
+                      onChanged: (checked) {
+                        final id = checked == true ? event.eventId : null;
+                        setState(() => _replacementEventId = id);
+                        widget.onReplacementChanged(id);
+                      },
                     ),
                 ],
               ),
@@ -1833,7 +1895,7 @@ class _MemoryConsolidationPackageReview extends StatelessWidget {
   }
 
   String _sourceStatus(MemoryConsolidationSource source) {
-    final response = review.response;
+    final response = widget.review.response;
     if (response.unverifiedSourceRefs.contains(source.ref)) {
       return 'memory_consolidation_source_unverified'.tr();
     }

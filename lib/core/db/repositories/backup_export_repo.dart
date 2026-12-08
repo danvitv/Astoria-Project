@@ -11,6 +11,9 @@ final class BackupExportRepo {
   static const pageBytes = 2 * 1024 * 1024;
   static const _metadataPageSize = 500;
 
+  /// Pins the same SQLite snapshot for all database-backed archive entries.
+  Future<T> readSnapshot<T>(Future<T> Function() read) => _db.transaction(read);
+
   Stream<List<Map<String, dynamic>>> pages(String tableName) async* {
     final table = _db.allTables.singleWhere(
       (table) => table.actualTableName == tableName,

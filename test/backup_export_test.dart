@@ -32,6 +32,7 @@ void main() {
         'memory_event_source_rows',
         'memory_event_link_rows',
         'memory_event_invalidation_rows',
+        'memory_event_replacement_rows',
       ]),
     );
     expect(

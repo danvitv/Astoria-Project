@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 
 import '../../models/chat_message.dart';
 import '../../models/memory_book.dart';
+import '../../models/memory_consolidation.dart';
 import '../../models/memory_entry_revisions.dart';
 import '../../models/memory_source_manifest.dart';
 import '../../utils/id_generator.dart';
@@ -52,6 +53,110 @@ class MemoryConsolidationJobRepo {
   static bool isEventRebuild(MemoryConsolidationJobRow job) =>
       job.requestKey.startsWith(_eventRebuildPrefix);
 
+  static String _rebuildDigest(Object input) =>
+      sha256.convert(utf8.encode(jsonEncode(input))).toString();
+
+  static String _rebuildScope(
+    String sessionId,
+    String branchId,
+    String eventId,
+  ) => '$_eventRebuildPrefix${_rebuildDigest([sessionId, branchId, eventId])}-';
+
+  /// New jobs persist the exact original event ID. Legacy jobs can resolve it
+  /// only by a unique match of the full v1 request key. Shared entries,
+  /// revisions or descriptions never identify an event.
+  Future<MemoryEventRow?> resolveRebuildOriginal(
+    MemoryConsolidationJobRow job, {
+    MemoryConsolidationSourcePack? reviewedPack,
+  }) async {
+    if (!isEventRebuild(job) || job.sessionId != job.branchId) return null;
+    final key = job.requestKey;
+    final items = [...await getItems(job.id)];
+    items.sort((a, b) => a.memoryEntryId.compareTo(b.memoryEntryId));
+    if (items.isEmpty ||
+        items.length !=
+            items.map((item) => item.memoryEntryId).toSet().length ||
+        items.any(
+          (item) =>
+              item.proposedEventId !=
+              'event-${_rebuildDigest([key, item.memoryEntryId])}',
+        )) {
+      return null;
+    }
+    if (reviewedPack != null &&
+        !_matchesRebuildPack(job, items, reviewedPack)) {
+      return null;
+    }
+    final sourceDigest = _rebuildDigest([
+      for (final item in items)
+        [item.memoryEntryId, item.revisionId, item.fingerprint],
+    ]);
+    final events = db.memoryEventRows;
+    final invalidation = db.memoryEventInvalidationRows;
+    final invalidated = db.selectOnly(invalidation)
+      ..addColumns([invalidation.targetId])
+      ..where(
+        invalidation.sessionId.equals(job.sessionId) &
+            invalidation.branchId.equals(job.branchId) &
+            invalidation.targetType.equals('event'),
+      );
+    final explicitId = job.rebuildOriginalEventId;
+    final candidates =
+        await (db.select(events)..where(
+              (row) =>
+                  row.sessionId.equals(job.sessionId) &
+                  row.branchId.equals(job.branchId) &
+                  row.status.equals('active') &
+                  row.id.isInQuery(invalidated) &
+                  (explicitId == null
+                      ? const Constant(true)
+                      : row.id.equals(explicitId)),
+            ))
+            .get();
+    final matches = candidates.where(
+      (event) =>
+          key ==
+          '${_rebuildScope(job.sessionId, job.branchId, event.id)}$sourceDigest',
+    );
+    final original = matches.singleOrNull;
+    if (original == null) return null;
+    final originalEntries = await MemoryEventRegistryRepo(db)
+        .getInvalidatedEventSourceEntryIds(
+          sessionId: job.sessionId,
+          branchId: job.branchId,
+          eventId: original.id,
+        );
+    return originalEntries.length == items.length &&
+            originalEntries.toSet().containsAll(
+              items.map((item) => item.memoryEntryId),
+            )
+        ? original
+        : null;
+  }
+
+  static bool _matchesRebuildPack(
+    MemoryConsolidationJobRow job,
+    List<MemoryConsolidationJobItemRow> items,
+    MemoryConsolidationSourcePack pack,
+  ) {
+    if (pack.sessionId != job.sessionId ||
+        pack.branchId != job.branchId ||
+        pack.proposedEventIds.length != items.length ||
+        pack.sources.length != items.length) {
+      return false;
+    }
+    final byEntry = {
+      for (final source in pack.sources) source.memoryEntryId: source,
+    };
+    final allocated = pack.proposedEventIds.toSet();
+    return items.every((item) {
+      final source = byEntry[item.memoryEntryId];
+      return source?.revisionId == item.revisionId &&
+          source?.fingerprint == item.fingerprint &&
+          allocated.contains(item.proposedEventId);
+    });
+  }
+
   /// Enqueues a complete current source set for an invalidated accepted event.
   /// Reading and reserving the set are atomic; missing, ineligible or reserved
   /// sources block the request rather than narrowing it.
@@ -77,12 +182,9 @@ class MemoryConsolidationJobRepo {
     );
     if (sources.length != entryIds.length) return null;
 
-    String digest(Object input) =>
-        sha256.convert(utf8.encode(jsonEncode(input))).toString();
-    final scope =
-        '$_eventRebuildPrefix${digest([sessionId, branchId, eventId])}-';
+    final scope = _rebuildScope(sessionId, branchId, eventId);
     final requestKey =
-        '$scope${digest([
+        '$scope${_rebuildDigest([
           for (final source in sources) [source.memoryEntryId, source.revisionId, source.fingerprint],
         ])}';
     final items = [
@@ -92,7 +194,7 @@ class MemoryConsolidationJobRepo {
           revisionId: source.revisionId,
           fingerprint: source.fingerprint,
           proposedEventId:
-              'event-${digest([requestKey, source.memoryEntryId])}',
+              'event-${_rebuildDigest([requestKey, source.memoryEntryId])}',
         ),
     ];
     final sameEventJobs =
@@ -120,11 +222,12 @@ class MemoryConsolidationJobRepo {
     if (items.any((item) => reserved.contains(item.sourceIdentity))) {
       return null;
     }
-    final job = await createOrGet(
+    final job = await _createOrGet(
       sessionId: sessionId,
       branchId: branchId,
       requestKey: requestKey,
       items: items,
+      rebuildOriginalEventId: eventId,
     );
     return job.status == 'cancelled' ? revive(job.id) : job;
   });
@@ -240,6 +343,19 @@ class MemoryConsolidationJobRepo {
     required String branchId,
     required String requestKey,
     required List<MemoryConsolidationJobItemInput> items,
+  }) => _createOrGet(
+    sessionId: sessionId,
+    branchId: branchId,
+    requestKey: requestKey,
+    items: items,
+  );
+
+  Future<MemoryConsolidationJobRow> _createOrGet({
+    required String sessionId,
+    required String branchId,
+    required String requestKey,
+    required List<MemoryConsolidationJobItemInput> items,
+    String? rebuildOriginalEventId,
   }) {
     if (sessionId.trim().isEmpty ||
         branchId.trim().isEmpty ||
@@ -283,6 +399,7 @@ class MemoryConsolidationJobRepo {
               sessionId: sessionId,
               branchId: branchId,
               requestKey: requestKey,
+              rebuildOriginalEventId: Value(rebuildOriginalEventId),
               createdAt: now,
               updatedAt: now,
             ),
@@ -509,6 +626,8 @@ class MemoryConsolidationJobRepo {
   /// perform no network work.
   Future<bool> acceptReviewedPackage({
     required String jobId,
+    int? expectedVersion,
+    String? replacementEventId,
     required Future<void> Function(
       String draftJson,
       MemoryConsolidationJobRow job,
@@ -523,9 +642,52 @@ class MemoryConsolidationJobRepo {
                   row.packageDraftJson.isNotNull(),
             ))
             .getSingleOrNull();
-    if (job == null) return false;
+    if (job == null ||
+        (expectedVersion != null && job.version != expectedVersion) ||
+        (replacementEventId != null && expectedVersion == null)) {
+      return false;
+    }
+    final original = replacementEventId == null
+        ? null
+        : await resolveRebuildOriginal(job);
+    if (replacementEventId != null &&
+        (original == null ||
+            original.id == replacementEventId ||
+            !(await getItems(jobId)).any(
+              (item) =>
+                  item.proposedEventId == replacementEventId &&
+                  item.status == 'review_pending',
+            ) ||
+            await _hasOccupiedEventIds([replacementEventId]))) {
+      return false;
+    }
     await acceptReviewed(job.packageDraftJson!, job);
     final now = _now;
+    if (replacementEventId != null) {
+      final successor =
+          await (db.select(db.memoryEventRows)..where(
+                (row) =>
+                    row.id.equals(replacementEventId) &
+                    row.sessionId.equals(job.sessionId) &
+                    row.branchId.equals(job.branchId) &
+                    row.status.equals('active'),
+              ))
+              .getSingleOrNull();
+      if (successor == null) {
+        throw StateError('Reviewed successor was not accepted.');
+      }
+      await db
+          .into(db.memoryEventReplacementRows)
+          .insert(
+            MemoryEventReplacementRowsCompanion.insert(
+              sessionId: job.sessionId,
+              branchId: job.branchId,
+              originalEventId: original!.id,
+              successorEventId: successor.id,
+              acceptedAt: successor.acceptedAt,
+            ),
+          );
+    }
     final changedItems =
         await (db.update(db.memoryConsolidationJobItemRows)..where(
               (row) =>
@@ -1148,56 +1310,62 @@ class MemoryConsolidationJobRepo {
   /// cause ('cancelled_by_user', 'source_context_changed', 'mode_disabled',
   /// 'rejected_by_user', ...); the UI localizes it, it never invents state.
   /// A real user cancellation is the default so existing callers stay honest.
-  Future<bool> cancel(String jobId, {String reason = 'cancelled_by_user'}) =>
-      db.transaction(() async {
-        final now = _now;
-        final job = await (db.select(
-          db.memoryConsolidationJobRows,
-        )..where((row) => row.id.equals(jobId))).getSingleOrNull();
-        if (job == null) return false;
-        final changed =
-            await (db.update(db.memoryConsolidationJobRows)..where(
-                  (row) =>
-                      row.id.equals(jobId) &
-                      row.version.equals(job.version) &
-                      row.status.isIn(const [
-                        'pending',
-                        'running',
-                        'review_pending',
-                        'failed',
-                      ]),
-                ))
-                .write(
-                  MemoryConsolidationJobRowsCompanion(
-                    status: const Value('cancelled'),
-                    leaseOwnerId: const Value(null),
-                    leaseExpiresAt: const Value(null),
-                    version: Value(job.version + 1),
-                    lastError: Value(reason),
-                    updatedAt: Value(now),
-                  ),
-                );
-        if (changed == 1) {
-          await (db.update(db.memoryConsolidationJobItemRows)..where(
-                (row) =>
-                    row.jobId.equals(jobId) &
-                    row.status.isIn(const [
-                      'pending',
-                      'running',
-                      'failed',
-                      'review_pending',
-                    ]),
-              ))
-              .write(
-                MemoryConsolidationJobItemRowsCompanion(
-                  status: const Value('cancelled'),
-                  lastError: Value(reason),
-                  updatedAt: Value(now),
-                ),
-              );
-        }
-        return changed == 1;
-      });
+  Future<bool> cancel(
+    String jobId, {
+    String reason = 'cancelled_by_user',
+    int? expectedVersion,
+  }) => db.transaction(() async {
+    final now = _now;
+    final job = await (db.select(
+      db.memoryConsolidationJobRows,
+    )..where((row) => row.id.equals(jobId))).getSingleOrNull();
+    if (job == null ||
+        (expectedVersion != null && job.version != expectedVersion)) {
+      return false;
+    }
+    final changed =
+        await (db.update(db.memoryConsolidationJobRows)..where(
+              (row) =>
+                  row.id.equals(jobId) &
+                  row.version.equals(job.version) &
+                  row.status.isIn(const [
+                    'pending',
+                    'running',
+                    'review_pending',
+                    'failed',
+                  ]),
+            ))
+            .write(
+              MemoryConsolidationJobRowsCompanion(
+                status: const Value('cancelled'),
+                leaseOwnerId: const Value(null),
+                leaseExpiresAt: const Value(null),
+                version: Value(job.version + 1),
+                lastError: Value(reason),
+                updatedAt: Value(now),
+              ),
+            );
+    if (changed == 1) {
+      await (db.update(db.memoryConsolidationJobItemRows)..where(
+            (row) =>
+                row.jobId.equals(jobId) &
+                row.status.isIn(const [
+                  'pending',
+                  'running',
+                  'failed',
+                  'review_pending',
+                ]),
+          ))
+          .write(
+            MemoryConsolidationJobItemRowsCompanion(
+              status: const Value('cancelled'),
+              lastError: Value(reason),
+              updatedAt: Value(now),
+            ),
+          );
+    }
+    return changed == 1;
+  });
 
   /// Re-queues a cancelled package with the same immutable source snapshot.
   /// The stored draft is dropped: a revived package redrafts from the same

@@ -11,9 +11,11 @@ import '../../utils/time_helpers.dart';
 import '../app_db.dart';
 import 'memory_event_registry_repo.dart';
 
+part 'memory_event_replacement_sync.dart';
+
 /// Cloud-sync boundary for accepted Memory consolidation facts.
 ///
-/// The four registry collections are immutable or append-only. Pull therefore
+/// The registry collections are immutable or append-only. Pull therefore
 /// forms a strict union: an occupied identity with different content aborts the
 /// transaction instead of replacing either device's accepted history.
 class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
@@ -23,6 +25,7 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
   // registries, but require a reader that understands structured rows once
   // any such row exists (including an invalidated historical row).
   static const _structuredSchemaVersion = 3;
+  static const _replacementSchemaVersion = 4;
 
   final AppDatabase db;
 
@@ -152,9 +155,14 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
                 (row) => OrderingTerm.asc(row.reason),
               ]))
             .get();
+    final replacements = await MemoryEventRegistryRepo(
+      db,
+    ).getReplacementEdges(sessionId: sessionId, branchId: sessionId);
     return {
       '__memoryEventRegistry': true,
-      'schemaVersion': events.any((row) => row.semanticsJson != null)
+      'schemaVersion': replacements.isNotEmpty
+          ? _replacementSchemaVersion
+          : events.any((row) => row.semanticsJson != null)
           ? _structuredSchemaVersion
           : 1,
       'sessionId': sessionId,
@@ -177,6 +185,8 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
             },
           )
           .toList(),
+      if (replacements.isNotEmpty)
+        'replacements': replacements.map((row) => row.toJson()).toList(),
     };
   });
 
@@ -188,13 +198,18 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
     final incomingFork = SessionBranchIdentity.validateForkInstance(
       data['forkInstance'],
     );
-    final structured = data['schemaVersion'] == _structuredSchemaVersion;
+    final hasReplacementContract =
+        data['schemaVersion'] == _replacementSchemaVersion;
+    final structured =
+        data['schemaVersion'] == _structuredSchemaVersion ||
+        hasReplacementContract;
     if (sessionId.isEmpty ||
         data['__memoryEventRegistry'] != true ||
         (data['schemaVersion'] != 1 &&
             !(data['schemaVersion'] == 2 && incomingFork != null) &&
             !structured) ||
-        data['sessionId'] != sessionId) {
+        data['sessionId'] != sessionId ||
+        (!hasReplacementContract && data.containsKey('replacements'))) {
       throw const FormatException('Invalid memory event registry payload');
     }
     var events = _rows(data, 'events', (json) {
@@ -214,11 +229,15 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
     var sources = _rows(data, 'sources', MemoryEventSourceRow.fromJson);
     var links = _rows(data, 'links', MemoryEventLinkRow.fromJson);
     var invalidations = _invalidationRows(data);
+    var replacements = hasReplacementContract
+        ? _rows(data, 'replacements', MemoryEventReplacementRow.fromJson)
+        : <MemoryEventReplacementRow>[];
     if (events.isEmpty) {
       throw const FormatException('Empty memory event registry payload');
     }
 
     _validatePayloadRows(sessionId, events, sources, links, invalidations);
+    _validateReplacementRows(sessionId, events, invalidations, replacements);
 
     await db.transaction(() async {
       final owner = await (db.select(
@@ -241,9 +260,14 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
       sources = resolved.sources;
       links = resolved.links;
       invalidations = resolved.invalidations;
+      replacements = [
+        for (final row in replacements)
+          _rekeyReplacement(row, resolved.eventIds),
+      ];
       // Collision migration rewrites identities and references. Re-run the
       // complete wire invariants before any transformed row is persisted.
       _validatePayloadRows(sessionId, events, sources, links, invalidations);
+      _validateReplacementRows(sessionId, events, invalidations, replacements);
       for (final event in events) {
         final existing = await (db.select(
           db.memoryEventRows,
@@ -355,12 +379,16 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
               ),
             );
       }
+      await _mergeReplacementRows(db, replacements);
     });
     return (await getBySessionId(sessionId))!;
   }
 
   @override
   Future<void> deleteBySessionId(String sessionId) => db.transaction(() async {
+    await (db.delete(
+      db.memoryEventReplacementRows,
+    )..where((row) => row.sessionId.equals(sessionId))).go();
     await (db.delete(
       db.memoryEventInvalidationRows,
     )..where((row) => row.sessionId.equals(sessionId))).go();
@@ -381,6 +409,7 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
       List<MemoryEventSourceRow> sources,
       List<MemoryEventLinkRow> links,
       List<_PortableInvalidation> invalidations,
+      Map<String, String> eventIds,
     })
   >
   _resolveLegacyEventCollisions({
@@ -454,6 +483,7 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
         sources: sources,
         links: links,
         invalidations: invalidations,
+        eventIds: const <String, String>{},
       );
     }
 
@@ -484,6 +514,7 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
       );
     }
     return (
+      eventIds: incomingEventIds,
       events: [
         for (final event in events)
           event.copyWith(id: incomingEventIds[event.id] ?? event.id),
@@ -512,6 +543,7 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
         throw StateError('Memory event variant identity is already occupied');
       }
     }
+    await _rekeyLocalReplacementRows(db, eventIds);
     final sources = await (db.select(
       db.memoryEventSourceRows,
     )..where((row) => row.eventId.isIn(eventIds.keys))).get();

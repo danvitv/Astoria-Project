@@ -78,9 +78,14 @@ separate. Verified against retained Studio runtime rows with a fake model transp
 - **Memory + Links — invalidated event history and rebuild.** The registry
   keeps invalidated events visible separately from active events, with the
   recorded reasons. With a custom Memory API, rebuilding queues a draft from
-  the current revisions of all that event's sources for explicit review. Old
-  events and links remain historical records; shared sources do not imply a
-  replacement relationship.
+  the current revisions of all that event's sources for explicit review. During
+  review, the user can select one new event as an explicit replacement or accept
+  the draft without a replacement. The registry keeps the original event with
+  its invalidation reasons and shows the successors and their current status.
+  This is revision history, separate from the story links used in prompts.
+  Replacement history is branch-local and travels in registry sync schema 4
+  and portable ZIP v17. Update all clients before syncing a registry with
+  replacements. ZIPs without replacements retain their previous format.
 - **Committed — Cloud sync local status.** The `applicationData` →
   **Cloud sync local status (no remote verification)** read samples an already
   initialized owner. It returns the selected provider, local connection, operation

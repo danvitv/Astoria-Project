@@ -61,7 +61,7 @@ void main() {
           try {
             final event = await app.select(app.memoryEventRows).getSingle();
             expect(event.semanticsJson, isNull);
-            expect(raw.select('PRAGMA user_version').single.values.single, 150);
+            expect(raw.select('PRAGMA user_version').single.values.single, 151);
             expect(
               raw.select('PRAGMA table_xinfo(memory_event_rows)').last['name'],
               'semantics_json',

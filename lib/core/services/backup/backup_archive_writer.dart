@@ -8,11 +8,13 @@ import '../../db/app_db.dart';
 import '../../db/repositories/backup_export_repo.dart';
 import '../../db/repositories/lorebook_manifest_storage.dart';
 import '../../db/repositories/ledger_reconciliation_run_repo.dart';
+import '../../db/repositories/portable_backup_restore_repo.dart';
 import 'backup_secrets.dart';
 
 /// Runs entirely in a backup isolate. No platform channels or UI state.
 final class BackupArchiveWriter {
   static const structuredMemorySchemaVersion = 16;
+  static const replacementHistorySchemaVersion = 17;
 
   BackupArchiveWriter(this._repo, this._reconciliation, AppDatabase db)
     : _manifests = LorebookManifestStorage(db);
@@ -43,17 +45,36 @@ final class BackupArchiveWriter {
     try {
       encoder.create(output.path);
       var archiveSchemaVersion = schemaVersion;
-      for (final table in tableNames) {
-        final staged = File(p.join(staging.path, '$table.jsonl'));
-        final hasStructuredMemory = await _writeTable(
-          table,
-          staged,
-          includeApiKeys: includeApiKeys,
-        );
-        if (hasStructuredMemory &&
-            archiveSchemaVersion < structuredMemorySchemaVersion) {
-          archiveSchemaVersion = structuredMemorySchemaVersion;
+      final writtenTables = <String>[];
+      final (
+        characterAvatars,
+        personaAvatars,
+      ) = await _repo.readSnapshot(() async {
+        for (final table in tableNames) {
+          final staged = File(p.join(staging.path, '$table.jsonl'));
+          final hasStructuredMemory = await _writeTable(
+            table,
+            staged,
+            includeApiKeys: includeApiKeys,
+          );
+          if (hasStructuredMemory &&
+              archiveSchemaVersion < structuredMemorySchemaVersion) {
+            archiveSchemaVersion = structuredMemorySchemaVersion;
+          }
+          if (table == PortableBackupRestoreRepo.memoryEventReplacementTable) {
+            if (await staged.length() == 0) continue;
+            archiveSchemaVersion = replacementHistorySchemaVersion;
+          }
+          writtenTables.add(table);
         }
+        return (
+          await _repo.avatarIds('characters', 'char_id'),
+          await _repo.avatarIds('personas', 'persona_id'),
+        );
+      });
+      // Compression and asset I/O need no live database connection.
+      for (final table in writtenTables) {
+        final staged = File(p.join(staging.path, '$table.jsonl'));
         await _addTable(encoder, staged, 'tables/$table.jsonl');
       }
       _addJson(encoder, 'manifest.json', {
@@ -62,7 +83,7 @@ final class BackupArchiveWriter {
         '_source': 'flutter',
         'schemaVersion': archiveSchemaVersion,
         'exportedAt': now.toIso8601String(),
-        'tables': tableNames,
+        'tables': writtenTables,
         BackupSecrets.manifestFlag: includeApiKeys,
       });
       _addJson(
@@ -70,7 +91,12 @@ final class BackupArchiveWriter {
         'preferences.json',
         includeApiKeys ? preferences : BackupSecrets.stripPrefs(preferences),
       );
-      await _addImages(encoder, imageDirectory);
+      await _addImages(
+        encoder,
+        imageDirectory,
+        characterAvatars,
+        personaAvatars,
+      );
       await encoder.close();
       return output.path;
     } catch (_) {
@@ -183,9 +209,12 @@ final class BackupArchiveWriter {
     encoder.addArchiveFile(entry);
   }
 
-  Future<void> _addImages(ZipFileEncoder encoder, String directory) async {
-    final characters = await _repo.avatarIds('characters', 'char_id');
-    final personas = await _repo.avatarIds('personas', 'persona_id');
+  Future<void> _addImages(
+    ZipFileEncoder encoder,
+    String directory,
+    Set<String> characters,
+    Set<String> personas,
+  ) async {
     final avatars = Directory(p.join(directory, 'avatars'));
     if (await avatars.exists()) {
       await for (final entity in avatars.list(followLinks: false)) {

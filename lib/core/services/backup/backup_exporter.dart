@@ -66,6 +66,7 @@ class BackupExporter {
     'memory_event_source_rows',
     'memory_event_link_rows',
     'memory_event_invalidation_rows',
+    'memory_event_replacement_rows',
     'character_knowledge_fact_rows',
     'character_session_baseline_rows',
     'reconciliation_successful_runs',

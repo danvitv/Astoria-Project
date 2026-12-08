@@ -109,8 +109,8 @@ void main() {
       final db = _memoryDb();
       addTearDown(db.close);
       final entities = await _integrityEntities(db);
-      expect(db.schemaVersion, 150);
-      expect(db.allTables, hasLength(77));
+      expect(db.schemaVersion, 151);
+      expect(db.allTables, hasLength(78));
       expect(
         entities.keys,
         containsAll(
@@ -181,6 +181,34 @@ void main() {
     expect(event.description, 'A promise');
     expect(event.forkEvidenceJson, '{}');
     expect(event.semanticsJson, isNull);
+  });
+
+  test('v151 adds an empty replacement history to a v150 registry', () async {
+    final dir = _fixtureDirectory('astoria_v151_');
+    final file = File('${dir.path}/fixture.db');
+    addTearDown(() => dir.delete(recursive: true));
+    final old = AppDatabase.forTesting(NativeDatabase(file));
+    await old.customSelect('SELECT 1').get();
+    await old.customStatement('DROP TABLE memory_event_replacement_rows');
+    await old.customStatement(
+      'ALTER TABLE memory_consolidation_job_rows DROP COLUMN rebuild_original_event_id',
+    );
+    await old.customStatement(
+      "INSERT INTO memory_event_rows (id, session_id, branch_id, kind, description, state, accepted_at, created_at) VALUES ('event', 'chat', 'chat', 'promise', 'A promise', 'open', 1, 1)",
+    );
+    await old.customStatement('PRAGMA user_version = 150');
+    await old.close();
+
+    final upgraded = AppDatabase.forTesting(NativeDatabase(file));
+    addTearDown(upgraded.close);
+    expect(
+      await upgraded.select(upgraded.memoryEventReplacementRows).get(),
+      isEmpty,
+    );
+    expect(
+      (await upgraded.select(upgraded.memoryEventRows).getSingle()).id,
+      'event',
+    );
   });
 
   for (final version in [88, 89, 92, 135]) {

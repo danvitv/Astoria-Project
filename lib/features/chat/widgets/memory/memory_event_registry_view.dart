@@ -81,7 +81,13 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
   Map<String, int> _messageOrder = const {};
   Map<String, String> _messageTimes = const {};
   bool _loaded = false;
-  List<({MemoryEventRow event, List<MemoryEventInvalidationRow> invalidations})>
+  List<
+    ({
+      MemoryEventRow event,
+      List<MemoryEventInvalidationRow> invalidations,
+      List<MemoryEventRow> replacements,
+    })
+  >
   _history = const [];
   bool _rebuilding = false;
 
@@ -454,6 +460,24 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
                         },
                       ),
                     ),
+                  if (record.replacements.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    _sectionTitle(
+                      context,
+                      'memory_consolidation_replacement_history'.tr(),
+                    ),
+                    for (final replacement in record.replacements)
+                      SelectableText(
+                        (byId.containsKey(replacement.id)
+                                ? 'memory_consolidation_replacement_active'
+                                : 'memory_consolidation_replacement_historical')
+                            .tr(
+                              namedArgs: {
+                                'description': replacement.description,
+                              },
+                            ),
+                      ),
+                  ],
                   if (widget.onRebuild != null)
                     TextButton(
                       onPressed: _rebuilding

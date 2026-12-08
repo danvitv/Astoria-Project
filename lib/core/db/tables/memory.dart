@@ -283,6 +283,30 @@ class MemoryEventInvalidationRows extends Table {
   ];
 }
 
+/// Explicitly reviewed rebuild history. These edges are not narrative links.
+@DataClassName('MemoryEventReplacementRow')
+class MemoryEventReplacementRows extends Table {
+  TextColumn get sessionId => text()();
+  TextColumn get branchId => text()();
+  TextColumn get originalEventId => text()();
+  TextColumn get successorEventId => text()();
+  IntColumn get acceptedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {
+    sessionId,
+    branchId,
+    originalEventId,
+    successorEventId,
+  };
+
+  @override
+  List<String> get customConstraints => [
+    "CHECK (session_id <> '' AND branch_id = session_id AND original_event_id <> '' "
+        "AND successor_event_id <> '' AND original_event_id <> successor_event_id AND accepted_at >= 0)",
+  ];
+}
+
 /// Durable, resumable package work. Model output remains a draft until each
 /// item is explicitly accepted through the event registry.
 @DataClassName('MemoryConsolidationJobRow')
@@ -312,6 +336,7 @@ class MemoryConsolidationJobRows extends Table {
   TextColumn get lastError => text().nullable()();
   IntColumn get createdAt => integer()();
   IntColumn get updatedAt => integer()();
+  TextColumn get rebuildOriginalEventId => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};

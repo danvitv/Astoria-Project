@@ -27,6 +27,7 @@ class PortableBackupRestoreRepo {
   };
   static const memoryEventTable = 'memory_event_rows';
   static const memoryEventSourceTable = 'memory_event_source_rows';
+  static const memoryEventReplacementTable = 'memory_event_replacement_rows';
   static const memoryEventRegistryTables = {
     memoryEventTable,
     memoryEventSourceTable,
@@ -38,6 +39,9 @@ class PortableBackupRestoreRepo {
     'chat_sessions',
     'memory_book_rows',
   };
+
+  Future<void> clearMemoryReplacementHistory() =>
+      _db.customStatement('DELETE FROM $memoryEventReplacementTable');
 
   Future<Map<String, Set<String>>> readExistingColumns() async {
     final existingColumns = <String, Set<String>>{};
@@ -67,9 +71,8 @@ class PortableBackupRestoreRepo {
   Future<void> restoreCompactInputSpan(Future<void> Function() restore) =>
       _db.transaction(restore);
 
-  Future<void> restoreStructuredArchiveTables(
-    Future<void> Function() restore,
-  ) => _db.transaction(restore);
+  Future<void> restoreArchiveTables(Future<void> Function() restore) =>
+      _db.transaction(restore);
 
   Future<bool> hasPublishedReconciliation() async {
     final marker = await _db.customSelect('''
@@ -129,9 +132,15 @@ class PortableBackupRestoreRepo {
     Future<void> Function() restore, {
     required int schemaVersion,
     required bool structuredMemory,
+    required bool replacementHistory,
     required void Function() checkCancellation,
   }) => _db.transaction(() async {
     checkCancellation();
+    // A legacy replacement of the registry has no explicit lineage payload.
+    // Never let stale edges bind to event IDs restored from a different archive.
+    if (!replacementHistory) {
+      await clearMemoryReplacementHistory();
+    }
     if (schemaVersion < 14) {
       for (final table in memoryEventRegistryTables.toList().reversed) {
         await _db.customStatement('DELETE FROM $table');
@@ -142,6 +151,27 @@ class PortableBackupRestoreRepo {
     await restore();
     if (structuredMemory) {
       await _validateMemoryEventSemantics(checkCancellation);
+    }
+    if (replacementHistory) {
+      final invalid = await _db.customSelect('''
+        SELECT 1 FROM $memoryEventReplacementTable AS r
+        WHERE NOT EXISTS (
+          SELECT 1 FROM chat_sessions AS c WHERE c.session_id = r.session_id
+        ) OR NOT EXISTS (
+          SELECT 1 FROM memory_event_rows AS e WHERE e.id = r.original_event_id
+          AND e.session_id = r.session_id AND e.branch_id = r.branch_id AND e.status = 'active'
+        ) OR NOT EXISTS (
+          SELECT 1 FROM memory_event_rows AS e WHERE e.id = r.successor_event_id
+          AND e.session_id = r.session_id AND e.branch_id = r.branch_id AND e.status = 'active'
+        ) OR NOT EXISTS (
+          SELECT 1 FROM memory_event_invalidation_rows AS i
+          WHERE i.target_type = 'event' AND i.target_id = r.original_event_id
+          AND i.session_id = r.session_id AND i.branch_id = r.branch_id
+        ) LIMIT 1
+        ''').getSingleOrNull();
+      if (invalid != null) {
+        throw const FormatException('Invalid Memory replacement history.');
+      }
     }
     checkCancellation();
   });
@@ -298,8 +328,11 @@ class PortableBackupRestoreRepo {
         final v = row[c];
         args.add(_columnValue(tableName, c, v));
       }
+      final verb = tableName == memoryEventReplacementTable
+          ? 'INSERT'
+          : 'INSERT OR REPLACE';
       batch.customStatement(
-        'INSERT OR REPLACE INTO $tableName ($quotedColumns) VALUES ($placeholders)',
+        '$verb INTO $tableName ($quotedColumns) VALUES ($placeholders)',
         args,
       );
     }
