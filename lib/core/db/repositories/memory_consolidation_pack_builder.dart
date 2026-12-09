@@ -101,6 +101,33 @@ class MemoryConsolidationPackBuilder {
     ];
   }
 
+  /// Preflight for ordinary scan/retry. Only entries originating in the current
+  /// branch can become new scan work; inherited evidence is handled separately
+  /// by the event registry. Use the same transcript checks as pack creation.
+  Future<Map<String, MemoryConsolidationSource>> getVerifiedScanSources({
+    required String sessionId,
+    required String branchId,
+    required Iterable<String> memoryEntryIds,
+  }) async {
+    if (branchId != sessionId || memoryEntryIds.isEmpty) return {};
+    final context = await _readSourceContext(sessionId, branchId);
+    if (context == null) return {};
+    final sources = <String, MemoryConsolidationSource>{};
+    for (final id in memoryEntryIds.toSet()) {
+      final entry = context.entries[id];
+      if (entry?.sourceManifest?.originSessionId != sessionId) continue;
+      final source = _sourceFromEntry(
+        entry: entry,
+        sessionId: sessionId,
+        branchId: branchId,
+        history: context.history,
+        ref: 'entry:$id',
+      );
+      if (source != null) sources[id] = source;
+    }
+    return sources;
+  }
+
   Future<MemoryConsolidationSourcePack?> build({
     required String sessionId,
     required String branchId,

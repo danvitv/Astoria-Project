@@ -204,6 +204,7 @@ Future<MemoryBook> _seedBook(
   int contentSize = 0,
 }) async {
   final entries = <MemoryEntry>[];
+  final messages = <ChatMessage>[];
   for (var i = 1; i <= count; i++) {
     final messageId = 'batch-message-$i';
     final entryId = 'batch-entry-$i';
@@ -216,19 +217,19 @@ Future<MemoryBook> _seedBook(
         ? '$baseContent${'x' * contentSize}'
         : baseContent;
     final title = '$i-$i';
+    final message = ChatMessage(
+      id: messageId,
+      role: 'assistant',
+      content: content,
+      swipeId: 1,
+      agentSwipeId: 2,
+      time: '13.04.2026 · RP_Day 3 · 21:54',
+    );
+    messages.add(message);
     final manifest =
         MemorySourceManifest.capture(
           _sessionId,
-          [
-            ChatMessage(
-              id: messageId,
-              role: 'assistant',
-              content: content,
-              swipeId: 1,
-              agentSwipeId: 2,
-              time: '13.04.2026 · RP_Day 3 · 21:54',
-            ),
-          ],
+          [message],
           [messageId],
         ).bindGeneratedText(
           title: title,
@@ -266,9 +267,37 @@ Future<MemoryBook> _seedBook(
     settings: const MemoryBookSettings(memoryMode: 'memory_links'),
     entries: entries,
   );
+  if (count != 2 || contentSize != 0) {
+    await _putHistory(harness, messages);
+  }
   await harness.repo.put(book);
   return book;
 }
+
+Future<void> _putHistory(_Harness harness, List<ChatMessage> messages) =>
+    harness.container
+        .read(chatRepoProvider)
+        .put(
+          ChatSession(
+            id: _sessionId,
+            characterId: _characterId,
+            sessionIndex: 0,
+            messages: messages,
+          ),
+        );
+
+Future<void> _changeSecondSourceTime(_Harness harness, MemoryBook book) =>
+    _putHistory(harness, [
+      for (final (index, entry) in book.entries.indexed)
+        ChatMessage(
+          id: entry.messageIds.single,
+          role: 'assistant',
+          content: entry.content,
+          swipeId: 1,
+          agentSwipeId: 2,
+          time: '13.04.2026 · RP_Day 3 · ${index == 0 ? '21:54' : '21:55'}',
+        ),
+    ]);
 
 /// A structurally valid entry whose manifest was captured by another
 /// session: everything is present, but the provenance root is foreign.
@@ -316,13 +345,18 @@ MemoryDraftApiSourceResolver _resolver([ApiConfig config = _config]) =>
       readActiveApiConfig: () => config,
     );
 
-Future<bool> _run(_Harness harness, String ownerId) => harness.batch.runOnce(
+Future<bool> _run(
+  _Harness harness,
+  String ownerId, {
+  bool continueAfterPackageFailure = false,
+}) => harness.batch.runOnce(
   ownerId: ownerId,
   leaseDurationSeconds: 60,
   settings: const MemoryBookApiSettings(),
   apiResolver: _resolver(),
   originalStamp: null,
   isCurrent: _alwaysCurrent,
+  continueAfterPackageFailure: continueAfterPackageFailure,
 );
 
 Future<MemoryConsolidationJobRow> _seedReadCandidates(
@@ -1273,6 +1307,49 @@ void main() {
     expect(await harness.batch.loadReview(job.id), isNull);
   });
 
+  test(
+    'invalid response is recoverable with an explicit retry or rescan',
+    () async {
+      final harness = await _makeHarness();
+      final book = await _seedBook(harness);
+      final job = await harness.batch.enqueue(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        entries: book.entries,
+      );
+      Future<MemoryConsolidationScanPlan> scan() => harness.batch.planScan(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        entries: book.entries,
+      );
+      harness.transport.responseOverride = 'invalid response';
+      expect(
+        await _run(harness, 'first', continueAfterPackageFailure: true),
+        isTrue,
+      );
+      final failed = (await harness.job(job.id))!;
+      expect(failed.lastError, 'package_response_invalid');
+      expect((await scan()).packages, isEmpty);
+      expect(await _run(harness, 'next'), isFalse);
+      expect(
+        await harness.jobRepo.cancel(job.id, expectedVersion: failed.version),
+        isTrue,
+      );
+      final plan = await scan();
+      expect(plan.eligibleCount, book.entries.length);
+      final requeued = await harness.batch.enqueueScan(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        plan: plan,
+      );
+      expect(requeued.single.id, job.id);
+      harness.transport.responseOverride = null;
+      expect(await _run(harness, 'retry'), isTrue);
+      expect((await harness.job(job.id))!.status, 'review_pending');
+      expect(await harness.eventCount(), 0);
+    },
+  );
+
   test('re-enqueueing the same sources returns the existing job', () async {
     final harness = await _makeHarness();
     final book = await _seedBook(harness);
@@ -2045,6 +2122,99 @@ void main() {
     expect(plan.packages, isEmpty);
   });
 
+  test(
+    'scan skips unverifiable sources even if they changed after preview',
+    () async {
+      final harness = await _makeHarness();
+      final book = await _seedBook(harness);
+      Future<MemoryConsolidationScanPlan> plan() => harness.batch.planScan(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        entries: book.entries,
+      );
+      final preview = await plan();
+      expect(preview.eligibleCount, 2);
+
+      await _changeSecondSourceTime(harness, book);
+
+      final current = await plan();
+      expect(current.ineligibleCount, 1);
+      expect(current.packages.single.entries.map((entry) => entry.id), [
+        book.entries.first.id,
+      ]);
+      expect(
+        await harness.batch.enqueuePending(
+          sessionId: _sessionId,
+          branchId: _sessionId,
+          entries: book.entries,
+          minCount: 2,
+        ),
+        isNull,
+      );
+      final queued = await harness.batch.enqueueScan(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        plan: preview,
+      );
+      final items = await harness.jobRepo.getItems(queued.single.id);
+      expect(items.single.memoryEntryId, book.entries.first.id);
+      expect(harness.transport.calls, 0);
+    },
+  );
+
+  for (final cancelFirst in [false, true]) {
+    test(
+      'source-failure retry retains the exact subset (cancelled: $cancelFirst)',
+      () async {
+        final harness = await _makeHarness();
+        final book = await _seedBook(harness);
+        final job = await harness.batch.enqueue(
+          sessionId: _sessionId,
+          branchId: _sessionId,
+          entries: book.entries,
+        );
+        final original = await harness.jobRepo.getItems(job.id);
+        await _changeSecondSourceTime(harness, book);
+        await expectLater(_run(harness, 'runner-old'), throwsStateError);
+        final failed = (await harness.job(job.id))!;
+        expect(failed.lastError, 'package_source_unavailable');
+        expect(harness.transport.calls, 0);
+        if (cancelFirst) {
+          expect(
+            await harness.jobRepo.cancel(
+              job.id,
+              expectedVersion: failed.version,
+            ),
+            isTrue,
+          );
+        }
+        final displayed = (await harness.job(job.id))!;
+
+        expect(
+          await harness.batch.retryPackage(displayed),
+          MemoryConsolidationRetryResult.queuedSubset,
+        );
+        expect(
+          await harness.batch.retryPackage(displayed),
+          MemoryConsolidationRetryResult.changed,
+        );
+        final jobs = await harness.jobRepo.getSessionJobs(_sessionId);
+        final replacement = jobs.singleWhere((job) => job.status == 'pending');
+        expect(replacement.id, isNot(job.id));
+        final retained = (await harness.jobRepo.getItems(
+          replacement.id,
+        )).single;
+        expect(retained.memoryEntryId, original.first.memoryEntryId);
+        expect(retained.revisionId, original.first.revisionId);
+        expect(retained.fingerprint, original.first.fingerprint);
+        expect(retained.proposedEventId, original.first.proposedEventId);
+        expect((await harness.job(job.id))?.status, 'cancelled');
+        expect(await harness.jobRepo.getItems(job.id), hasLength(2));
+        expect(await harness.eventCount(), 0);
+      },
+    );
+  }
+
   test('enqueueScan is idempotent and revives cancelled packages', () async {
     final harness = await _makeHarness();
     final book = await _seedBook(harness, count: 4);
@@ -2114,6 +2284,13 @@ void main() {
       content: currentRevision.content,
       activeRevisionId: currentRevision.id,
       revisions: [currentRevision],
+    );
+    await (harness.db.update(
+      harness.db.memoryBookRows,
+    )..where((row) => row.sessionId.equals(_sessionId))).write(
+      MemoryBookRowsCompanion(
+        entriesJson: Value(jsonEncode([changed.toJson()])),
+      ),
     );
     final currentPlan = await harness.batch.planScan(
       sessionId: _sessionId,

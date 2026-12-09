@@ -1108,6 +1108,12 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
       // current book so new revisions receive new fingerprints/request keys.
       onRebuild: (_) => _startBookScan(),
       onCopyDiagnostics: _copyPackageDiagnostics,
+      onSkip: (jobId) {
+        final job = rowJob(jobId);
+        if (job != null && job.status == 'failed') {
+          _cancelPackage(job, skipFailed: true);
+        }
+      },
       onCancel: (jobId) {
         final job = rowJob(jobId);
         if (job != null) _cancelPackage(job);
@@ -1156,15 +1162,26 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
     final epoch = ++_packageEpoch;
     setState(() => _packageJobId = job.id);
     try {
-      final repo = ref.read(memoryConsolidationJobRepoProvider);
-      if (job.status == 'cancelled') {
-        await repo.revive(job.id);
-      } else {
-        await repo.retryFailed(job.id);
+      final worker = ref.read(memoryConsolidationWorkerProvider);
+      final result = await ref
+          .read(memoryConsolidationBatchProvider)
+          .retryPackage(job);
+      if (result == MemoryConsolidationRetryResult.queued ||
+          result == MemoryConsolidationRetryResult.queuedSubset) {
+        worker.notifyPending(job.sessionId);
       }
-      ref
-          .read(memoryConsolidationWorkerProvider)
-          .notifyPending(widget.sessionId);
+      if (mounted && epoch == _packageEpoch) {
+        final feedback = switch (result) {
+          MemoryConsolidationRetryResult.queued => null,
+          MemoryConsolidationRetryResult.queuedSubset =>
+            'memory_consolidation_retry_subset',
+          MemoryConsolidationRetryResult.noCurrentSources =>
+            'memory_consolidation_retry_no_sources',
+          MemoryConsolidationRetryResult.changed =>
+            'memory_consolidation_queue_changed',
+        };
+        if (feedback != null) GlazeToast.show(context, feedback.tr());
+      }
     } catch (error) {
       if (mounted && epoch == _packageEpoch) {
         GlazeToast.show(
@@ -1179,12 +1196,33 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
     }
   }
 
-  Future<void> _cancelPackage(MemoryConsolidationJobRow job) async {
+  Future<void> _cancelPackage(
+    MemoryConsolidationJobRow job, {
+    bool skipFailed = false,
+  }) async {
     if (_packageJobId != null || _scanRunning) return;
     final epoch = ++_packageEpoch;
     setState(() => _packageJobId = job.id);
     try {
-      await ref.read(memoryConsolidationJobRepoProvider).cancel(job.id);
+      if (skipFailed) {
+        final confirmed = await _confirmSkipPackage();
+        if (confirmed != true || !mounted || epoch != _packageEpoch) return;
+      }
+      final worker = skipFailed
+          ? ref.read(memoryConsolidationWorkerProvider)
+          : null;
+      final cancelled = await ref
+          .read(memoryConsolidationJobRepoProvider)
+          .cancel(
+            job.id,
+            reason: 'cancelled_by_user',
+            expectedVersion: skipFailed ? job.version : null,
+          );
+      if (cancelled) {
+        worker?.notifyPending(job.sessionId);
+      } else if (skipFailed && mounted && epoch == _packageEpoch) {
+        GlazeToast.show(context, 'memory_consolidation_queue_changed'.tr());
+      }
     } catch (error) {
       if (mounted && epoch == _packageEpoch) {
         GlazeToast.show(
@@ -1198,6 +1236,27 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
       _packageFinish(epoch);
     }
   }
+
+  Future<bool?> _confirmSkipPackage() => GlazeBottomSheet.show<bool>(
+    context,
+    title: 'memory_consolidation_skip_title'.tr(),
+    bigInfo: BottomSheetBigInfo(
+      icon: Icons.skip_next_rounded,
+      description: 'memory_consolidation_skip_description'.tr(),
+    ),
+    items: [
+      BottomSheetItem(
+        label: 'memory_consolidation_skip_confirm'.tr(),
+        centered: true,
+        onTap: () => Navigator.of(context, rootNavigator: true).pop(true),
+      ),
+      BottomSheetItem(
+        label: 'common_cancel'.tr(),
+        centered: true,
+        onTap: () => Navigator.of(context, rootNavigator: true).pop(false),
+      ),
+    ],
+  );
 
   Future<void> _openPendingPackageReview(MemoryConsolidationJobRow job) async {
     if (_packageJobId != null ||
@@ -1399,17 +1458,25 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
       final pendingCount = jobs.where((job) => job.status == 'pending').length;
       if (!mounted || epoch != _scanEpoch) return;
       if (plan.packages.isEmpty && pendingCount == 0) {
-        GlazeToast.show(context, 'memory_consolidation_package_no_new'.tr());
+        GlazeToast.show(
+          context,
+          plan.ineligibleCount == 0
+              ? 'memory_consolidation_package_no_new'.tr()
+              : 'memory_consolidation_scan_no_eligible'.tr(
+                  namedArgs: {'count': '${plan.ineligibleCount}'},
+                ),
+        );
         return;
       }
       final started = await _scanConfirmSheet(
         eligibleCount: plan.eligibleCount,
+        ineligibleCount: plan.ineligibleCount,
         packageCount: plan.packages.length,
         pendingCount: pendingCount,
       );
       if (started != true || !mounted || epoch != _scanEpoch) return;
       final worker = ref.read(memoryConsolidationWorkerProvider);
-      await batch.enqueueScan(
+      final queued = await batch.enqueueScan(
         sessionId: widget.sessionId,
         branchId: widget.sessionId,
         plan: plan,
@@ -1418,9 +1485,11 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
       if (!mounted || epoch != _scanEpoch) return;
       GlazeToast.show(
         context,
-        'memory_consolidation_scan_queued'.tr(
-          namedArgs: {'packages': '${plan.packages.length + pendingCount}'},
-        ),
+        queued.isEmpty && pendingCount == 0
+            ? 'memory_consolidation_queue_changed'.tr()
+            : 'memory_consolidation_scan_queued'.tr(
+                namedArgs: {'packages': '${queued.length + pendingCount}'},
+              ),
       );
     } catch (error) {
       if (mounted && epoch == _scanEpoch) {
@@ -1440,6 +1509,7 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
 
   Future<bool?> _scanConfirmSheet({
     required int eligibleCount,
+    required int ineligibleCount,
     required int packageCount,
     required int pendingCount,
   }) => GlazeBottomSheet.show<bool>(
@@ -1447,6 +1517,7 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
     title: 'memory_consolidation_scan_title'.tr(),
     child: _MemoryConsolidationScanConfirm(
       eligibleCount: eligibleCount,
+      ineligibleCount: ineligibleCount,
       packageCount: packageCount,
       pendingCount: pendingCount,
     ),
@@ -1922,11 +1993,13 @@ class _MemoryConsolidationPackageReviewState
 class _MemoryConsolidationScanConfirm extends StatelessWidget {
   const _MemoryConsolidationScanConfirm({
     required this.eligibleCount,
+    required this.ineligibleCount,
     required this.packageCount,
     required this.pendingCount,
   });
 
   final int eligibleCount;
+  final int ineligibleCount;
   final int packageCount;
   final int pendingCount;
 
@@ -1949,6 +2022,15 @@ class _MemoryConsolidationScanConfirm extends StatelessWidget {
             ),
             style: TextStyle(color: context.cs.onSurface),
           ),
+          if (ineligibleCount > 0) ...[
+            const SizedBox(height: 8),
+            Text(
+              'memory_consolidation_scan_skipped'.tr(
+                namedArgs: {'count': '$ineligibleCount'},
+              ),
+              style: TextStyle(color: context.cs.onSurfaceVariant),
+            ),
+          ],
         ],
       ),
     );

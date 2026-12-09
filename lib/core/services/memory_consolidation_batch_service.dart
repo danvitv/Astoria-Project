@@ -81,6 +81,13 @@ final class MemoryConsolidationScanPlan {
   final int reservedCount;
 }
 
+enum MemoryConsolidationRetryResult {
+  queued,
+  queuedSubset,
+  noCurrentSources,
+  changed,
+}
+
 /// Connects durable consolidation jobs to generation and reviewed acceptance.
 ///
 /// One package attempt makes one initial call and at most one bounded read.
@@ -202,23 +209,33 @@ class MemoryConsolidationBatchService {
               isEligibleSource(entry, sessionId),
         )
         .toList();
-    final packages = planner.plan(
-      entries: pending,
-      budget: budget ?? _fallbackBudget,
-      maxEntriesPerPackage: maxEntriesPerPackage,
-    );
-    final rows = await jobRepo.createUnreservedPackages(
-      sessionId: sessionId,
-      branchId: branchId,
-      packages: [
-        for (final package in packages)
-          _sourceItems(sessionId, branchId, package.entries),
-      ],
-      minCount: minCount,
-      reviveCancelled: false,
-      requestKeyForItems: (items) => _requestKey(sessionId, branchId, items),
-    );
-    return rows.isEmpty ? null : rows.first;
+    return db.transaction(() async {
+      final verified = await packBuilder.getVerifiedScanSources(
+        sessionId: sessionId,
+        branchId: branchId,
+        memoryEntryIds: pending.map((entry) => entry.id),
+      );
+      final packages = planner.plan(
+        entries: pending.where((entry) {
+          final item = _sourceItems(sessionId, branchId, [entry]).single;
+          return _matchesVerified(item.sourceIdentity, verified);
+        }).toList(),
+        budget: budget ?? _fallbackBudget,
+        maxEntriesPerPackage: maxEntriesPerPackage,
+      );
+      final rows = await jobRepo.createUnreservedPackages(
+        sessionId: sessionId,
+        branchId: branchId,
+        packages: [
+          for (final package in packages)
+            _sourceItems(sessionId, branchId, package.entries),
+        ],
+        minCount: minCount,
+        reviveCancelled: false,
+        requestKeyForItems: (items) => _requestKey(sessionId, branchId, items),
+      );
+      return rows.firstOrNull;
+    });
   }
 
   /// Memory-entry IDs that already participate in a current, non-invalidated
@@ -299,6 +316,13 @@ class MemoryConsolidationBatchService {
       sessionId: sessionId,
       branchId: branchId,
     );
+    final verified = await packBuilder.getVerifiedScanSources(
+      sessionId: sessionId,
+      branchId: branchId,
+      memoryEntryIds: entries
+          .where((entry) => !covered.contains(entry.id))
+          .map((entry) => entry.id),
+    );
     var coveredCount = 0;
     var ineligibleCount = 0;
     var reservedCount = 0;
@@ -308,11 +332,15 @@ class MemoryConsolidationBatchService {
         coveredCount++;
         continue;
       }
-      if (entry.status == 'active' && isEligibleSource(entry, sessionId)) {
+      if (verified.containsKey(entry.id) &&
+          entry.status == 'active' &&
+          isEligibleSource(entry, sessionId)) {
         final identity = _sourceItems(sessionId, branchId, [
           entry,
         ]).single.sourceIdentity;
-        if (reserved.contains(identity)) {
+        if (!_matchesVerified(identity, verified)) {
+          ineligibleCount++;
+        } else if (reserved.contains(identity)) {
           reservedCount++;
         } else {
           eligible.add(entry);
@@ -368,20 +396,120 @@ class MemoryConsolidationBatchService {
     required String sessionId,
     required String branchId,
     required MemoryConsolidationScanPlan plan,
-  }) => jobRepo.createUnreservedPackages(
-    sessionId: sessionId,
-    branchId: branchId,
-    packages: [
-      for (final package in plan.packages)
-        _sourceItems(sessionId, branchId, package.entries),
-    ],
-    requestKeyForItems: (items) => _requestKey(sessionId, branchId, items),
-  );
+  }) => db.transaction(() async {
+    if (plan.packages.isEmpty) return [];
+    final verified = await packBuilder.getVerifiedScanSources(
+      sessionId: sessionId,
+      branchId: branchId,
+      memoryEntryIds: plan.packages.expand(
+        (package) => package.entries.map((entry) => entry.id),
+      ),
+    );
+    return jobRepo.createUnreservedPackages(
+      sessionId: sessionId,
+      branchId: branchId,
+      packages: [
+        for (final package in plan.packages)
+          _sourceItems(sessionId, branchId, package.entries)
+              .where((item) => _matchesVerified(item.sourceIdentity, verified))
+              .toList(),
+      ],
+      requestKeyForItems: (items) => _requestKey(sessionId, branchId, items),
+    );
+  });
+
+  static bool _matchesVerified(
+    MemoryConsolidationSourceIdentity identity,
+    Map<String, MemoryConsolidationSource> verified,
+  ) {
+    final source = verified[identity.memoryEntryId];
+    return source?.revisionId == identity.revisionId &&
+        source?.fingerprint == identity.fingerprint;
+  }
+
+  /// Retry an ordinary source failure with only the still-exact sources. The
+  /// old snapshot is kept as a cancelled job; a new package gets its own key.
+  /// Never substitute a newer revision or narrow an event rebuild.
+  Future<MemoryConsolidationRetryResult> retryPackage(
+    MemoryConsolidationJobRow displayed,
+  ) => db.transaction(() async {
+    final job = await (db.select(
+      db.memoryConsolidationJobRows,
+    )..where((row) => row.id.equals(displayed.id))).getSingleOrNull();
+    if (job == null || job.version != displayed.version) {
+      return MemoryConsolidationRetryResult.changed;
+    }
+    final cancelledByUser =
+        job.status == 'cancelled' && job.lastError == 'cancelled_by_user';
+    if (job.status != 'failed' && !cancelledByUser) {
+      return MemoryConsolidationRetryResult.changed;
+    }
+    Future<MemoryConsolidationRetryResult> requeueOriginal() async {
+      final queued = cancelledByUser
+          ? (await jobRepo.revive(job.id)).status == 'pending'
+          : await jobRepo.retryFailed(job.id);
+      return queued
+          ? MemoryConsolidationRetryResult.queued
+          : MemoryConsolidationRetryResult.changed;
+    }
+
+    // A user cancellation replaces lastError, so it cannot tell us whether
+    // this package was previously blocked by stale sources.
+    if (MemoryConsolidationJobRepo.isEventRebuild(job) ||
+        (!cancelledByUser && job.lastError != 'package_source_unavailable')) {
+      return requeueOriginal();
+    }
+    final items = await jobRepo.getItems(job.id);
+    final verified = await packBuilder.getVerifiedScanSources(
+      sessionId: job.sessionId,
+      branchId: job.branchId,
+      memoryEntryIds: items.map((item) => item.memoryEntryId),
+    );
+    final exact = [
+      for (final item in items)
+        MemoryConsolidationJobItemInput(
+          memoryEntryId: item.memoryEntryId,
+          revisionId: item.revisionId,
+          fingerprint: item.fingerprint,
+          proposedEventId: item.proposedEventId,
+        ),
+    ].where((item) => _matchesVerified(item.sourceIdentity, verified)).toList();
+    if (exact.isEmpty) return MemoryConsolidationRetryResult.noCurrentSources;
+    final covered = await coveredEntryIds(
+      sessionId: job.sessionId,
+      branchId: job.branchId,
+    );
+    final available = exact
+        .where((item) => !covered.contains(item.memoryEntryId))
+        .toList();
+    if (available.length == items.length) {
+      return requeueOriginal();
+    }
+    if (!cancelledByUser &&
+        !await jobRepo.cancel(
+          job.id,
+          reason: 'source_context_changed',
+          expectedVersion: job.version,
+        )) {
+      return MemoryConsolidationRetryResult.changed;
+    }
+    final rows = await jobRepo.createUnreservedPackages(
+      sessionId: job.sessionId,
+      branchId: job.branchId,
+      packages: [available],
+      requestKeyForItems: (items) =>
+          _requestKey(job.sessionId, job.branchId, items),
+    );
+    return rows.any((row) => row.status == 'pending')
+        ? MemoryConsolidationRetryResult.queuedSubset
+        : MemoryConsolidationRetryResult.changed;
+  });
 
   /// Claims the oldest pending package and runs its whole generation: claims
   /// every source item, builds a bounded pack, runs the bounded read protocol,
   /// and persists the reviewed envelope. Returns true when a package
-  /// reached review; false when no pending job was claimable. [sessionId]
+  /// reached review (or reached a durable, package-local failure if
+  /// [continueAfterPackageFailure] is set); false when no job was claimable. [sessionId]
   /// restricts the claim to that session's queue — a UI run must execute the
   /// package the user is looking at.
   Future<bool> runOnce({
@@ -397,6 +525,7 @@ class MemoryConsolidationBatchService {
     void Function(String jobId)? onClaimed,
     Future<bool> Function()? beforeRequest,
     Future<bool> Function()? beforeSave,
+    bool continueAfterPackageFailure = false,
   }) async {
     await jobRepo.recoverExpiredLeases();
     final job = await jobRepo.claimNext(
@@ -414,6 +543,7 @@ class MemoryConsolidationBatchService {
     var requestInProgress = false;
     var preparingFollowUp = false;
     var sentReadOffers = false;
+    var failureReason = 'package_source_unavailable';
     String? requestedModel;
     String? requestedProtocol;
     int? requestedMaxTokens;
@@ -471,12 +601,14 @@ class MemoryConsolidationBatchService {
           'Package sources changed before the model request started.',
         );
       }
+      failureReason = 'package_api_unavailable';
       final resolved = await apiResolver.resolve(
         settings: settings,
         originalStamp: originalStamp,
         originalCustomApi: originalCustomApi,
         isCurrent: () => isCurrent() && cancelToken?.isCancelled != true,
       );
+      failureReason = 'package_source_unavailable';
       requestedModel = resolved.config.model;
       requestedProtocol = resolved.config.protocol;
       final maxTokens = MemoryBookApiConfigResolver.maxTokensFor(
@@ -571,6 +703,7 @@ class MemoryConsolidationBatchService {
         },
       );
       await fenceRequest();
+      failureReason = 'package_request_failed';
       var result = await request(pack);
       sentReadOffers = result.offeredReads;
       requestInProgress = false;
@@ -581,6 +714,7 @@ class MemoryConsolidationBatchService {
         preparingFollowUp = false;
         requestInProgress = false;
       }
+      failureReason = 'package_generation_failed';
       if (!current() ||
           (beforeSave != null && !await beforeSave()) ||
           ((isEventRebuild || modelCallCount == 2) &&
@@ -613,11 +747,12 @@ class MemoryConsolidationBatchService {
       if (error is MemoryConsolidationPackTooLargeException ||
           (error is MemoryConsolidationRequestBudgetException &&
               modelCallCount == 0)) {
-        await jobRepo.failRunningPackage(
+        final failed = await jobRepo.failRunningPackage(
           jobId: job.id,
           ownerId: ownerId,
           reason: 'source_pack_exceeds_context_budget',
         );
+        if (failed && continueAfterPackageFailure && current()) return true;
         rethrow;
       }
       if (requestedPack != null && requestMessages != null) {
@@ -644,11 +779,24 @@ class MemoryConsolidationBatchService {
           ),
         );
       }
-      await jobRepo.failRunningPackage(
+      final reason = error is MemoryConsolidationPackageParseFailure
+          ? 'package_response_invalid'
+          : error is DioException
+          ? 'package_request_failed'
+          : failureReason;
+      final failed = await jobRepo.failRunningPackage(
         jobId: job.id,
         ownerId: ownerId,
-        reason: 'package_generation_failed',
+        reason: reason,
       );
+      // A connection/transport failure can affect the entire queue. Do not
+      // send the rest of the book after a shared route failure.
+      if (failed &&
+          continueAfterPackageFailure &&
+          reason == 'package_response_invalid' &&
+          current()) {
+        return true;
+      }
       rethrow;
     }
   }

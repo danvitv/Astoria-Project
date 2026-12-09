@@ -77,6 +77,7 @@ void main() {
     String? retried;
     String? rebuilt;
     String? diagnosed;
+    final skipped = <String>[];
     String? cancelled;
     await _pump(
       tester,
@@ -106,12 +107,20 @@ void main() {
               sourceCount: 5,
               lastError: 'cancelled_by_user',
             ),
+            _item(
+              'job-request-failed',
+              'failed',
+              index: 6,
+              lastError: 'package_request_failed',
+              attemptCount: 2,
+            ),
           ],
           completedCount: 1,
           onReview: (id) => reviewed = id,
           onRetry: (id) => retried = id,
           onRebuild: (id) => rebuilt = id,
           onCopyDiagnostics: (id) => diagnosed = id,
+          onSkip: skipped.add,
           onCancel: (id) => cancelled = id,
         ),
       ),
@@ -127,17 +136,21 @@ void main() {
     // Localized durable causes, never raw machine strings.
     expect(find.textContaining('awaiting review'), findsOneWidget);
     expect(
-      find.textContaining('failed · attempt 2 · model could not build'),
+      find.textContaining('failed · attempt 2 · could not generate'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('failed · attempt 2 · the API request failed'),
       findsOneWidget,
     );
     expect(
       find.textContaining('memory book changed during processing'),
       findsOneWidget,
     );
-    // Repeated model failure surfaces the slot-switch hint.
+    // An attempt count does not identify a model problem.
     expect(
       find.textContaining('switch the consolidation API slot'),
-      findsOneWidget,
+      findsNothing,
     );
 
     // Per-row actions keyed by job id, one per state.
@@ -153,6 +166,7 @@ void main() {
       find.byKey(const ValueKey('package-diagnostics-job-failed')),
       findsOneWidget,
     );
+    expect(find.text('Skip'), findsNWidgets(2));
     expect(
       find.byKey(const ValueKey('package-cancel-job-running')),
       findsOneWidget,
@@ -180,6 +194,8 @@ void main() {
       find.byKey(const ValueKey('package-diagnostics-job-failed')),
     );
     expect(diagnosed, 'job-failed');
+    await tester.tap(find.byKey(const ValueKey('package-skip-job-failed')));
+    expect(skipped, ['job-failed']);
     await tester.tap(find.byKey(const ValueKey('package-cancel-job-running')));
     expect(cancelled, 'job-running');
     await tester.tap(

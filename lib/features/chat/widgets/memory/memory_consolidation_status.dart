@@ -38,6 +38,7 @@ class MemoryConsolidationStatus extends StatelessWidget {
     this.onRetry,
     this.onRebuild,
     this.onCopyDiagnostics,
+    this.onSkip,
     this.onCancel,
   });
 
@@ -47,6 +48,7 @@ class MemoryConsolidationStatus extends StatelessWidget {
   final void Function(String jobId)? onRetry;
   final void Function(String jobId)? onRebuild;
   final void Function(String jobId)? onCopyDiagnostics;
+  final void Function(String jobId)? onSkip;
   final void Function(String jobId)? onCancel;
 
   static String? _statusLabel(String status) => switch (status) {
@@ -69,8 +71,16 @@ class MemoryConsolidationStatus extends StatelessWidget {
     'mode_disabled' => 'memory_consolidation_reason_mode'.tr(),
     'context_changed' => 'memory_consolidation_reason_context'.tr(),
     'worker_stopped' => 'memory_consolidation_reason_worker'.tr(),
-    'item_failed' ||
-    'package_generation_failed' => 'memory_consolidation_reason_model'.tr(),
+    'package_response_invalid' =>
+      'memory_consolidation_reason_response_invalid'.tr(),
+    'package_request_failed' =>
+      'memory_consolidation_reason_request_failed'.tr(),
+    'package_api_unavailable' =>
+      'memory_consolidation_reason_api_unavailable'.tr(),
+    'package_source_unavailable' =>
+      'memory_consolidation_reason_source_unavailable'.tr(),
+    'item_failed' || 'package_generation_failed' =>
+      'memory_consolidation_reason_generation'.tr(),
     'source_pack_exceeds_context_budget' =>
       'memory_consolidation_reason_budget'.tr(),
     _ => null,
@@ -83,8 +93,11 @@ class MemoryConsolidationStatus extends StatelessWidget {
       label: 'memory_consolidation_queue_review'.tr(),
       onTap: onReview == null ? null : () => onReview!(item.jobId),
     ),
-    'failed' => Row(
-      mainAxisSize: MainAxisSize.min,
+    'failed' => Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 6,
+      runSpacing: 4,
       children: [
         if (onCopyDiagnostics != null)
           IconButton(
@@ -99,6 +112,13 @@ class MemoryConsolidationStatus extends StatelessWidget {
           label: 'memory_consolidation_queue_retry'.tr(),
           onTap: onRetry == null ? null : () => onRetry!(item.jobId),
         ),
+        if (onSkip != null)
+          GlazeActionButton(
+            key: ValueKey('package-skip-${item.jobId}'),
+            icon: Icons.skip_next_rounded,
+            label: 'memory_consolidation_queue_skip'.tr(),
+            onTap: () => onSkip!(item.jobId),
+          ),
       ],
     ),
     'cancelled' when item.lastError == 'cancelled_by_user' => GlazeActionButton(
@@ -127,56 +147,23 @@ class MemoryConsolidationStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty && completedCount == 0) return const SizedBox.shrink();
-    final hasRepeatedFailure = items.any(
-      (item) => item.status == 'failed' && item.attemptCount >= 2,
-    );
     final trailing = <Widget>[
       for (final item in items)
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'memory_consolidation_queue_row'.tr(
-                        namedArgs: {
-                          'index': '${item.index}',
-                          'count': '${item.sourceCount}',
-                        },
-                      ),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: context.cs.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      [
-                            _statusLabel(item.status),
-                            if (item.status == 'failed' &&
-                                item.attemptCount >= 2)
-                              'memory_consolidation_queue_attempt'.tr(
-                                namedArgs: {'count': '${item.attemptCount}'},
-                              ),
-                            _reasonLabel(item.lastError),
-                          ]
-                          .whereType<String>()
-                          .where((t) => t.isNotEmpty)
-                          .join(' · '),
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: context.cs.onSurfaceVariant,
-                      ),
-                    ),
+              Row(
+                children: [
+                  Expanded(child: _rowLabel(context, item)),
+                  if (item.status != 'failed') ...[
+                    const SizedBox(width: 8),
+                    _rowAction(item),
                   ],
-                ),
+                ],
               ),
-              const SizedBox(width: 8),
-              _rowAction(item),
+              if (item.status == 'failed') _rowAction(item),
             ],
           ),
         ),
@@ -187,14 +174,6 @@ class MemoryConsolidationStatus extends StatelessWidget {
             'memory_consolidation_queue_completed'.tr(
               namedArgs: {'count': '$completedCount'},
             ),
-            style: TextStyle(fontSize: 11, color: context.cs.onSurfaceVariant),
-          ),
-        ),
-      if (hasRepeatedFailure)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Text(
-            'memory_consolidation_queue_model_hint'.tr(),
             style: TextStyle(fontSize: 11, color: context.cs.onSurfaceVariant),
           ),
         ),
@@ -220,4 +199,32 @@ class MemoryConsolidationStatus extends StatelessWidget {
       ),
     );
   }
+
+  Widget _rowLabel(BuildContext context, MemoryConsolidationQueueItem item) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'memory_consolidation_queue_row'.tr(
+              namedArgs: {
+                'index': '${item.index}',
+                'count': '${item.sourceCount}',
+              },
+            ),
+            style: TextStyle(fontSize: 12, color: context.cs.onSurface),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            [
+              _statusLabel(item.status),
+              if (item.status == 'failed' && item.attemptCount >= 2)
+                'memory_consolidation_queue_attempt'.tr(
+                  namedArgs: {'count': '${item.attemptCount}'},
+                ),
+              _reasonLabel(item.lastError),
+            ].whereType<String>().where((t) => t.isNotEmpty).join(' · '),
+            style: TextStyle(fontSize: 11, color: context.cs.onSurfaceVariant),
+          ),
+        ],
+      );
 }

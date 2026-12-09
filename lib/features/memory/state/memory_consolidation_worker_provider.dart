@@ -333,6 +333,7 @@ final class MemoryConsolidationWorker {
             originalCustomApi: customInvocation,
             isCurrent: isCurrent,
             cancelToken: token,
+            continueAfterPackageFailure: true,
             onClaimed: (jobId) {
               session.claimedJobId = jobId;
               _startLeaseHeartbeat(
