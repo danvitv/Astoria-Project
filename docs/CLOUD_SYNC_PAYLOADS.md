@@ -172,11 +172,21 @@ missing file instead.
 
 ## Compatibility and deployment
 
-The accepted Memory registry still writes schema 1. Older readers may drop
-optional lineage evidence while preserving accepted events and links; absence
-of that evidence does not confer inheritance eligibility. Registry source hashes
-and stored source manifests keep their original message-evidence format, so
-dropping the newer MemoryBook text proof does not make those sources stale.
+The accepted Memory registry writes schema 1 for legacy records, schema 3
+when structured event annotations are present, and schema 4 when explicit
+replacement history is present. Current clients also read schema 2, which
+introduced fork-qualified records. Older readers may drop optional lineage
+evidence from schema 1; absence of that evidence does not confer inheritance
+eligibility. Registry source hashes and stored source manifests keep their
+original message-evidence format.
+
+Do not sync schema 3/4 on a root that an older client can still write to.
+An older client may reject a live registry and still publish a deletion or
+replace its contents after clearing the chat. Before enabling sync on an
+existing root, back up local databases and the cloud data, take old writers
+offline (including background sync), and update every client. A mixed-version
+preview needs a separate provider account or app namespace with its own root
+and manifest. Keep the pre-upgrade database copy for binary rollback.
 Current clients open forks by exact ID. An older client's numeric navigation can
 be ambiguous when independent forks share a display number.
 

@@ -38,6 +38,10 @@ App-folder root. Separate Dropbox app keys are optional; a stable wipe must
 not delete existing dev, staging or nightly subfolders. See
 [the Dropbox adapter](../lib/features/cloud_sync/services/dropbox/dropbox_adapter.dart).
 
+Channel isolation does not separate older and newer versions of the same
+channel. Before using the structured Memory registry or replacement history
+on a shared cloud root, follow the [Memory registry upgrade procedure](CLOUD_SYNC_PAYLOADS.md#compatibility-and-deployment).
+
 Desktop Google auth uses `GDRIVE_CLIENT_ID` (OAuth **Desktop app**).
 Android Google Sign-In uses `GDRIVE_ANDROID_SERVER_CLIENT_ID` (OAuth **Web
 application**) plus a Google Android OAuth registration for each native
