@@ -87,8 +87,10 @@ class _ControlledChatRepo extends ChatRepo {
     required String sessionId,
     required ChatSession? Function(ChatSession session) mutate,
     int? updatedAt,
+    bool Function()? canCommit,
   }) async {
     await gate.future;
+    if (canCommit?.call() == false) return null;
     if (fail) throw StateError('write failed');
     final updated = mutate(durableSession);
     if (updated != null) durableSession = updated;
