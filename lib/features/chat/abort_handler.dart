@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/llm/diagnostics/studio_runtime_diagnostics.dart';
 import '../../core/llm/generation_phase.dart';
 import '../../core/models/chat_message.dart';
 import '../../core/state/card_rewriter_providers.dart';
@@ -33,6 +34,7 @@ class AbortHandler {
   final Future<ChatSession?> Function(String sessionId) _loadSession;
 
   CancelToken? _cancelToken;
+  int? _cancelTokenGenId;
   CancelToken? _imgGenCancelToken;
   final Set<CancelToken> _ownedTokens = Set<CancelToken>.identity();
   ChatMessage? _restorationMessage;
@@ -124,6 +126,7 @@ class AbortHandler {
       return;
     }
     _cancelToken = token;
+    _cancelTokenGenId = genId;
   }
 
   void abortImageGeneration() {
@@ -170,6 +173,9 @@ class AbortHandler {
     writerOnlyGeneration = false;
     final restorationSnapshot = _restorationMessage;
     _restorationMessage = null;
+    final stoppedToken = _cancelTokenGenId == _activeGenId
+        ? _cancelToken
+        : null;
     final abortGenId = ++_activeGenId;
     final StreamingState partialStreaming = _ref.read(
       streamingStateProvider(_charId),
@@ -228,6 +234,7 @@ class AbortHandler {
             current,
             partialStreaming,
             restorationSnapshot,
+            stoppedToken,
           );
         }
         if (!ownsAbort()) return;
@@ -297,44 +304,73 @@ class AbortHandler {
     ChatState current,
     StreamingState partialStreaming,
     String continuationId,
+    CancelToken? stoppedToken,
   ) async {
     final messages = current.session?.messages ?? const <ChatMessage>[];
     final idx = messages.indexWhere((m) => m.id == continuationId);
     final partialText = partialStreaming.text.trim();
     final session = current.session;
     if (session == null) return null;
-    if (idx < 0 || partialText.isEmpty) return _loadSession(session.id);
+    final settle = stoppedToken == null
+        ? null
+        : StudioRuntimeDiagnostics.takeContinuationStopEvidence(
+            stoppedToken,
+            session.id,
+          );
+    if (partialText.isEmpty || idx < 0) {
+      settle?.call(
+        partialText.isEmpty
+            ? StudioContinuationStop.noUsableText
+            : StudioContinuationStop.rejected,
+      );
+      return _loadSession(session.id);
+    }
 
     final expected = messages[idx];
-    return _mutateSession(session.id, (latest) {
-      final latestIdx = latest.messages.indexWhere(
-        (m) => m.id == continuationId,
-      );
-      if (latestIdx < 0 || latestIdx != latest.messages.length - 1) return null;
-      final target = latest.messages[latestIdx];
-      if (target.content != expected.content ||
-          target.swipeId != expected.swipeId ||
-          target.agentSwipeId != expected.agentSwipeId) {
-        return null;
-      }
-      final merged = mergeContinuationMessage(
-        target,
-        ChatMessage(
-          id: continuationId,
-          role: 'assistant',
-          content: partialText,
-          reasoning: partialStreaming.reasoning,
-        ),
-      );
-      final updatedMessages = [...latest.messages]..[latestIdx] = merged;
-      return latest.copyWith(messages: updatedMessages);
-    }).then((updated) async => updated ?? await _loadSession(session.id));
+    final ChatSession? updated;
+    try {
+      updated = await _mutateSession(session.id, (latest) {
+        final latestIdx = latest.messages.indexWhere(
+          (m) => m.id == continuationId,
+        );
+        if (latestIdx < 0 || latestIdx != latest.messages.length - 1) {
+          return null;
+        }
+        final target = latest.messages[latestIdx];
+        if (target.content != expected.content ||
+            target.swipeId != expected.swipeId ||
+            target.agentSwipeId != expected.agentSwipeId) {
+          return null;
+        }
+        final merged = mergeContinuationMessage(
+          target,
+          ChatMessage(
+            id: continuationId,
+            role: 'assistant',
+            content: partialText,
+            reasoning: partialStreaming.reasoning,
+          ),
+        );
+        final updatedMessages = [...latest.messages]..[latestIdx] = merged;
+        return latest.copyWith(messages: updatedMessages);
+      });
+    } catch (_) {
+      settle?.call(StudioContinuationStop.failed);
+      rethrow;
+    }
+    settle?.call(
+      updated == null
+          ? StudioContinuationStop.rejected
+          : StudioContinuationStop.committed,
+    );
+    return updated ?? _loadSession(session.id);
   }
 
   Future<ChatSession?> _finalizeAbortWithPartial(
     ChatState current,
     StreamingState partialStreaming,
     ChatMessage? restoration,
+    CancelToken? stoppedToken,
   ) async {
     final session = current.session;
     if (session == null) return null;
@@ -345,6 +381,7 @@ class AbortHandler {
         current,
         partialStreaming,
         continuationId,
+        stoppedToken,
       );
     }
 

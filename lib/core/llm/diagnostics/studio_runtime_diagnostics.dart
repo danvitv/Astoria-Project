@@ -48,6 +48,10 @@ enum StudioRuntimeReason {
   continuationCommitRejected('chat_continuation_commit_rejected'),
   continuationCommitFailed('chat_continuation_commit_failed'),
   continuationNoText('chat_continuation_no_usable_text'),
+  continuationStopCommitted('chat_continuation_stop_partial_committed'),
+  continuationStopRejected('chat_continuation_stop_commit_rejected'),
+  continuationStopFailed('chat_continuation_stop_commit_failed'),
+  continuationStopNoText('chat_continuation_stop_no_usable_text'),
   cancelled('cancelled');
 
   const StudioRuntimeReason(this.wire);
@@ -81,6 +85,7 @@ final class StudioRuntimeDiagnostics {
   final int _sinkRevision;
   int _records = 0;
   bool _retired = false;
+  LlmCaptureContext? _startedWriterCall;
   bool get isCurrent {
     if (_sinkRevision != LlmCallEventCapture.sinkRevision ||
         !identical(LlmCallEventCapture.sink, _sink)) {
@@ -115,15 +120,59 @@ final class StudioRuntimeDiagnostics {
       context.attempt != null &&
       context.attempt! > 0;
 
+  bool _ownsWriterCall(LlmCaptureContext context) =>
+      context.stage == 'studio.final' &&
+      context.attempt == 1 &&
+      isCurrent &&
+      _owns(context);
+
   StudioResponseCommitEvidence? responseCommitEvidence(
     LlmCaptureContext context,
-  ) =>
-      context.stage == 'studio.final' &&
-          context.attempt == 1 &&
-          isCurrent &&
-          _owns(context)
+  ) => _ownsWriterCall(context)
       ? StudioResponseCommitEvidence._(this, context)
       : null;
+
+  void noteWriterCallStarted(LlmCaptureContext context) {
+    if (_ownsWriterCall(context)) _startedWriterCall = context;
+  }
+
+  /// Stop can settle before the Writer returns its result. Look up only the
+  /// already-started call of the cancelled parent token, without creating a run.
+  static void Function(StudioContinuationStop)? takeContinuationStopEvidence(
+    CancelToken token,
+    String sessionId,
+  ) {
+    final run = _runs[token];
+    final call = run?._startedWriterCall;
+    if (run == null ||
+        call == null ||
+        run.sessionId != sessionId ||
+        !run.isCurrent) {
+      return null;
+    }
+    run._startedWriterCall = null;
+    return (result) {
+      final (outcome, reason) = switch (result) {
+        StudioContinuationStop.committed => (
+          StudioRuntimeOutcome.executed,
+          StudioRuntimeReason.continuationStopCommitted,
+        ),
+        StudioContinuationStop.rejected => (
+          StudioRuntimeOutcome.skipped,
+          StudioRuntimeReason.continuationStopRejected,
+        ),
+        StudioContinuationStop.failed => (
+          StudioRuntimeOutcome.failed,
+          StudioRuntimeReason.continuationStopFailed,
+        ),
+        StudioContinuationStop.noUsableText => (
+          StudioRuntimeOutcome.skipped,
+          StudioRuntimeReason.continuationStopNoText,
+        ),
+      };
+      run.record(call, outcome, reason);
+    };
+  }
 
   void record(
     LlmCaptureContext? context,
@@ -217,3 +266,5 @@ final class StudioResponseCommitEvidence {
 }
 
 enum StudioResponseCommit { committed, rejected, failed }
+
+enum StudioContinuationStop { committed, rejected, failed, noUsableText }

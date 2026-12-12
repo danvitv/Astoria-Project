@@ -234,7 +234,21 @@ final class SupportDiagnosticPresentation {
       if (reference == null || event.studioEvidence == null) continue;
       (runs[reference] ??= {}).putIfAbsent(event.eventReference, () => event);
     }
-    for (final run in runs.values.where((run) => run.length >= 2).take(2)) {
+    for (final run
+        in runs.values
+            .where((run) {
+              // A Stop receipt independently attests a local settlement branch even
+              // when no other events from its run were retained or read.
+              return run.length >= 2 ||
+                  switch (run.values.single.studioEvidence) {
+                    SupportStudioEvidence.stopAppended ||
+                    SupportStudioEvidence.stopRejected ||
+                    SupportStudioEvidence.stopEmpty ||
+                    SupportStudioEvidence.stopFailed => true,
+                    _ => false,
+                  };
+            })
+            .take(2)) {
       final stages = <String, List<String>>{};
       for (final event in run.values) {
         final (stage, description) = switch (event.studioEvidence!) {
@@ -298,6 +312,22 @@ final class SupportDiagnosticPresentation {
           SupportStudioEvidence.appendFailed => (
             'Сохранение',
             'сбой записи продолжения',
+          ),
+          SupportStudioEvidence.stopAppended => (
+            'Сохранение',
+            'по Stop частичное продолжение дописано в исходное сообщение',
+          ),
+          SupportStudioEvidence.stopRejected => (
+            'Сохранение',
+            'по Stop запись частичного продолжения отклонена',
+          ),
+          SupportStudioEvidence.stopEmpty => (
+            'Сохранение',
+            'по Stop нет текста продолжения для записи',
+          ),
+          SupportStudioEvidence.stopFailed => (
+            'Сохранение',
+            'по Stop записан сбой сохранения частичного продолжения',
           ),
         };
         (stages[stage] ??= []).add('$description (`${event.evidenceId}`)');

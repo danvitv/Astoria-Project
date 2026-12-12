@@ -229,6 +229,38 @@ abstract final class SupportDiagnosticCausalSource {
         1,
       ) =>
         SupportStudioEvidence.appendFailed,
+      (
+        'studio.final',
+        'chat_continuation_stop_outcome',
+        'executed',
+        'chat_continuation_stop_partial_committed',
+        1,
+      ) =>
+        SupportStudioEvidence.stopAppended,
+      (
+        'studio.final',
+        'chat_continuation_stop_outcome',
+        'skipped',
+        'chat_continuation_stop_commit_rejected',
+        1,
+      ) =>
+        SupportStudioEvidence.stopRejected,
+      (
+        'studio.final',
+        'chat_continuation_stop_outcome',
+        'skipped',
+        'chat_continuation_stop_no_usable_text',
+        1,
+      ) =>
+        SupportStudioEvidence.stopEmpty,
+      (
+        'studio.final',
+        'chat_continuation_stop_outcome',
+        'failed',
+        'chat_continuation_stop_commit_failed',
+        1,
+      ) =>
+        SupportStudioEvidence.stopFailed,
       _ => null,
     };
   }
@@ -251,6 +283,10 @@ enum SupportStudioEvidence {
   appendRejected,
   appendEmpty,
   appendFailed,
+  stopAppended,
+  stopRejected,
+  stopEmpty,
+  stopFailed,
 }
 
 final class SupportDiagnosticCausalObservation {

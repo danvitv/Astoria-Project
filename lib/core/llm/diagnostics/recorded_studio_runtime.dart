@@ -70,9 +70,16 @@ abstract final class RecordedStudioRuntime {
         'chat_continuation_commit_rejected' ||
             'chat_continuation_no_usable_text',
       ) ||
+      ('failed', 'chat_continuation_commit_failed') ||
+      ('executed', 'chat_continuation_stop_partial_committed') ||
+      (
+        'skipped',
+        'chat_continuation_stop_commit_rejected' ||
+            'chat_continuation_stop_no_usable_text',
+      ) ||
       (
         'failed',
-        'chat_continuation_commit_failed',
+        'chat_continuation_stop_commit_failed',
       ) => stage == 'studio.final' && attempt == 1,
       ('executed', 'transport_completed') ||
       ('failed', 'transport_failed') ||
@@ -101,6 +108,14 @@ abstract final class RecordedStudioRuntime {
       'chat_continuation_commit_rejected' => 'local_chat_commit_rejected',
       'chat_continuation_commit_failed' => 'local_chat_commit_failed',
       'chat_continuation_no_usable_text' => 'no_usable_text_to_append',
+      _ => null,
+    };
+    final continuationStopOutcome = switch (reason) {
+      'chat_continuation_stop_partial_committed' =>
+        'partial_appended_to_existing_local_message',
+      'chat_continuation_stop_commit_rejected' => 'local_chat_commit_rejected',
+      'chat_continuation_stop_commit_failed' => 'local_chat_commit_failed',
+      'chat_continuation_stop_no_usable_text' => 'no_usable_text_to_append',
       _ => null,
     };
     var callFacts =
@@ -164,6 +179,8 @@ abstract final class RecordedStudioRuntime {
           ? 'chat_response_commit_outcome'
           : continuationOutcome != null
           ? 'chat_continuation_outcome'
+          : continuationStopOutcome != null
+          ? 'chat_continuation_stop_outcome'
           : reason == 'controller_results_accepted' ||
                 reason == 'required_tracker_failed'
           ? 'controller_invocation_outcome'
@@ -174,6 +191,7 @@ abstract final class RecordedStudioRuntime {
       'responseSelection': ?postProcessingDecision,
       'responseCommit': ?responseCommit,
       'continuationOutcome': ?continuationOutcome,
+      'continuationStopOutcome': ?continuationStopOutcome,
       'callFacts': ?callFacts,
     };
   }

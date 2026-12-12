@@ -384,6 +384,7 @@ class AgentStreamRunner {
     );
     resetAgentTimer();
 
+    if (isFinalResponse) runtime?.noteWriterCallStarted(captureContext);
     unawaited(
       transport
           .stream(
