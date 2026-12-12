@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
-import '../../../core/llm/transport/endpoint_normalizer.dart';
+import '../../../core/credentials/image_custom_destinations.dart';
 import 'image_gen_http.dart';
 import 'image_prompt_builder.dart';
 
@@ -18,8 +18,13 @@ class GeminiImageProvider {
     required String? imageSize,
     List<Map<String, String>>? referenceImages,
     CancelToken? cancelToken,
+    void Function()? checkBoundDispatch,
+    void Function(String)? onRequest,
   }) async {
-    final url = _generationUrl(endpoint, model);
+    final url = ImageCustomDestinations.geminiGenerationUrl(endpoint, model);
+    if (url.startsWith('/')) {
+      throw StateError('Image endpoint is not a valid URL');
+    }
     final parts = <Map<String, dynamic>>[];
     var index = 0;
     for (final reference in referenceImages ?? const <Map<String, String>>[]) {
@@ -38,6 +43,8 @@ class GeminiImageProvider {
     }
     parts.add({'text': prompt});
 
+    checkBoundDispatch?.call();
+    onRequest?.call(url);
     final json = await _http.post(
       url: url,
       apiKey: apiKey,
@@ -52,16 +59,10 @@ class GeminiImageProvider {
         },
       },
       cancelToken: cancelToken,
+      checkXaiDispatch: checkBoundDispatch,
+      requireDirectHttps: checkBoundDispatch != null,
     );
     return ImageGenHttp.base64ToBytes(_extractImageBase64(json));
-  }
-
-  /// `geminiBase` strips whatever the user pasted down to scheme + host (+ a
-  /// proxy path), so the version and model path are always ours to build.
-  String _generationUrl(String endpoint, String model) {
-    final base = EndpointNormalizer.geminiBase(endpoint);
-    if (base.isEmpty) throw Exception('Image endpoint is not a valid URL');
-    return '$base/v1beta/models/$model:generateContent';
   }
 
   String _extractImageBase64(Map<String, dynamic> json) {

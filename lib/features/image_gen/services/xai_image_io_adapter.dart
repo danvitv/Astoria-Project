@@ -6,11 +6,15 @@ import 'package:dio/dio.dart';
 /// The standard Dio IO adapter has no callback between opening the connection
 /// and writing its headers. This single-request adapter guards that boundary.
 final class XaiImageIoAdapter implements HttpClientAdapter {
-  XaiImageIoAdapter(this._check, {HttpClient Function()? createClient})
-    : _createClient = createClient ?? HttpClient.new;
+  XaiImageIoAdapter(
+    this._check, {
+    HttpClient Function()? createClient,
+    this.direct = false,
+  }) : _createClient = createClient ?? HttpClient.new;
 
   final void Function() _check;
   final HttpClient Function() _createClient;
+  final bool direct;
   HttpClient? _client;
   bool _closed = false;
 
@@ -21,6 +25,7 @@ final class XaiImageIoAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     final client = _client = _createClient();
+    if (direct) client.findProxy = (_) => 'DIRECT';
     if (_closed) client.close(force: true);
     // Failure and cancellation abort the request instead of sending it via close().
     // ignore: close_sinks
@@ -35,10 +40,7 @@ final class XaiImageIoAdapter implements HttpClientAdapter {
       _check();
       client.connectionTimeout = options.connectTimeout;
       final opening = client.openUrl(options.method, options.uri);
-      final request = await _withTimeout(
-        opening,
-        options.connectTimeout,
-      );
+      final request = await _withTimeout(opening, options.connectTimeout);
       pending = request;
       _check(); // No await from here to setting headers and starting the send.
       request.followRedirects = false;

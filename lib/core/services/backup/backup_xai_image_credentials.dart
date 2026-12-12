@@ -1,10 +1,11 @@
 import 'dart:convert';
 
 import '../../credentials/image_openrouter_destinations.dart';
+import '../../credentials/image_custom_legacy_source.dart';
 import '../../credentials/secret_redactor.dart';
 
-/// A backup is not a source of xAI credentials. The only plaintext recovery
-/// candidate is the device's pre-restore leaf, with its original endpoint.
+/// Backups cannot supply protected image keys. Preserve the device's old
+/// plaintext recovery leaf only with the settings that originally routed it.
 abstract final class BackupXaiImageCredentials {
   static const settingsKey = 'gz_imggen_settings';
 
@@ -25,30 +26,61 @@ abstract final class BackupXaiImageCredentials {
   static bool hasLocalRecovery(Object? local) {
     // Preserve malformed legacy leaves for native recovery too.
     final key = _image(local)?['apiKey'];
-    return key != null && (key is! String || key.trim().isNotEmpty);
+    return ImageCustomLegacySource.hasRecovery(key) ||
+        ImageCustomLegacySource.hasRecovery(
+          _document(local)?[ImageCustomLegacySource.keyField],
+        );
   }
 
   static Object? restore(Object? incoming, Object? local) {
     if (!hasLocalRecovery(local)) return incoming;
     final restored = _document(incoming);
     if (restored == null) return local;
-    final original = _image(local)!;
+    final original = _image(local);
     final image = _image(restored);
-    final merged = {
-      ...?image,
-      'apiKey': original['apiKey'],
-      if (original.containsKey('endpoint')) 'endpoint': original['endpoint'],
-    };
-    if (!original.containsKey('endpoint')) merged.remove('endpoint');
-    final result = {...restored, 'xai': merged};
+    final originalDocument = _document(local)!;
+    final result = {...restored};
+    if (original != null &&
+        ImageCustomLegacySource.hasRecovery(original['apiKey'])) {
+      final merged = {...?image, 'apiKey': original['apiKey']};
+      if (original.containsKey('endpoint')) {
+        merged['endpoint'] = original['endpoint'];
+      } else {
+        merged.remove('endpoint');
+      }
+      result['xai'] = merged;
+    }
+    if (ImageCustomLegacySource.hasRecovery(
+      originalDocument[ImageCustomLegacySource.keyField],
+    )) {
+      for (final field in [
+        ImageCustomLegacySource.keyField,
+        ...ImageCustomLegacySource.standaloneFields.keys,
+      ]) {
+        if (originalDocument.containsKey(field)) {
+          result[field] = originalDocument[field];
+        } else {
+          result.remove(field);
+        }
+      }
+    }
     return incoming is String ? jsonEncode(result) : result;
   }
 
-  static Object? Function(Object?) exportScrubber(Object? imageSettings) {
-    final raw = _image(imageSettings)?['apiKey'];
-    if (raw is! String || raw.trim().isEmpty) return (value) => value;
+  static Object? Function(Object?) exportScrubber(
+    Object? imageSettings, [
+    Object? standaloneCustom,
+  ]) {
+    final aliases = [
+      _image(imageSettings)?['apiKey'],
+      _document(imageSettings)?[ImageCustomLegacySource.keyField],
+      standaloneCustom,
+    ].whereType<String>().where((value) => value.trim().isNotEmpty);
+    if (aliases.isEmpty) return (value) => value;
     final policy = SecretRedactor(
-      knownSecrets: {raw, raw.trim()},
+      knownSecrets: {
+        for (final alias in aliases) ...[alias, alias.trim()],
+      },
       maxInputLength: 33554432,
       maxOutputLength: 33554432,
     );

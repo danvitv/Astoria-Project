@@ -25,6 +25,7 @@ import 'backup_secrets.dart';
 import 'backup_secret_routes.dart';
 import 'backup_secret_containers.dart';
 import 'backup_xai_image_credentials.dart';
+import '../../credentials/image_custom_legacy_source.dart';
 
 class FlutterBackupImporter extends BackupHelpers {
   static const int _batchSize = 500;
@@ -552,12 +553,16 @@ class FlutterBackupImporter extends BackupHelpers {
       }
 
       map.remove(nativeRecallCaptureKey);
+      map.remove(ImageCustomLegacySource.suppressionKey);
       final intent = SavedPreferencesOwner.process.begin([
         ...map.keys,
         ...?localSecrets?.keys,
       ]);
       try {
         final prefs = await TrackedSharedPreferences.getInstance();
+        final keepLocalStandalone = ImageCustomLegacySource.hasRecovery(
+          prefs.get(ImageCustomLegacySource.standaloneKey),
+        );
         if (localSecrets != null) {
           for (final entry in BackupSecretContainers.pairUpdates(
             map,
@@ -571,11 +576,16 @@ class FlutterBackupImporter extends BackupHelpers {
         for (final entry in map.entries) {
           _cancel.check();
           final key = entry.key;
+          if (key == ImageCustomLegacySource.standaloneKey ||
+              keepLocalStandalone &&
+                  ImageCustomLegacySource.standaloneFields.containsValue(key)) {
+            continue;
+          }
           // Credential-only preferences are deliberately absent from keyless
           // exports. Ignore them even in an incorrectly labelled archive.
           if (localSecrets != null && BackupSecrets.isSecretPref(key)) continue;
           final value = localSecrets == null
-              ? BackupSecrets.stripXaiImageCredential(key, entry.value)
+              ? BackupSecrets.stripProtectedImageCredentials(key, entry.value)
               : BackupSecrets.refillPref(
                   entry.value,
                   localSecrets[key],
@@ -587,6 +597,7 @@ class FlutterBackupImporter extends BackupHelpers {
                 prefs is TrackedSharedPreferences) {
               await prefs.restoreImageSettings((current) {
                 _cancel.check();
+                if (current == null && keepLocalStandalone) return null;
                 return BackupXaiImageCredentials.restore(value, current)
                     as String;
               });

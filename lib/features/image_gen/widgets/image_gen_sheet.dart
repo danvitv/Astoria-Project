@@ -56,6 +56,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
   late final bool Function(String) _publicNovelAiValue;
   late final bool Function(String) _publicNaisteraValue;
   late final bool Function(String) _publicXaiValue;
+  late final bool Function(String) _publicCustomValue;
   late final ImageGenErrorSanitizer _errors;
   final ScrollController _scrollController = ScrollController();
   int _connectionEpoch = 0;
@@ -75,6 +76,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
       novelaiCredentials: ref.read(imageNovelAiCredentialOwnerProvider),
       naisteraCredentials: ref.read(imageNaisteraCredentialOwnerProvider),
       xaiCredentials: ref.read(imageXaiCredentialOwnerProvider),
+      customCredentials: ref.read(imageCustomCredentialOwnerProvider),
     );
     _connectionService = ImageGenConnectionService(
       dio: widget.connectionDio,
@@ -83,6 +85,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
       novelaiCredentials: ref.read(imageNovelAiCredentialOwnerProvider),
       naisteraCredentials: ref.read(imageNaisteraCredentialOwnerProvider),
       xaiCredentials: ref.read(imageXaiCredentialOwnerProvider),
+      customCredentials: ref.read(imageCustomCredentialOwnerProvider),
     );
     _publicOpenRouterText = ref
         .read(imageOpenRouterCredentialOwnerProvider)
@@ -99,10 +102,22 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
     _publicXaiValue = ref
         .read(imageXaiCredentialOwnerProvider)
         .capturePublicTextGuard();
+    _publicCustomValue = ref
+        .read(imageCustomCredentialOwnerProvider)
+        .capturePublicTextGuard();
   }
 
+  bool _usesCustom(ImageGenSettings settings) =>
+      !settings.useSameEndpoint &&
+      (settings.apiType == ImageGenApiType.openai ||
+          settings.apiType == ImageGenApiType.gemini);
+
   void _update(ImageGenSettings s, {bool Function()? ownsNaisteraCatalog}) {
-    if ((s.xai.model != _displayXai(_settings.xai).model &&
+    if ((s.customEndpoint != _settings.customEndpoint &&
+            !_publicCustomValue(s.customEndpoint)) ||
+        (s.customModel != _settings.customModel &&
+            !_publicCustomValue(s.customModel)) ||
+        (s.xai.model != _displayXai(_settings.xai).model &&
             !_publicXaiValue(s.xai.model)) ||
         (s.xai.endpoint != _displayXai(_settings.xai).endpoint &&
             !_publicXaiValue(s.xai.endpoint)) ||
@@ -202,7 +217,9 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
       before.apiType != after.apiType ||
       before.useSameEndpoint != after.useSameEndpoint ||
       before.customEndpoint != after.customEndpoint ||
-      before.customApiKey != after.customApiKey ||
+      (_usesCustom(before) &&
+          before.apiType == ImageGenApiType.gemini &&
+          before.customModel != after.customModel) ||
       before.naisteraModel != after.naisteraModel ||
       before.xai.endpoint != after.xai.endpoint ||
       before.routmyMirror != after.routmyMirror ||
@@ -240,7 +257,13 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
         : settings.apiType == ImageGenApiType.naistera
         ? ref.read(imageNaisteraCredentialOwnerProvider).captureGuard()
         : settings.apiType == ImageGenApiType.xai
-        ? ref.read(imageXaiCredentialOwnerProvider).captureGuard(requireReady: false)
+        ? ref
+              .read(imageXaiCredentialOwnerProvider)
+              .captureGuard(requireReady: false)
+        : _usesCustom(settings)
+        ? ref
+              .read(imageCustomCredentialOwnerProvider)
+              .captureGuard(requireReady: false)
         : () => true;
     final epoch = ++_connectionEpoch;
     setState(() {
@@ -595,7 +618,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
         return buildComfyUiConnectionFields(s, _update);
       case ImageGenApiType.openai:
       case ImageGenApiType.gemini:
-        return buildOpenaiConnectionFields(s, _update);
+        return buildOpenaiConnectionFields(s, _update, _invalidateRoutmyAuth);
     }
   }
 
@@ -719,21 +742,39 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
 
   ShowOptionsCallback _showOptionsCallback() {
     final originalType = _settings.apiType;
+    final ownsCustom = _usesCustom(_settings)
+        ? ref
+              .read(imageCustomCredentialOwnerProvider)
+              .captureGuard(requireReady: false)
+        : null;
     final originalNaistera = originalType == ImageGenApiType.naistera
         ? ref.read(imageNaisteraCredentialOwnerProvider)
         : null;
     final ownsNaistera = originalNaistera?.captureGuard();
     final ownsXai = originalType == ImageGenApiType.xai
-        ? ref.read(imageXaiCredentialOwnerProvider).captureGuard(requireReady: false)
+        ? ref
+              .read(imageXaiCredentialOwnerProvider)
+              .captureGuard(requireReady: false)
         : null;
     final publicText = switch (_settings.apiType) {
       ImageGenApiType.routmy => _publicRoutmyText,
       ImageGenApiType.openrouter => _publicOpenRouterText,
       ImageGenApiType.novelai => _publicNovelAiValue,
       ImageGenApiType.naistera => _publicNaisteraValue,
-      ImageGenApiType.xai => (String value) => mounted &&
-          _settings.apiType == originalType && ownsXai!() && _publicXaiValue(value),
-      _ => null,
+      ImageGenApiType.xai =>
+        (String value) =>
+            mounted &&
+            _settings.apiType == originalType &&
+            ownsXai!() &&
+            _publicXaiValue(value),
+      _ =>
+        ownsCustom == null
+            ? null
+            : (String value) =>
+                  mounted &&
+                  _settings.apiType == originalType &&
+                  ownsCustom() &&
+                  _publicCustomValue(value),
     };
     return <T>({
       required String title,
@@ -856,7 +897,10 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
     final epoch = _connectionEpoch;
     final current = ref.read(imageRoutmyCredentialOwnerProvider).captureGuard();
     final catalog = await _connectionService.fetchRoutmyModels(settings);
-    if (!mounted || !current() || epoch != _connectionEpoch || catalog.isEmpty) {
+    if (!mounted ||
+        !current() ||
+        epoch != _connectionEpoch ||
+        catalog.isEmpty) {
       return const [];
     }
     final publicCatalog = catalog
@@ -929,6 +973,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
     final originalNaistera = naistera
         ? ref.read(imageNaisteraCredentialOwnerProvider)
         : null;
+    final custom = _usesCustom(_settings);
     final publicText = routmy
         ? _publicRoutmyText
         : openrouter
@@ -939,6 +984,8 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
         ? _publicNaisteraValue
         : xai
         ? _publicXaiValue
+        : custom
+        ? _publicCustomValue
         : null;
     final epoch = _connectionEpoch;
     final ownsRoutmy = routmy
@@ -952,12 +999,18 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
               .read(imageNaisteraCredentialOwnerProvider)
               .captureAuthPublicationGuard()
         : xai
-        ? ref.read(imageXaiCredentialOwnerProvider).captureGuard(requireReady: false)
+        ? ref
+              .read(imageXaiCredentialOwnerProvider)
+              .captureGuard(requireReady: false)
+        : custom
+        ? ref
+              .read(imageCustomCredentialOwnerProvider)
+              .captureGuard(requireReady: false)
         : () => true;
     bool current() =>
         mounted &&
         ownsRoutmy() &&
-         (!(routmy || openrouter || novelai || naistera || xai) ||
+        (!(routmy || openrouter || novelai || naistera || xai || custom) ||
             epoch == _connectionEpoch);
     setState(() => _isFetchingModels = true);
     final apiConfig = ref.read(activeApiConfigProvider);
@@ -979,7 +1032,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
       final catalogOwner = originalNaistera?.captureGuard();
       bool publicSelection(String value) =>
           (publicText?.call(value) ?? true) &&
-          (!xai || current() && _settings.apiType == provider) &&
+          (!(xai || custom) || current() && _settings.apiType == provider) &&
           (!naistera ||
               current() &&
                   catalogOwner!() &&
@@ -1001,7 +1054,7 @@ class _ImageGenSheetState extends ConsumerState<ImageGenSheet> {
           }
           _applyModel(model);
         },
-        isPublicText: naistera || xai ? publicSelection : publicText,
+        isPublicText: naistera || xai || custom ? publicSelection : publicText,
       );
     } catch (error) {
       if (!current()) return;

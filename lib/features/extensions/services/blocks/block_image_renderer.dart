@@ -99,18 +99,24 @@ class BlockImageRenderer {
     final ownsNaistera = naistera.captureGuard();
     final xai = ref.read(imageXaiCredentialOwnerProvider);
     final ownsXai = xai.captureGuard(requireReady: false);
+    final custom = ref.read(imageCustomCredentialOwnerProvider);
+    final ownsCustom = custom.captureGuard(requireReady: false);
     final settings = ref.read(imageGenSettingsProvider).value;
+    final usesCustom =
+        settings != null && ImageGenService.usesCustomCredential(settings);
     final errors = ImageGenErrorSanitizer(
       routmyCredentials: routmy,
       openrouterCredentials: openrouter,
       novelaiCredentials: novelai,
       naisteraCredentials: naistera,
       xaiCredentials: xai,
+      customCredentials: custom,
       checkResults: () =>
           settings?.apiType == ImageGenApiType.openrouter ||
           settings?.apiType == ImageGenApiType.novelai ||
           settings?.apiType == ImageGenApiType.naistera ||
-          settings?.apiType == ImageGenApiType.xai,
+          settings?.apiType == ImageGenApiType.xai ||
+          usesCustom,
       checkNaisteraResults: () => settings?.apiType == ImageGenApiType.naistera,
     );
     var denied = false;
@@ -139,9 +145,10 @@ class BlockImageRenderer {
             (ownsNaistera() &&
                 identical(
                   ref.read(imageNaisteraCredentialOwnerProvider),
-                   naistera,
-                 ))) &&
-        (settings?.apiType != ImageGenApiType.xai || ownsXai());
+                  naistera,
+                ))) &&
+        (settings?.apiType != ImageGenApiType.xai || ownsXai()) &&
+        (!usesCustom || ownsCustom());
     bool isPublishable(String content) =>
         ownsPublication() &&
         errors.messageErrorsAreCurrent(

@@ -5,6 +5,7 @@ import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as p;
 
 import '../../db/app_db.dart';
+import '../../credentials/image_custom_legacy_source.dart';
 import '../../db/repositories/backup_export_repo.dart';
 import '../../db/repositories/lorebook_manifest_storage.dart';
 import '../../db/repositories/ledger_reconciliation_run_repo.dart';
@@ -36,6 +37,7 @@ final class BackupArchiveWriter {
   }) async {
     final scrubXai = BackupXaiImageCredentials.exportScrubber(
       preferences[BackupXaiImageCredentials.settingsKey],
+      preferences[ImageCustomLegacySource.standaloneKey],
     );
     await _removeInterruptedArtifacts(Directory(directory));
     final now = DateTime.now();
@@ -94,15 +96,17 @@ final class BackupArchiveWriter {
         BackupSecrets.manifestFlag: includeApiKeys,
       });
       final portablePreferences = includeApiKeys
-          ? preferences.map((key, value) => MapEntry(
-              key, BackupSecrets.stripXaiImageCredential(key, value),
-            ))
+          ? {
+              for (final entry in preferences.entries)
+                if (entry.key != ImageCustomLegacySource.standaloneKey &&
+                    entry.key != ImageCustomLegacySource.suppressionKey)
+                  entry.key: BackupSecrets.stripProtectedImageCredentials(
+                    entry.key,
+                    entry.value,
+                  ),
+            }
           : BackupSecrets.stripPrefs(preferences);
-      _addJson(
-        encoder,
-        'preferences.json',
-        scrubXai(portablePreferences)!,
-      );
+      _addJson(encoder, 'preferences.json', scrubXai(portablePreferences)!);
       await _addImages(
         encoder,
         imageDirectory,

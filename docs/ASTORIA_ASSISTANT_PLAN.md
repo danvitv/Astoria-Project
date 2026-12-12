@@ -130,7 +130,10 @@ covered by Source4.
 ## 4. Credential custody and other open scope
 
 Audit only the family under migration. Preserve native custody, exact destinations,
-consumer/reference behavior, keyless backups, and guarded recovery. Remaining scope
+consumer/reference behavior, keyless backups, and guarded recovery. Custom OpenAI
+and Gemini Image keys use the native vault and are bound to exact HTTPS routes.
+Explicit key replacement or clearing prevents automatic legacy re-import across
+vault resets. Runtime verification is pending. Remaining scope
 includes API/embedding, other image providers, legacy custom Memory containers and
 executable parameters, and remaining catalog/browser families. Compatibility paths
 can retain legacy plaintext; cleanup and conflicting-backup adoption are separate

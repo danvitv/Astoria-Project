@@ -6,6 +6,7 @@ import '../preferences/saved_preferences_owner.dart';
 import '../preferences/tracked_shared_preferences.dart';
 import 'credential_slot.dart';
 import 'credential_vault.dart';
+import 'image_custom_legacy_source.dart';
 import 'image_novelai_destinations.dart';
 import 'image_openrouter_legacy_source.dart';
 import 'image_xai_legacy_source.dart';
@@ -132,6 +133,8 @@ final class ImageNovelAiLegacySource {
     required Future<bool> Function(bool Function()) hasNativeRecord,
     required Future<bool> Function(bool Function()) hasOpenRouterRecord,
     Future<bool> Function(bool Function())? hasXaiRecord,
+    Future<bool> Function(bool Function())? hasCustomRecord,
+    Map<String, dynamic> initialSettings = const {},
   }) {
     late final Map<String, dynamic> admitted;
     try {
@@ -140,6 +143,8 @@ final class ImageNovelAiLegacySource {
       throw const CredentialVaultAdmissionDenied();
     }
     if (admitted.containsKey('routmyApiKey') ||
+        admitted.containsKey(ImageCustomLegacySource.keyField) ||
+        initialSettings.containsKey(ImageCustomLegacySource.keyField) ||
         admitted.containsKey('naisteraApiKey') ||
         admitted.containsKey('ruRoutmyApiKey')) {
       throw const CredentialVaultAdmissionDenied();
@@ -170,8 +175,39 @@ final class ImageNovelAiLegacySource {
           _custody,
           () => isCurrent() && admission.current,
         );
-        final root = decode(prefs.get(settingsKey));
+        final native = prefs.get(settingsKey);
+        final root = native == null ? initialSettings : decode(native);
         final updated = _merge(root, admitted);
+        final originalCustom = native == null
+            ? ImageCustomLegacySource.standalone(prefs)
+            : root;
+        final changesCustomRoute =
+            ImageCustomLegacySource.changesLegacyDestination(
+              originalCustom,
+              updated,
+            );
+        final suppression = prefs.store.owner.capture(const [
+          ImageCustomLegacySource.suppressionKey,
+        ], store: prefs.store);
+        if ((native == null &&
+                    ImageCustomLegacySource.hasRecovery(
+                      originalCustom[ImageCustomLegacySource.keyField],
+                    ) ||
+                changesCustomRoute) &&
+            !(suppression.current &&
+                ImageCustomLegacySource.legacySuppressed(prefs)) &&
+            !(await hasCustomRecord?.call(
+                  () => isCurrent() && admission.current,
+                ) ??
+                false)) {
+          throw const CredentialVaultAdmissionDenied();
+        }
+        if (changesCustomRoute) {
+          // Retire the local leaf in the same write as the route change. A
+          // later vault reset cannot pair its old key with these new settings.
+          // Standalone fields remain paired with their original endpoint.
+          updated.remove(ImageCustomLegacySource.keyField);
+        }
         final novelai = admitted['novelai'];
         if (novelai is Map &&
             (novelai.containsKey('endpoint') || novelai.containsKey('model')) &&
@@ -194,9 +230,13 @@ final class ImageNovelAiLegacySource {
           throw const CredentialVaultAdmissionDenied();
         }
         final xai = admitted['xai'];
-        if (xai is Map && xai.containsKey('endpoint') &&
+        if (xai is Map &&
+            xai.containsKey('endpoint') &&
             ImageXaiLegacySource.changesLegacyDestination(root, updated) &&
-            !(await hasXaiRecord?.call(() => isCurrent() && admission.current) ?? false)) {
+            !(await hasXaiRecord?.call(
+                  () => isCurrent() && admission.current,
+                ) ??
+                false)) {
           throw const CredentialVaultAdmissionDenied();
         }
         final value = jsonEncode(updated);

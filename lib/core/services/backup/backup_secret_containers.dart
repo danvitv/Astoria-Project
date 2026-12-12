@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../credentials/image_custom_legacy_source.dart';
 import 'backup_secret_preferences.dart';
 import 'backup_secret_runtime.dart';
 import 'backup_secret_routes.dart';
@@ -38,7 +39,6 @@ abstract final class BackupSecretContainers {
     'embedding_key',
   };
   static const pairs = {
-    'gz_imggen_api_key': 'gz_imggen_endpoint',
     'gz_embedding_key': 'gz_embedding_endpoint',
     'api-key': 'api-endpoint',
   };
@@ -60,13 +60,16 @@ abstract final class BackupSecretContainers {
   }
 
   /// Protected xAI image credentials never travel through backup preferences.
-  static Object? withoutXaiImageKey(Object? raw) => transform(raw, (value) {
-    if (value is! Map || value['xai'] is! Map) return value;
-    return {
-      ...value,
-      'xai': Map<dynamic, dynamic>.from(value['xai'] as Map)..remove('apiKey'),
-    };
-  });
+  static Object? withoutProtectedImageKeys(Object? raw) =>
+      transform(raw, (value) {
+        if (value is! Map) return null;
+        return {
+          ...value,
+          if (value['xai'] is Map)
+            'xai': Map<dynamic, dynamic>.from(value['xai'] as Map)
+              ..remove('apiKey'),
+        }..remove(ImageCustomLegacySource.keyField);
+      });
 
   /// Even a partial keyless archive can reroute APIs while leaving globals on
   /// the device. These universal overrides have no single proven owner.
@@ -132,8 +135,12 @@ abstract final class BackupSecretContainers {
         ? policy(memoryFields)
         : null;
     if (handler != null) {
-      final value = refill ? handler.refill(backup, local) : handler.strip(backup);
-      return key == 'gz_imggen_settings' ? withoutXaiImageKey(value) : value;
+      final value = refill
+          ? handler.refill(backup, local)
+          : handler.strip(backup);
+      return key == 'gz_imggen_settings'
+          ? withoutProtectedImageKeys(value)
+          : value;
     }
     if (key != 'pipelineSettings') return backup;
     final l = document(local);

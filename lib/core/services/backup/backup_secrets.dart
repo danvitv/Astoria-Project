@@ -1,4 +1,5 @@
 import 'backup_secret_urls.dart';
+import '../../credentials/image_custom_legacy_source.dart';
 import 'backup_secret_runtime.dart';
 import 'backup_secret_preferences.dart';
 import 'backup_secret_routes.dart';
@@ -23,6 +24,7 @@ abstract final class BackupSecrets {
     'gz_cf_clearance_janitor',
     'gz_embedding_key',
     'gz_imggen_api_key',
+    ImageCustomLegacySource.suppressionKey,
     'gz_imggen_naistera_api_key',
     'gz_imggen_routmy_api_key',
     'api-key',
@@ -182,11 +184,11 @@ abstract final class BackupSecrets {
           local,
           isSecretField,
           refill: true,
-         );
+        );
 
-  static Object? stripXaiImageCredential(String key, Object? value) =>
+  static Object? stripProtectedImageCredentials(String key, Object? value) =>
       key == 'gz_imggen_settings'
-      ? BackupSecretContainers.withoutXaiImageKey(value)
+      ? BackupSecretContainers.withoutProtectedImageKeys(value)
       : value;
 
   /// Keep named credential parameters only in local restore snapshots.

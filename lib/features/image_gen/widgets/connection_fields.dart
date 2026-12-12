@@ -7,6 +7,7 @@ import 'rows.dart' as rows;
 import 'image_routmy_key_field.dart';
 import 'image_openrouter_key_field.dart';
 import 'image_naistera_key_field.dart';
+import 'image_custom_key_field.dart';
 
 /// Connection-field rows for the Naistera image-gen API.
 ///
@@ -85,7 +86,10 @@ List<Widget> buildOpenRouterConnectionFields(
   VoidCallback onAuthAdmission,
 ) {
   return [
-    ImageOpenRouterKeyField(endpoint: s.openrouter.endpoint, onAdmission: onAuthAdmission),
+    ImageOpenRouterKeyField(
+      endpoint: s.openrouter.endpoint,
+      onAdmission: onAuthAdmission,
+    ),
     rows.ImageGenTextFieldItem(
       label: 'imggen_endpoint'.tr(),
       value: s.openrouter.endpoint,
@@ -152,6 +156,7 @@ List<Widget> buildA1111ConnectionFields(
 List<Widget> buildOpenaiConnectionFields(
   ImageGenSettings s,
   ValueChanged<ImageGenSettings> onUpdate,
+  VoidCallback onAuthAdmission,
 ) {
   return [
     MenuSwitchItem(
@@ -167,12 +172,10 @@ List<Widget> buildOpenaiConnectionFields(
         hint: 'https://api.openai.com/v1',
         onChanged: (v) => onUpdate(s.copyWith(customEndpoint: v)),
       ),
-      rows.ImageGenTextFieldItem(
-        label: 'imggen_api_key'.tr(),
-        value: s.customApiKey,
-        obscure: true,
-        hint: 'sk-...',
-        onChanged: (v) => onUpdate(s.copyWith(customApiKey: v)),
+      ImageCustomKeyField(
+        key: ValueKey((s.apiType, s.customEndpoint, s.customModel)),
+        settings: s,
+        onAdmission: onAuthAdmission,
       ),
     ],
   ];

@@ -34,12 +34,19 @@ abstract final class PrivatePreferenceKeys {
   static const saucepanToken = 'gz_saucepan_token';
   static const datacatAnonymousToken = 'gz_dc_token';
   static const cloudOAuthDocument = 'gz_sync_tokens';
+  static const imageCustomLegacySuppression = 'imageCustomLegacySuppression';
   // A mixed ordinary image document remains in its existing native domain.
   // Private tracking does not grant a generic whole-JSON credential writer.
   static const imageRoutmyKeys = {
     'gz_imggen_settings',
     'gz_imggen_routmy_api_key',
     'gz_imggen_naistera_api_key',
+    'gz_imggen_api_key',
+    'gz_imggen_api_type',
+    'gz_imggen_use_same',
+    'gz_imggen_endpoint',
+    'gz_imggen_model',
+    imageCustomLegacySuppression,
   };
   static const datacatAccountKeys = {
     'gz_dc_user_token',

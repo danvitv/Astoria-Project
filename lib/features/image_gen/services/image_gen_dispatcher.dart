@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../../../core/credentials/image_custom_credential_owner.dart';
+import '../../../core/credentials/image_custom_destinations.dart';
 import '../../../core/credentials/image_routmy_credential_owner.dart';
 import '../../../core/credentials/image_openrouter_credential_owner.dart';
 import '../../../core/credentials/image_openrouter_destinations.dart';
@@ -42,6 +44,7 @@ class ImageGenDispatcher {
     this.naisteraCredentials,
     this.naisteraClientFactory,
     this.xaiCredentials,
+    this.customCredentials,
   });
 
   final ImageRoutmyCredentialOwner? routmyCredentials;
@@ -65,6 +68,7 @@ class ImageGenDispatcher {
   )?
   naisteraClientFactory;
   final ImageXaiCredentialOwner? xaiCredentials;
+  final ImageCustomCredentialOwner? customCredentials;
 
   Future<Uint8List> generate({
     required ImageGenSettings settings,
@@ -81,7 +85,11 @@ class ImageGenDispatcher {
     // the original/current owner policy and never changes credential custody.
     bool Function(String)? retainedNaisteraPublicGuard,
     bool Function(String)? retainedXaiPublicGuard,
+    bool Function(String)? retainedCustomPublicGuard,
   }) async {
+    final custom =
+        !settings.useSameEndpoint &&
+        ImageCustomDestinations.supports(settings.apiType.name);
     // Policy sees the original complete model before diagnostics or transport.
     final currentNaistera = naisteraCredentials?.capturePublicTextGuard();
     bool publicNaistera(String value) =>
@@ -114,33 +122,113 @@ class ImageGenDispatcher {
     // Image providers talk to their own endpoints over Dio, so nothing in the
     // transport layer sees them: without this the turn that drew a picture
     // showed every request it made except the one that drew it.
-    void recordDiagnostic() => LlmRequestCapture.recordAuxiliary(
-      stage: captureContext?.stage ?? 'image.generate',
-      endpoint: settings.apiType == ImageGenApiType.routmy
-          ? settings.routmyMirror.baseUrl
-          : settings.apiType == ImageGenApiType.openrouter
-          ? ImageOpenRouterDestinations(settings.openrouter.endpoint).generation
-          : settings.apiType == ImageGenApiType.novelai
-          ? ImageNovelAiDestinations(
-              settings.novelai.endpoint,
-              settings.novelai.model,
-            ).generation
-          : settings.useSameEndpoint
-          ? llmEndpoint
-          : settings.customEndpoint,
-      model: _captureModel(settings),
-      context: captureContext,
-      messages: [
-        {'role': 'prompt', 'content': prompt},
-      ],
-      params: {
-        'apiType': settings.apiType.name,
-        'referenceCount': references.length,
-        'aspectRatio': ?instructionAspectRatio,
-        'imageSize': ?instructionImageSize,
-        'negativePrompt': ?instructionNegativePrompt,
-      },
-    );
+    void recordDiagnostic([String? boundUrl]) =>
+        LlmRequestCapture.recordAuxiliary(
+          stage: captureContext?.stage ?? 'image.generate',
+          endpoint:
+              boundUrl ??
+              (settings.apiType == ImageGenApiType.routmy
+                  ? settings.routmyMirror.baseUrl
+                  : settings.apiType == ImageGenApiType.openrouter
+                  ? ImageOpenRouterDestinations(
+                      settings.openrouter.endpoint,
+                    ).generation
+                  : settings.apiType == ImageGenApiType.novelai
+                  ? ImageNovelAiDestinations(
+                      settings.novelai.endpoint,
+                      settings.novelai.model,
+                    ).generation
+                  : settings.useSameEndpoint
+                  ? llmEndpoint
+                  : settings.customEndpoint),
+          model: _captureModel(settings),
+          context: captureContext,
+          messages: [
+            {'role': 'prompt', 'content': prompt},
+          ],
+          params: {
+            'apiType': settings.apiType.name,
+            'referenceCount': references.length,
+            'aspectRatio': ?instructionAspectRatio,
+            'imageSize': ?instructionImageSize,
+            'negativePrompt': ?instructionNegativePrompt,
+          },
+        );
+    if (custom) {
+      final owner = customCredentials;
+      if (owner == null) {
+        throw StateError('Custom image credential owner unavailable');
+      }
+      final endpoint = settings.customEndpoint;
+      final model = settings.customModel.isEmpty
+          ? (settings.apiType == ImageGenApiType.openai
+                ? 'dall-e-3'
+                : 'imagen-3.0-generate-002')
+          : settings.customModel;
+      final destination = ImageCustomDestinations(
+        settings.apiType.name,
+        endpoint,
+        model,
+      );
+      final publicNow = owner.capturePublicTextGuard();
+      bool public(String value) =>
+          publicNow(value) && (retainedCustomPublicGuard?.call(value) ?? true);
+      try {
+        return await owner.withApiKey(destination, (key, check) {
+          void onRequest(String url) {
+            check();
+            if ((url != destination.generation && url != destination.edit) ||
+                ![
+                  url,
+                  endpoint,
+                  model,
+                  prompt,
+                  instructionAspectRatio ?? '',
+                  instructionImageSize ?? '',
+                  instructionNegativePrompt ?? '',
+                  settings.openaiSize,
+                  settings.openaiQuality,
+                  settings.geminiAspectRatio,
+                  settings.geminiImageSize,
+                  for (final reference in references) ...reference.values,
+                ].every(public)) {
+              throw StateError('Custom image request unavailable');
+            }
+            recordDiagnostic(url);
+          }
+
+          if (settings.apiType == ImageGenApiType.openai) {
+            return _openai(
+              settings,
+              prompt,
+              references,
+              endpoint,
+              key,
+              instructionAspectRatio,
+              cancelToken,
+              checkBoundDispatch: check,
+              onRequest: onRequest,
+              isPublicUrl: public,
+            );
+          }
+          return _gemini(
+            settings,
+            prompt,
+            references,
+            endpoint,
+            key,
+            instructionAspectRatio,
+            instructionImageSize,
+            cancelToken,
+            checkBoundDispatch: check,
+            onRequest: onRequest,
+          );
+        });
+      } catch (_) {
+        if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+        rethrow;
+      }
+    }
     if (settings.apiType != ImageGenApiType.novelai &&
         settings.apiType != ImageGenApiType.naistera &&
         settings.apiType != ImageGenApiType.xai) {
@@ -327,15 +415,14 @@ class ImageGenDispatcher {
     ImageGenSettings settings,
     String prompt,
     List<Map<String, String>> references,
-    String llmEndpoint,
-    String llmApiKey,
+    String endpoint,
+    String apiKey,
     String? instructionAspectRatio,
-    CancelToken? cancelToken,
-  ) {
-    final endpoint = settings.useSameEndpoint
-        ? llmEndpoint
-        : settings.customEndpoint;
-    final apiKey = settings.useSameEndpoint ? llmApiKey : settings.customApiKey;
+    CancelToken? cancelToken, {
+    void Function()? checkBoundDispatch,
+    void Function(String)? onRequest,
+    bool Function(String)? isPublicUrl,
+  }) {
     final model = settings.customModel.isEmpty
         ? 'dall-e-3'
         : settings.customModel;
@@ -352,6 +439,9 @@ class ImageGenDispatcher {
       quality: settings.openaiQuality,
       referenceImages: _imagesOf(references),
       cancelToken: cancelToken,
+      checkBoundDispatch: checkBoundDispatch,
+      onRequest: onRequest,
+      isPublicUrl: isPublicUrl,
     );
   }
 
@@ -367,10 +457,13 @@ class ImageGenDispatcher {
   ) {
     final config = settings.xai;
     final owner = xaiCredentials;
-    if (owner == null) throw StateError('Native xAI image credential owner unavailable');
+    if (owner == null) {
+      throw StateError('Native xAI image credential owner unavailable');
+    }
     final destinations = ImageXaiDestinations(config.endpoint);
     final publicNow = owner.capturePublicTextGuard();
-    bool public(String value) => publicNow(value) && (retainedPublic?.call(value) ?? true);
+    bool public(String value) =>
+        publicNow(value) && (retainedPublic?.call(value) ?? true);
     return owner.withApiKey(
       destinations: destinations,
       consume: (key, check) {
@@ -403,8 +496,13 @@ class ImageGenDispatcher {
             endpoint: url,
             model: config.model,
             context: captureContext,
-            messages: [{'role': 'prompt', 'content': prompt}],
-            params: {'apiType': settings.apiType.name, 'referenceCount': referenceCount},
+            messages: [
+              {'role': 'prompt', 'content': prompt},
+            ],
+            params: {
+              'apiType': settings.apiType.name,
+              'referenceCount': referenceCount,
+            },
           ),
         );
       },
@@ -440,16 +538,14 @@ class ImageGenDispatcher {
     ImageGenSettings settings,
     String prompt,
     List<Map<String, String>> references,
-    String llmEndpoint,
-    String llmApiKey,
+    String endpoint,
+    String apiKey,
     String? instructionAspectRatio,
     String? instructionImageSize,
-    CancelToken? cancelToken,
-  ) {
-    final endpoint = settings.useSameEndpoint
-        ? llmEndpoint
-        : settings.customEndpoint;
-    final apiKey = settings.useSameEndpoint ? llmApiKey : settings.customApiKey;
+    CancelToken? cancelToken, {
+    void Function()? checkBoundDispatch,
+    void Function(String)? onRequest,
+  }) {
     final model = settings.customModel.isEmpty
         ? 'imagen-3.0-generate-002'
         : settings.customModel;
@@ -475,6 +571,8 @@ class ImageGenDispatcher {
             ),
       referenceImages: references.take(caps.maxReferences).toList(),
       cancelToken: cancelToken,
+      checkBoundDispatch: checkBoundDispatch,
+      onRequest: onRequest,
     );
   }
 

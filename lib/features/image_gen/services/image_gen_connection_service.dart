@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
+import '../../../core/credentials/image_custom_credential_owner.dart';
+import '../../../core/credentials/image_custom_destinations.dart';
 import '../../../core/credentials/image_routmy_credential_owner.dart';
 import '../../../core/credentials/image_openrouter_credential_owner.dart';
 import '../../../core/credentials/image_openrouter_destinations.dart';
@@ -26,6 +28,7 @@ class ImageGenConnectionService {
   final ImageNovelAiCredentialOwner? _novelai;
   final ImageNaisteraCredentialOwner? _naistera;
   final ImageXaiCredentialOwner? _xai;
+  final ImageCustomCredentialOwner? _custom;
 
   ImageGenConnectionService({
     Dio? dio,
@@ -34,11 +37,13 @@ class ImageGenConnectionService {
     ImageNovelAiCredentialOwner? novelaiCredentials,
     ImageNaisteraCredentialOwner? naisteraCredentials,
     ImageXaiCredentialOwner? xaiCredentials,
+    ImageCustomCredentialOwner? customCredentials,
   }) : _routmy = routmyCredentials,
        _openrouter = openrouterCredentials,
        _novelai = novelaiCredentials,
        _naistera = naisteraCredentials,
        _xai = xaiCredentials,
+       _custom = customCredentials,
        _dio =
            dio ??
            Dio(
@@ -55,19 +60,8 @@ class ImageGenConnectionService {
   }) async {
     switch (settings.apiType) {
       case ImageGenApiType.openai:
-        final connection = _openAiConnection(
-          settings: settings,
-          llmEndpoint: llmEndpoint,
-          llmApiKey: llmApiKey,
-        );
-        await _get(_openAiModelsUrl(connection.endpoint), connection.apiKey);
       case ImageGenApiType.gemini:
-        final connection = _openAiConnection(
-          settings: settings,
-          llmEndpoint: llmEndpoint,
-          llmApiKey: llmApiKey,
-        );
-        await _get(_geminiModelsUrl(connection.endpoint), connection.apiKey);
+        await _customModelsRequest(settings, llmEndpoint, llmApiKey);
       case ImageGenApiType.xai:
         await _xaiModelsRequest(settings);
       case ImageGenApiType.naistera:
@@ -174,7 +168,8 @@ class ImageGenConnectionService {
   }
 
   ImageXaiCredentialOwner get _xaiOwner =>
-      _xai ?? (throw StateError('Native xAI image credential owner unavailable'));
+      _xai ??
+      (throw StateError('Native xAI image credential owner unavailable'));
 
   Future<dynamic> _xaiModelsRequest(ImageGenSettings settings) {
     final destinations = ImageXaiDestinations(settings.xai.endpoint);
@@ -183,10 +178,17 @@ class ImageGenConnectionService {
       consume: (key, check) {
         check();
         return dispatchXaiImageRequest(
-          dio: _dio, url: destinations.models, method: 'GET', key: key,
+          dio: _dio,
+          url: destinations.models,
+          method: 'GET',
+          key: key,
           checkCurrent: check,
-          request: (client) => _get(destinations.models, key,
-            client: client, followRedirects: false),
+          request: (client) => _get(
+            destinations.models,
+            key,
+            client: client,
+            followRedirects: false,
+          ),
         );
       },
     );
@@ -414,15 +416,20 @@ class ImageGenConnectionService {
     required String llmEndpoint,
     required String llmApiKey,
   }) async {
-    final connection = _openAiConnection(
-      settings: settings,
-      llmEndpoint: llmEndpoint,
-      llmApiKey: llmApiKey,
+    if (!ImageCustomDestinations.supports(settings.apiType.name)) {
+      return const [];
+    }
+    final current = settings.useSameEndpoint ? null : _custom?.captureGuard();
+    final public = settings.useSameEndpoint
+        ? null
+        : _custom?.capturePublicTextGuard();
+    final data = await _customModelsRequest(
+      settings,
+      llmEndpoint,
+      llmApiKey,
+      catalog: true,
     );
-    final data = await _get(
-      _openAiModelsUrl(connection.endpoint),
-      connection.apiKey,
-    );
+    if (current?.call() == false) return const [];
     final models = data is Map ? data['data'] : null;
     if (models is! List) return const [];
 
@@ -430,6 +437,7 @@ class ImageGenConnectionService {
         .whereType<Map<Object?, Object?>>()
         .map((model) => model['id']?.toString() ?? '')
         .where(_looksLikeImageModel)
+        .where((id) => public?.call(id) ?? true)
         .toList();
   }
 
@@ -467,19 +475,48 @@ class ImageGenConnectionService {
         _imageKeywords.any(lower.contains);
   }
 
-  ({String endpoint, String apiKey}) _openAiConnection({
-    required ImageGenSettings settings,
-    required String llmEndpoint,
-    required String llmApiKey,
+  Future<dynamic> _customModelsRequest(
+    ImageGenSettings settings,
+    String llmEndpoint,
+    String llmApiKey, {
+    bool catalog = false,
   }) {
-    final endpoint =
-        (settings.useSameEndpoint ? llmEndpoint : settings.customEndpoint)
-            .trim();
-    final apiKey =
-        (settings.useSameEndpoint ? llmApiKey : settings.customApiKey).trim();
-    if (endpoint.isEmpty) throw StateError('Image endpoint not configured');
-    if (apiKey.isEmpty) throw StateError('Image API key not configured');
-    return (endpoint: endpoint, apiKey: apiKey);
+    if (settings.useSameEndpoint) {
+      final endpoint = llmEndpoint.trim(), apiKey = llmApiKey.trim();
+      if (endpoint.isEmpty) throw StateError('Image endpoint not configured');
+      if (apiKey.isEmpty) throw StateError('Image API key not configured');
+      return _get(
+        catalog || settings.apiType == ImageGenApiType.openai
+            ? _openAiModelsUrl(endpoint)
+            : _geminiModelsUrl(endpoint),
+        apiKey,
+      );
+    }
+    final owner = _custom;
+    if (owner == null) {
+      throw StateError('Custom image credential owner unavailable');
+    }
+    final destination = ImageCustomDestinations(
+      settings.apiType.name,
+      settings.customEndpoint,
+      settings.customModel.isEmpty
+          ? 'imagen-3.0-generate-002'
+          : settings.customModel,
+    );
+    final url = catalog ? destination.catalog : destination.models;
+    return owner.withApiKey(
+      destination,
+      (key, check) => dispatchXaiImageRequest(
+        dio: _dio,
+        url: url,
+        method: 'GET',
+        key: key,
+        checkCurrent: check,
+        requireDirectHttps: true,
+        request: (client) =>
+            _get(url, key, client: client, followRedirects: false),
+      ),
+    );
   }
 
   Future<dynamic> _get(

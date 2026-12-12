@@ -180,7 +180,7 @@ final class TrackedSharedPreferences implements SharedPreferences {
 
   /// Restore's narrow mixed-image mutation: read and write on the same FIFO.
   /// Returning the current value skips the write; null removes the document.
-  Future<bool> restoreImageSettings(String? Function(Object? current) restore) {
+  Future<bool> restoreImageSettings(Object? Function(Object? current) restore) {
     const key = 'gz_imggen_settings';
     return SavedPreferencesWrites.run(
       [key],
@@ -189,11 +189,12 @@ final class TrackedSharedPreferences implements SharedPreferences {
         final current = delegate.get(key);
         final next = restore(current);
         if (next == current) return true;
+        if (next != null && next is! String) return false;
         var acknowledged = false;
         try {
           return acknowledged = await (next == null
               ? delegate.remove(key)
-              : delegate.setString(key, next));
+                : delegate.setString(key, next as String));
         } finally {
           store.owner.acknowledge(store, key, acknowledged);
         }

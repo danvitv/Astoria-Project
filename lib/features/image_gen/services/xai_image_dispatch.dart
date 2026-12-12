@@ -15,6 +15,7 @@ Future<T> dispatchXaiImageRequest<T>({
   required String key,
   required void Function() checkCurrent,
   CancelToken? cancelToken,
+  bool requireDirectHttps = false,
   required Future<T> Function(Dio) request,
 }) async {
   final client = dio.clone();
@@ -25,6 +26,7 @@ Future<T> dispatchXaiImageRequest<T>({
     key,
     checkCurrent,
     cancelToken,
+    requireDirectHttps,
   );
   client.httpClientAdapter = adapter;
   try {
@@ -45,12 +47,14 @@ final class _XaiImageDispatch implements HttpClientAdapter {
     this._key,
     this._checkCurrent,
     this._cancelToken,
+    this._requireDirectHttps,
   );
 
   final HttpClientAdapter _inner;
   final String _url, _method, _key;
   final void Function() _checkCurrent;
   final CancelToken? _cancelToken;
+  final bool _requireDirectHttps;
   bool _closed = false;
   XaiImageIoAdapter? _native;
   bool dispatched = false;
@@ -84,6 +88,7 @@ final class _XaiImageDispatch implements HttpClientAdapter {
         dispatched ||
         request.method != _method ||
         request.uri.toString() != _url ||
+        (_requireDirectHttps && request.uri.scheme != 'https') ||
         request.followRedirects ||
         request.maxRedirects != 0 ||
         !identical(request.cancelToken, _cancelToken) ||
@@ -96,12 +101,14 @@ final class _XaiImageDispatch implements HttpClientAdapter {
     dispatched = true;
     final inner = _inner;
     if (inner is IOHttpClientAdapter) {
-      if (inner.validateCertificate != null) {
+      if (inner.validateCertificate != null ||
+          (_requireDirectHttps && inner.createHttpClient != null)) {
         throw const CredentialVaultAdmissionDenied();
       }
       final native = _native = XaiImageIoAdapter(
         _check,
         createClient: inner.createHttpClient,
+        direct: _requireDirectHttps,
       );
       return native.fetch(request, body, cancelFuture);
     }

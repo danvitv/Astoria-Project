@@ -6,6 +6,7 @@ import '../preferences/saved_preferences_owner.dart';
 import '../preferences/tracked_shared_preferences.dart';
 import 'credential_slot.dart';
 import 'credential_vault.dart';
+import 'image_custom_legacy_source.dart';
 import 'image_naistera_destinations.dart';
 import 'image_novelai_legacy_source.dart';
 import 'secret_redaction_coordinator.dart';
@@ -144,6 +145,8 @@ final class ImageNaisteraLegacySource {
     required Future<bool> Function(bool Function()) hasNovelAiRecord,
     required Future<bool> Function(bool Function()) hasOpenRouterRecord,
     Future<bool> Function(bool Function())? hasXaiRecord,
+    Future<bool> Function(bool Function())? hasCustomRecord,
+    Map<String, dynamic> initialSettings = const {},
   }) {
     late final Map<String, dynamic> admitted;
     try {
@@ -160,6 +163,11 @@ final class ImageNaisteraLegacySource {
     // retaining the old mixed revision there would deny our own admitted write.
     final original = _custody.owner.capture(const [
       standaloneKey,
+      ImageCustomLegacySource.standaloneKey,
+      'gz_imggen_api_type',
+      'gz_imggen_use_same',
+      'gz_imggen_endpoint',
+      'gz_imggen_model',
     ], store: _custody.store);
     return ImageNovelAiLegacySource(_original).saveSettings(
       admitted,
@@ -167,6 +175,8 @@ final class ImageNaisteraLegacySource {
       hasNativeRecord: hasNovelAiRecord,
       hasOpenRouterRecord: hasOpenRouterRecord,
       hasXaiRecord: hasXaiRecord,
+      hasCustomRecord: hasCustomRecord,
+      initialSettings: initialSettings,
     );
   }
 }

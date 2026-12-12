@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../credentials/image_custom_legacy_source.dart';
 import '../../preferences/saved_preferences_owner.dart';
 import '../../preferences/tracked_shared_preferences.dart';
 
@@ -9,16 +9,17 @@ Future<void> writeImgGenPrefs(
   bool useSameAsLlm,
 ) async {
   if (profile == null) return;
-  final prefs = await SharedPreferences.getInstance();
+  final prefs = await TrackedSharedPreferences.getInstance();
+  if (ImageCustomLegacySource.hasRecovery(
+    prefs.get(ImageCustomLegacySource.standaloneKey),
+  )) {
+    return;
+  }
   await prefs.setBool('gz_imggen_use_same', useSameAsLlm);
   if (!useSameAsLlm) {
     await prefs.setString(
       'gz_imggen_endpoint',
       profile['endpoint'] as String? ?? '',
-    );
-    await prefs.setString(
-      'gz_imggen_api_key',
-      profile['apiKey'] as String? ?? profile['key'] as String? ?? '',
     );
     await prefs.setString('gz_imggen_model', profile['model'] as String? ?? '');
   }

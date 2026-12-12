@@ -13,7 +13,7 @@ import '../../image_gen/image_gen_models.dart';
 import '../../settings/api_list_provider.dart';
 import '../../image_gen/services/image_tag_markup.dart';
 import '../../image_gen/services/image_gen_service.dart'
-    show ImageGenErrorSanitizer;
+    show ImageGenErrorSanitizer, ImageGenService;
 import '../chat_session_service.dart';
 import '../chat_state.dart';
 
@@ -51,30 +51,38 @@ class ImageGenProcessor {
     final ownsNaistera = naisteraOwner.captureGuard();
     final xaiOwner = _ref.read(imageXaiCredentialOwnerProvider);
     final ownsXai = xaiOwner.captureGuard(requireReady: false);
+    final customOwner = _ref.read(imageCustomCredentialOwnerProvider);
+    final ownsCustom = customOwner.captureGuard(requireReady: false);
     ImageGenApiType? protectedProvider;
+    var usesCustom = false;
     final errors = ImageGenErrorSanitizer(
       routmyCredentials: imageOwner,
       openrouterCredentials: openRouterOwner,
       novelaiCredentials: novelAiOwner,
       naisteraCredentials: naisteraOwner,
       xaiCredentials: xaiOwner,
+      customCredentials: customOwner,
       checkResults: () =>
           protectedProvider == ImageGenApiType.openrouter ||
           protectedProvider == ImageGenApiType.novelai ||
           protectedProvider == ImageGenApiType.naistera ||
-          protectedProvider == ImageGenApiType.xai,
+          protectedProvider == ImageGenApiType.xai ||
+          usesCustom,
       checkNaisteraResults: () => protectedProvider == ImageGenApiType.naistera,
     );
     final imgGenSettings = await _ref.read(imageGenSettingsProvider.future);
     protectedProvider = imgGenSettings.apiType;
+    usesCustom = ImageGenService.usesCustomCredential(imgGenSettings);
     bool ownsPublication() =>
         _ownsOperation &&
         (imgGenSettings.apiType != ImageGenApiType.routmy || ownsImage()) &&
         (imgGenSettings.apiType != ImageGenApiType.openrouter ||
             ownsOpenRouter()) &&
         (imgGenSettings.apiType != ImageGenApiType.novelai || ownsNovelAi()) &&
-        (imgGenSettings.apiType != ImageGenApiType.naistera || ownsNaistera()) &&
-        (imgGenSettings.apiType != ImageGenApiType.xai || ownsXai());
+        (imgGenSettings.apiType != ImageGenApiType.naistera ||
+            ownsNaistera()) &&
+        (imgGenSettings.apiType != ImageGenApiType.xai || ownsXai()) &&
+        (!usesCustom || ownsCustom());
     if (!ownsPublication()) return;
 
     final targetIdx = targetMessageId == null

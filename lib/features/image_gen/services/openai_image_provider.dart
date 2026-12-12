@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../../../core/credentials/image_openrouter_destinations.dart';
 import '../../../core/llm/transport/endpoint_normalizer.dart';
 import '../image_gen_capabilities.dart';
 import 'image_gen_http.dart';
@@ -32,6 +33,9 @@ class OpenaiImageProvider {
     required String quality,
     List<String>? referenceImages,
     CancelToken? cancelToken,
+    void Function()? checkBoundDispatch,
+    bool Function(String)? isPublicUrl,
+    void Function(String)? onRequest,
   }) async {
     final kind = classifyOpenAiImageModel(model);
     final maxRefs = openAiMaxReferences(kind);
@@ -40,9 +44,12 @@ class OpenaiImageProvider {
         .take(maxRefs)
         .toList();
 
+    final url = _imagesUrl(endpoint, refs.isEmpty ? 'generations' : 'edits');
+    checkBoundDispatch?.call();
+    onRequest?.call(url);
     if (refs.isNotEmpty) {
       return _edit(
-        url: _imagesUrl(endpoint, 'edits'),
+        url: url,
         apiKey: apiKey,
         model: model,
         kind: kind,
@@ -51,11 +58,13 @@ class OpenaiImageProvider {
         quality: quality,
         references: refs,
         cancelToken: cancelToken,
+        checkBoundDispatch: checkBoundDispatch,
+        isPublicUrl: isPublicUrl,
       );
     }
 
     return _generate(
-      url: _imagesUrl(endpoint, 'generations'),
+      url: url,
       apiKey: apiKey,
       model: model,
       kind: kind,
@@ -63,6 +72,8 @@ class OpenaiImageProvider {
       size: size,
       quality: quality,
       cancelToken: cancelToken,
+      checkBoundDispatch: checkBoundDispatch,
+      isPublicUrl: isPublicUrl,
     );
   }
 
@@ -75,6 +86,8 @@ class OpenaiImageProvider {
     required String size,
     required String quality,
     CancelToken? cancelToken,
+    void Function()? checkBoundDispatch,
+    bool Function(String)? isPublicUrl,
   }) {
     final normalizedQuality = normalizeOpenAiQuality(quality, kind);
     final gptImage = isGptImageFamily(kind);
@@ -93,7 +106,9 @@ class OpenaiImageProvider {
         if (gptImage) 'moderation': 'low',
       },
       cancelToken: cancelToken,
-      extract: (json) => _extractImage(json, cancelToken),
+      checkBoundDispatch: checkBoundDispatch,
+      extract: (json) =>
+          _extractImage(json, cancelToken, checkBoundDispatch, isPublicUrl),
     );
   }
 
@@ -107,6 +122,8 @@ class OpenaiImageProvider {
     required String quality,
     required List<String> references,
     CancelToken? cancelToken,
+    void Function()? checkBoundDispatch,
+    bool Function(String)? isPublicUrl,
   }) async {
     final normalizedQuality = normalizeOpenAiQuality(quality, kind);
     final fields = <String, String>{
@@ -138,14 +155,18 @@ class OpenaiImageProvider {
       imageFields: imageFields,
       apiKey: apiKey,
       cancelToken: cancelToken,
+      checkBoundDispatch: checkBoundDispatch,
     );
-    return _extractImage(json, cancelToken);
+    return _extractImage(json, cancelToken, checkBoundDispatch, isPublicUrl);
   }
 
   Future<Uint8List> _extractImage(
     Map<String, dynamic> json,
     CancelToken? cancelToken,
+    void Function()? checkBoundDispatch,
+    bool Function(String)? isPublicUrl,
   ) async {
+    checkBoundDispatch?.call();
     final data = json['data'] as List?;
     if (data == null || data.isEmpty) {
       throw Exception('No image data in response');
@@ -159,7 +180,20 @@ class OpenaiImageProvider {
       }
       final imgUrl = imageObj['url'] as String?;
       if (imgUrl != null && imgUrl.isNotEmpty) {
-        return ImageGenHttp.downloadImage(imgUrl, cancelToken: cancelToken);
+        if (checkBoundDispatch != null) {
+          ImageOpenRouterDestinations.validateDownload(imgUrl);
+          if (Uri.parse(imgUrl).scheme != 'https') {
+            throw StateError('Image download requires HTTPS');
+          }
+        }
+        if (isPublicUrl?.call(imgUrl) == false) {
+          throw StateError('Image download URL unavailable');
+        }
+        return ImageGenHttp.downloadImage(
+          imgUrl,
+          cancelToken: cancelToken,
+          followRedirects: checkBoundDispatch == null,
+        );
       }
     }
     throw Exception('No b64_json or url in image response');

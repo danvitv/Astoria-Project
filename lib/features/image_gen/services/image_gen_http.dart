@@ -28,6 +28,7 @@ class ImageGenHttp {
     CancelToken? cancelToken,
     bool? followRedirects,
     void Function()? checkXaiDispatch,
+    bool requireDirectHttps = false,
   }) async {
     final headers = <String, String>{
       'Content-Type': 'application/json',
@@ -55,6 +56,7 @@ class ImageGenHttp {
               key: apiKey!,
               checkCurrent: checkXaiDispatch,
               cancelToken: cancelToken,
+              requireDirectHttps: requireDirectHttps,
               request: send,
             );
       return response.data ?? {};
@@ -90,6 +92,7 @@ class ImageGenHttp {
     String? apiKey,
     Map<String, String>? extraHeaders,
     CancelToken? cancelToken,
+    void Function()? checkBoundDispatch,
     required Future<Uint8List> Function(Map<String, dynamic>) extract,
   }) async {
     final json = await post(
@@ -98,6 +101,8 @@ class ImageGenHttp {
       apiKey: apiKey,
       extraHeaders: extraHeaders,
       cancelToken: cancelToken,
+      checkXaiDispatch: checkBoundDispatch,
+      requireDirectHttps: checkBoundDispatch != null,
     );
     return await extract(json);
   }
@@ -231,6 +236,7 @@ class ImageGenHttp {
     required List<(String, Uint8List, String, String)> imageFields,
     String? apiKey,
     CancelToken? cancelToken,
+    void Function()? checkBoundDispatch,
   }) async {
     final formData = FormData();
     for (final entry in fields.entries) {
@@ -253,12 +259,28 @@ class ImageGenHttp {
         'Authorization': 'Bearer $apiKey',
     };
     try {
-      final response = await _dio.post<Map<String, dynamic>>(
+      Future<Response<Map<String, dynamic>>> send(Dio client) => client.post(
         url,
         data: formData,
-        options: Options(headers: headers),
+        options: Options(
+          headers: headers,
+          followRedirects: checkBoundDispatch == null ? null : false,
+          maxRedirects: checkBoundDispatch == null ? null : 0,
+        ),
         cancelToken: cancelToken,
       );
+      final response = checkBoundDispatch == null
+          ? await send(_dio)
+          : await dispatchXaiImageRequest(
+              dio: _dio,
+              url: url,
+              method: 'POST',
+              key: apiKey!,
+              checkCurrent: checkBoundDispatch,
+              cancelToken: cancelToken,
+              requireDirectHttps: true,
+              request: send,
+            );
       return response.data ?? {};
     } on DioException {
       rethrow;
