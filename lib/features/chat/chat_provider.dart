@@ -284,6 +284,14 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
               mutate: mutate,
               updatedAt: currentTimestampSeconds(),
             ),
+        mutateContinuation: (sessionId, mutate, canCommit) => buildRef
+            .read(chatRepoProvider)
+            .mutateSession(
+              sessionId: sessionId,
+              mutate: mutate,
+              updatedAt: currentTimestampSeconds(),
+              canCommit: () => current() && canCommit(),
+            ),
         loadSession: buildRef.read(chatRepoProvider).getById,
       );
 

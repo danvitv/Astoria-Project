@@ -31,6 +31,12 @@ class AbortHandler {
   final void Function(AsyncValue<ChatState>) _setState;
   final AsyncValue<ChatState> Function() _getState;
   final AbortSessionMutation _mutateSession;
+  final Future<ChatSession?> Function(
+    String sessionId,
+    ChatSession? Function(ChatSession latest) mutate,
+    bool Function() canCommit,
+  )?
+  _mutateContinuation;
   final Future<ChatSession?> Function(String sessionId) _loadSession;
 
   CancelToken? _cancelToken;
@@ -48,6 +54,7 @@ class AbortHandler {
     required this._setState,
     required this._getState,
     required this._mutateSession,
+    this._mutateContinuation,
     required this._loadSession,
   });
 
@@ -331,7 +338,7 @@ class AbortHandler {
     final expected = messages[idx];
     final ChatSession? updated;
     try {
-      updated = await _mutateSession(session.id, (latest) {
+      ChatSession? mutate(ChatSession latest) {
         if (!ownsAbort()) return null;
         final latestIdx = latest.messages.indexWhere(
           (m) => m.id == continuationId,
@@ -356,7 +363,12 @@ class AbortHandler {
         );
         final updatedMessages = [...latest.messages]..[latestIdx] = merged;
         return latest.copyWith(messages: updatedMessages);
-      });
+      }
+
+      final guardedMutation = _mutateContinuation;
+      updated = guardedMutation == null
+          ? await _mutateSession(session.id, mutate)
+          : await guardedMutation(session.id, mutate, ownsAbort);
     } catch (_) {
       settle?.call(StudioContinuationStop.failed);
       rethrow;

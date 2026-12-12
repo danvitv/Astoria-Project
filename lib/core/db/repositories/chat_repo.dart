@@ -1254,11 +1254,19 @@ ORDER BY $orderBy
     required String sessionId,
     required ChatSession? Function(ChatSession session) mutate,
     int? updatedAt,
-  }) => _mutateSession(
-    sessionId: sessionId,
-    mutate: mutate,
-    updatedAt: updatedAt,
-  );
+    bool Function()? canCommit,
+  }) async {
+    try {
+      return await _mutateSession(
+        sessionId: sessionId,
+        mutate: mutate,
+        updatedAt: updatedAt,
+        canCommit: canCommit,
+      );
+    } on _GenerationCommitRetired {
+      return null;
+    }
+  }
 
   /// Reads only the session owner. Useful after a transaction that may rebind
   /// canon without paying to transfer and decode a large message history.
@@ -1289,6 +1297,7 @@ ORDER BY $orderBy
     int? updatedAt,
     Future<void> Function(ChatSession before, ChatSession after)? beforeWrite,
     bool skipUnchanged = false,
+    bool Function()? canCommit,
   }) async {
     return _db.transaction(() async {
       final row = await (_db.select(
@@ -1298,6 +1307,7 @@ ORDER BY $orderBy
 
       final storage = await _messageStorage.load(row);
       final current = _toModel(row, messages: storage.materialized);
+      if (canCommit?.call() == false) return null;
       final updated = mutate(current);
       if (updated == null) return null;
       if (skipUnchanged && identical(updated, current)) return current;
@@ -1344,6 +1354,9 @@ ORDER BY $orderBy
         ),
       );
 
+      if (canCommit?.call() == false) {
+        throw const _GenerationCommitRetired();
+      }
       return _toModel(
         row.copyWith(
           messagesJson: messagesJson ?? row.messagesJson,
@@ -1606,6 +1619,9 @@ ORDER BY $orderBy
         final persistedMetadata = beforeWrite != null
             ? await _rowBackedSessionMetadata(updated.id)
             : null;
+        if (canCommit != null && !canCommit(latest)) {
+          throw const _GenerationCommitRetired();
+        }
         final durableSession = _toModel(
           (persistedMetadata ?? row).copyWith(
             messagesJson: messagesJson ?? row.messagesJson,
