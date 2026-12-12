@@ -187,6 +187,10 @@ existing root, back up local databases and the cloud data, take old writers
 offline (including background sync), and update every client. A mixed-version
 preview needs a separate provider account or app namespace with its own root
 and manifest. Keep the pre-upgrade database copy for binary rollback.
+An updated client refuses to push a registry-only clear over a live cloud
+manifest entry unless its path and nonempty hash match the last accepted
+entry. The check is against the downloaded manifest; it cannot protect
+against concurrent writes after download or writes by older clients.
 Current clients open forks by exact ID. An older client's numeric navigation can
 be ambiguous when independent forks share a display number.
 

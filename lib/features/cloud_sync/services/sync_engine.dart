@@ -269,6 +269,11 @@ class SyncEngine {
       () => _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
     );
     if (cloudManifest != null) {
+      _verifyRegistryClears(
+        localManifest,
+        cloudManifest.entries,
+        previousManifest,
+      );
       await _verifyLegacyForkOwners(localManifest, cloudManifest, [
         ...localManifest.entries.values,
         // Push also imports merge-only data absent from the local manifest.
@@ -287,7 +292,16 @@ class SyncEngine {
       await _mergeCloudReconciliationState(cloudManifest, previousManifest);
       // Merge cloud-only job history before publishing the local aggregate.
       await _mergeCloudRewriteJobHistory(cloudManifest);
-      await _mergeCloudMemoryEventRegistry(cloudManifest, previousManifest);
+      try {
+        await _mergeCloudMemoryEventRegistry(cloudManifest, previousManifest);
+      } on SyncPullRequiredBeforePush {
+        final latest = await _read(
+          () =>
+              _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
+        );
+        _verifyRegistryClears(latest, cloudManifest.entries, previousManifest);
+        rethrow;
+      }
       // The registry union can change the aggregate hash used for upload.
       localManifest = await _read(
         () => _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
@@ -420,6 +434,7 @@ class SyncEngine {
       );
     }
     final entries = localManifest.entries.values.toList();
+    _verifyRegistryClears(localManifest, oldCloudEntries, previousManifest);
     final candidatePaths = cloudManifest == null
         ? const <String>[]
         : entries
@@ -3376,6 +3391,36 @@ class SyncEngine {
       await _commit(() async {
         await store.mergeBySessionId(entry.id, cloudData);
       });
+    }
+  }
+
+  static void _verifyRegistryClears(
+    SyncManifest local,
+    Map<String, SyncManifestEntry> remoteEntries,
+    SyncManifest previous,
+  ) {
+    for (final entry in local.entries.values) {
+      if (entry.type != 'memory_event_registry' ||
+          !entry.deleted ||
+          _coveredByChatDeletion(entry, local.entries)) {
+        continue;
+      }
+      final remote = remoteEntries[entry.key];
+      if (remote == null || remote.deleted) continue;
+      final observed = previous.entries[entry.key];
+      if (observed == null ||
+          observed.deleted ||
+          observed.hash.isEmpty ||
+          observed.hash != remote.hash ||
+          observed.path != entry.path ||
+          remote.path != entry.path) {
+        // Automatic pull could replace the pending clear with cloud records.
+        throw StateError(
+          'Memory registry clear was not uploaded: the cloud registry could '
+          'not be matched to the last synced version. Pull manually to '
+          'restore the cloud registry before clearing it again.',
+        );
+      }
     }
   }
 
