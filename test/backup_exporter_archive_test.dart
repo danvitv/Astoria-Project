@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:drift/native.dart';
@@ -7,6 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/db/repositories/character_repo.dart';
+import 'package:glaze_flutter/core/models/character.dart';
+import 'package:glaze_flutter/core/models/gallery_entry.dart';
 import 'package:glaze_flutter/core/db/repositories/ledger_reconciliation_run_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/lorebook_manifest_storage.dart';
 import 'package:glaze_flutter/core/db/repositories/lorebook_use_manifest_repo.dart';
@@ -40,6 +44,35 @@ void main() {
   });
 
   const sessionId = 'session';
+
+  test('ZIP restores ordered mixed gallery links after source deletion', () async {
+    final repo = CharacterRepo(db);
+    final sourceFile = await imageStorage.saveBytes(
+      Uint8List.fromList([1, 2, 3]), 'gallery/source', 'shared', 'png');
+    final ownFile = await imageStorage.saveBytes(
+      Uint8List.fromList([4, 5, 6]), 'gallery/variant', 'own', 'png');
+    final entries = [
+      GalleryEntry(id: 'shared', characterId: 'variant', imagePath: sourceFile,
+        label: 'Shared', createdAt: 100),
+      GalleryEntry(id: 'own', characterId: 'variant', imagePath: ownFile,
+        label: 'Own', createdAt: 50),
+    ];
+    await repo.put(const Character(id: 'source', name: 'Source'));
+    await repo.put(const Character(id: 'variant', name: 'Variant').copyWith(gallery: entries));
+    await repo.delete('source');
+    final zip = await BackupExporter(db, imageStorage).buildArchive(tempDir);
+    final target = ImageStorageService('${tempDir.path}/restored');
+    final restored = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(restored.close);
+    await FlutterBackupImporter(restored, target).importFromZipFile(zip.path);
+    final stored = await CharacterRepo(restored).getById('variant');
+    expect(stored!.gallery, [
+      entries[0].copyWith(imagePath: 'gallery/source/shared.png'),
+      entries[1].copyWith(imagePath: 'gallery/variant/own.png'),
+    ]);
+    expect(await File(target.absolutePath(stored.gallery[0].imagePath)!).readAsBytes(), [1, 2, 3]);
+    expect(await File(target.absolutePath(stored.gallery[1].imagePath)!).readAsBytes(), [4, 5, 6]);
+  });
   const runId = 'run';
   const compactTables = [
     'reconciliation_state_storage_rows',

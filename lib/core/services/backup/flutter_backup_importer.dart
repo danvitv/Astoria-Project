@@ -14,11 +14,13 @@ import '../../db/app_db.dart';
 import '../../db/repositories/portable_backup_restore_repo.dart';
 import '../../llm/transport/endpoint_normalizer.dart';
 import '../../models/studio_agent_codec.dart';
+import '../../models/gallery_entry.dart';
 import '../../models/studio_preset_codec.dart';
 import '../image_storage_service.dart';
 import 'archive_stream.dart';
 import 'backup_cancel.dart';
 import 'backup_helpers.dart';
+import 'backup_gallery_paths.dart';
 import 'backup_secrets.dart';
 import 'backup_secret_routes.dart';
 import 'backup_secret_containers.dart';
@@ -770,6 +772,7 @@ class FlutterBackupImporter extends BackupHelpers {
           row = jsonDecode(line) as Map<String, dynamic>;
           _stageLegacyStudioRuntimeRow(tableName, row);
           row = _canonicalizeRow(tableName, row);
+          if (tableName == 'characters') makeBackupGalleryPathsPortable(row);
           if (localSecrets != null) {
             if (tableName == 'api_configs') {
               _restoredRoutes[row['config_id'] as String] = {
@@ -1141,22 +1144,25 @@ class FlutterBackupImporter extends BackupHelpers {
   }
 
   Future<void> _restoreGalleryFromZip(List<ArchiveFile> galleryFiles) async {
-    // group by charId (gallery/<charId>/<id>.<ext>)
+    // The folder names identify the binary. Only backups without gallery
+    // metadata need to infer entries from that directory layout.
     final grouped = <String, List<Map<String, dynamic>>>{};
     for (final f in galleryFiles) {
       _cancel.check();
       final rel = f.name.substring('gallery/'.length);
       final parts = rel.split('/');
-      if (parts.length < 2) continue;
+      if (parts.length != 2) continue;
       final charId = parts.first;
       final filename = parts.last;
       final ext = p.extension(filename).replaceFirst('.', '');
       final id = p.basenameWithoutExtension(filename);
+      final portablePath = 'gallery/$charId/$id.${ext.isEmpty ? 'png' : ext}';
+      if (managedGalleryPath(portablePath, id) == null || id.isEmpty) continue;
       try {
         final bytes = f.readBytes();
         f.clear();
         if (bytes == null) continue;
-        final savedPath = await imageStorage.saveBytes(
+        await imageStorage.saveBytes(
           bytes,
           'gallery/$charId',
           id,
@@ -1165,13 +1171,13 @@ class FlutterBackupImporter extends BackupHelpers {
         grouped.putIfAbsent(charId, () => []).add({
           'id': id,
           'characterId': charId,
-          'imagePath': savedPath,
+          'imagePath': portablePath,
         });
       } catch (_) {}
     }
     for (final e in grouped.entries) {
       try {
-        await _restoreRepo.updateCharacterGallery(e.key, jsonEncode(e.value));
+        await _restoreRepo.fillMissingCharacterGallery(e.key, jsonEncode(e.value));
       } catch (_) {}
     }
   }

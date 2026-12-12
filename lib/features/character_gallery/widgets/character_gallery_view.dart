@@ -8,11 +8,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/widgets/responsive_grid.dart';
 import '../../../core/models/gallery_entry.dart';
 import '../../../core/state/character_provider.dart';
+import '../../../core/state/db_provider.dart';
 import '../../../core/utils/platform_paths.dart';
 import '../../../shared/widgets/glaze_bottom_sheet.dart';
 import '../../../shared/widgets/glaze_error_dialog.dart';
 import '../../../shared/widgets/glaze_spinner.dart';
 import '../../../shared/widgets/glaze_toast.dart';
+import '../../../shared/widgets/glaze_action_button.dart';
 import '../gallery_provider.dart';
 
 /// A character's image gallery: the grid, its import action and the fullscreen
@@ -112,6 +114,14 @@ class CharacterGalleryView extends ConsumerWidget {
             icon: const Icon(Icons.add_photo_alternate),
             label: Text('action_import'.tr()),
           ),
+          if (this.entries == null &&
+              ref.watch(canRestoreRewriteGalleryProvider(charId)).value == true)
+            GlazeActionButton(
+              icon: Icons.link,
+              label: 'gallery_restore_rewrite_links'.tr(),
+              maxLabelLines: null,
+              onTap: () => _restoreRewriteGallery(context, ref),
+            ),
           const SizedBox(height: 24),
         ],
       );
@@ -144,6 +154,20 @@ class CharacterGalleryView extends ConsumerWidget {
         shrinkWrap ? grid : Expanded(child: grid),
       ],
     );
+  }
+
+  Future<void> _restoreRewriteGallery(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    try {
+      await ref.read(characterRepoProvider).restoreOriginalGalleryLinks(charId);
+      if (!context.mounted) return;
+      ref.invalidate(galleryProvider(charId));
+      ref.invalidate(canRestoreRewriteGalleryProvider(charId));
+    } catch (e) {
+      if (context.mounted) GlazeErrorDialog.show(context, e);
+    }
   }
 
   Future<void> _addImage(BuildContext context, WidgetRef ref) async {

@@ -61,8 +61,13 @@ class FakeCharacterStore implements SyncCharacterStore {
   }
 
   @override
-  Future<void> updateGallery(String id, List<GalleryEntry> gallery) async {
-    data[id] = data[id]!.copyWith(gallery: gallery);
+  Future<void> updateMatchingGalleryPaths(String id, Map<GalleryEntry, String> paths) async {
+    final character = data[id];
+    if (character == null) return;
+    data[id] = character.copyWith(gallery: [
+      for (final entry in character.gallery)
+        if (paths[entry] case final path?) entry.copyWith(imagePath: path) else entry,
+    ]);
   }
 
   @override

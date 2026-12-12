@@ -801,6 +801,7 @@
   "label_export_png": "PNG (Карточка персонажа)",
   "label_export_json": "JSON (SillyTavern V2)",
   "label_export_charx": "CharX (с галереей)",
+  "gallery_restore_rewrite_links": "Восстановить ссылки на галерею исходной карточки",
   "label_export_zip": "ZIP (с галереей)",
   "label_formatted": "Форматированный",
   "label_raw_json": "Сырой JSON",

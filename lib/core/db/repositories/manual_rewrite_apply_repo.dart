@@ -7,6 +7,7 @@ import '../../services/card_rewriter/effective_canon_assembler.dart';
 import '../../services/card_rewriter/effective_canon_read_repository.dart';
 import '../../llm/character_tokens.dart';
 import '../../models/character.dart';
+import '../../models/gallery_entry.dart';
 import '../../utils/id_generator.dart';
 import '../../utils/time_helpers.dart';
 import '../app_db.dart';
@@ -666,12 +667,20 @@ class ManualRewriteApplyRepo {
               ..where(_db.characters.variantGroupId.equals(groupId)))
             .getSingle();
     final now = currentTimestampSeconds();
+    final forkId = generateId();
     final fork = source.copyWith(
-      id: generateId(),
+      id: forkId,
       variantGroupId: groupId,
       variantName: 'Session ${session.sessionIndex + 1}',
       variantOrder: (orderRow.read(maxOrder) ?? 0) + 1,
-      gallery: const [],
+      gallery: linkGallery(
+        (jsonDecode(current.galleryJson ?? '[]') as List)
+            .map(
+              (entry) => GalleryEntry.fromJson(entry as Map<String, dynamic>),
+            )
+            .toList(),
+        forkId,
+      ),
       currentSessionIndex: session.sessionIndex,
       fav: false,
       createdAt: now,
@@ -727,7 +736,7 @@ class ManualRewriteApplyRepo {
           alternateGreetingsJson: Value(
             jsonEncode(character.alternateGreetings),
           ),
-          galleryJson: const Value('[]'),
+          galleryJson: Value(jsonEncode(character.gallery)),
           currentSessionIndex: Value(character.currentSessionIndex),
           fav: Value(character.fav),
           extensionsJson: Value(

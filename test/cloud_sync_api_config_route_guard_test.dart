@@ -121,7 +121,7 @@ class _NoopCharacterStore implements SyncCharacterStore {
   @override
   Future<void> updateAvatarPath(String id, String path) async {}
   @override
-  Future<void> updateGallery(String id, List<GalleryEntry> gallery) async {}
+  Future<void> updateMatchingGalleryPaths(String id, Map<GalleryEntry, String> paths) async {}
   @override
   Future<void> delete(String id) async {}
 }

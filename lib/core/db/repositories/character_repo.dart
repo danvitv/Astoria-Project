@@ -251,7 +251,6 @@ class CharacterRepo implements SyncCharacterStore {
     );
   }
 
-  @override
   Future<void> updateGallery(String id, List<GalleryEntry> gallery) async {
     await (_db.update(_db.characters)..where((t) => t.charId.equals(id))).write(
       CharactersCompanion(
@@ -259,6 +258,107 @@ class CharacterRepo implements SyncCharacterStore {
       ),
     );
   }
+
+  @override
+  Future<void> updateMatchingGalleryPaths(
+    String id,
+    Map<GalleryEntry, String> paths,
+  ) => _db.transaction(() async {
+    final card = await getById(id);
+    if (card == null || !card.gallery.any(paths.containsKey)) return;
+    await updateGallery(id, [
+      for (final entry in card.gallery)
+        if (paths[entry] case final path?)
+          entry.copyWith(imagePath: path)
+        else
+          entry,
+    ]);
+  });
+
+  Future<void> appendGalleryEntry(String id, GalleryEntry entry) =>
+      _db.transaction(() async {
+        final card = await getById(id);
+        if (card != null) await updateGallery(id, [...card.gallery, entry]);
+      });
+
+  Future<GalleryEntry?> unlinkGalleryEntry(String id, String entryId) =>
+      _db.transaction(() async {
+        final card = await getById(id);
+        final entry = card?.gallery.where((e) => e.id == entryId).firstOrNull;
+        if (card == null || entry == null) return null;
+        await updateGallery(
+          id,
+          card.gallery.where((e) => e.id != entryId).toList(),
+        );
+        return entry;
+      });
+
+  /// A legacy empty gallery is ambiguous. Offer an explicit restore only when
+  /// the rewrite's own checkpoint history proves which card it replaced.
+  Future<List<GalleryEntry>> originalGalleryForEmptyRewrite(String id) async {
+    final variant = await getById(id);
+    if (variant == null || variant.gallery.isNotEmpty) return const [];
+    final checkpoints = _db.sessionCanonCheckpointRows;
+    final parent = _db.alias(checkpoints, 'previous');
+    final jobs = _db.rewriteJobs;
+    final origins =
+        await (_db.select(checkpoints).join([
+              innerJoin(
+                parent,
+                parent.id.equalsExp(checkpoints.parentCheckpointId) &
+                    parent.chatSessionId.equalsExp(checkpoints.chatSessionId),
+              ),
+              innerJoin(
+                jobs,
+                jobs.id.equalsExp(checkpoints.rewriteJobId) &
+                    jobs.chatSessionId.equalsExp(checkpoints.chatSessionId),
+              ),
+            ])..where(
+              checkpoints.characterId.equals(id) &
+                  parent.characterId.equals(id).not() &
+                  jobs.characterId.equals(id) &
+                  jobs.status.equals('applied') &
+                  jobs.appliedCharacterRevision.equals(2) &
+                  checkpoints.characterRevision.equals(2),
+            ))
+            .get();
+    if (origins.length != 1) return const [];
+    final original = await getById(
+      origins.single.readTable(parent).characterId,
+    );
+    if (original == null || original.variantGroupId != variant.variantGroupId) {
+      return const [];
+    }
+    return original.gallery;
+  }
+
+  Future<void> restoreOriginalGalleryLinks(String id) => _db.transaction(
+    () async {
+      final entries = await originalGalleryForEmptyRewrite(id);
+      if (entries.isNotEmpty) await updateGallery(id, linkGallery(entries, id));
+    },
+  );
+
+  /// Run local collection after the unlink commits and while Drift excludes
+  /// another gallery mutation (including a fork) on this database connection.
+  Future<void> withLiveImagePaths(void Function(Iterable<String>) collect) =>
+      _db.transaction(() async {
+        final table = _db.characters;
+        final rows = await (_db.selectOnly(
+          table,
+        )..addColumns([table.avatarPath, table.galleryJson])).get();
+        collect(
+          rows.expand((row) sync* {
+            final avatar = row.read(table.avatarPath);
+            if (avatar != null) yield avatar;
+            final gallery = row.read(table.galleryJson);
+            if (gallery == null) return;
+            for (final entry in jsonDecode(gallery) as List) {
+              yield (entry as Map<String, dynamic>)['imagePath'] as String;
+            }
+          }),
+        );
+      });
 
   /// Writes [characters] in a single batch, so the reactive watchers emit
   /// **one** update instead of one per row.

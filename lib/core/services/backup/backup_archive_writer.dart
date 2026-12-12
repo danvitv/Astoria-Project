@@ -9,6 +9,7 @@ import '../../db/repositories/backup_export_repo.dart';
 import '../../db/repositories/lorebook_manifest_storage.dart';
 import '../../db/repositories/ledger_reconciliation_run_repo.dart';
 import '../../db/repositories/portable_backup_restore_repo.dart';
+import 'backup_gallery_paths.dart';
 import 'backup_secrets.dart';
 
 /// Runs entirely in a backup isolate. No platform channels or UI state.
@@ -55,6 +56,7 @@ final class BackupArchiveWriter {
           final hasStructuredMemory = await _writeTable(
             table,
             staged,
+            imageDirectory: imageDirectory,
             includeApiKeys: includeApiKeys,
           );
           if (hasStructuredMemory &&
@@ -136,6 +138,7 @@ final class BackupArchiveWriter {
     String table,
     File output, {
     required bool includeApiKeys,
+    required String imageDirectory,
   }) async {
     final file = output.openSync(mode: FileMode.write);
     var hasStructuredMemory = false;
@@ -154,8 +157,12 @@ final class BackupArchiveWriter {
             ),
             'lorebook_use_manifests' || 'lorebook_use_manifest_entries' =>
               await _manifests.logicalRawRow(table, row),
+            'characters' => Map<String, dynamic>.of(row),
             _ => row,
           };
+          if (table == 'characters') {
+            makeBackupGalleryPathsPortable(wireRow, baseDir: imageDirectory);
+          }
           final data = includeApiKeys
               ? wireRow
               : BackupSecrets.stripRow(table, wireRow);
@@ -232,6 +239,7 @@ final class BackupArchiveWriter {
       }
     }
     final gallery = Directory(p.join(directory, 'gallery'));
+    // A folder may outlive its original card while a rewrite still links to it.
     if (await gallery.exists()) {
       await for (final charDir in gallery.list(followLinks: false)) {
         if (charDir is! Directory) continue;

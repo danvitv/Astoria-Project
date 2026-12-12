@@ -16,7 +16,10 @@ abstract class SyncCharacterStore {
   Future<Character?> getById(String id);
   Future<void> put(Character c);
   Future<void> updateAvatarPath(String id, String path);
-  Future<void> updateGallery(String id, List<GalleryEntry> gallery);
+  Future<void> updateMatchingGalleryPaths(
+    String id,
+    Map<GalleryEntry, String> paths,
+  );
   Future<void> delete(String id);
 }
 

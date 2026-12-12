@@ -390,6 +390,12 @@ class PortableBackupRestoreRepo {
         [galleryJson, charId],
       );
 
+  Future<void> fillMissingCharacterGallery(String charId, String galleryJson) =>
+      _db.customStatement(
+        'UPDATE characters SET gallery_json = ? WHERE char_id = ? AND gallery_json IS NULL',
+        [galleryJson, charId],
+      );
+
   Future<void> updateCharacterAvatar(String charId, String avatarPath) =>
       _db.customStatement(
         'UPDATE characters SET avatar_path = ? WHERE char_id = ?',

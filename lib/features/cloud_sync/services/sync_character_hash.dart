@@ -21,6 +21,7 @@ class SyncCharacterHash {
     Map<String, dynamic> json,
     int avatarSize, {
     bool legacy = false,
+    bool includeSharedGalleryAssets = true,
   }) {
     final out = Map<String, dynamic>.from(json)..remove('avatarPath');
     final gallery = out.remove('gallery') as List?;
@@ -38,6 +39,12 @@ class SyncCharacterHash {
             'id': raw['id'],
             'label': raw['label'],
             'createdAt': raw['createdAt'],
+            if (!legacy && includeSharedGalleryAssets)
+              'asset': ?sharedGalleryAsset(
+                raw['imagePath'],
+                raw['id'],
+                json['id'],
+              ),
           },
       ];
     }

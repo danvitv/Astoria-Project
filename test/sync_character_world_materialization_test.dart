@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/character_repo.dart';
 import 'package:glaze_flutter/core/models/character.dart';
+import 'package:glaze_flutter/core/models/gallery_entry.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_character_hash.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_character_world_equivalence.dart';
 import 'package:glaze_flutter/features/cloud_sync/services/sync_conflict.dart';
@@ -227,6 +229,104 @@ void main() {
         remote.gallery.map((e) => e.toJson()).toList(),
       );
     }
+  });
+
+  test('cloud round trip retains one binary for linked galleries', () async {
+    final uploadDir = await Directory.systemTemp.createTemp('gallery_upload_');
+    final downloadDir = await Directory.systemTemp.createTemp(
+      'gallery_download_',
+    );
+    addTearDown(() => uploadDir.delete(recursive: true));
+    addTearDown(() => downloadDir.delete(recursive: true));
+    final first = SyncWorld(imageDirectory: uploadDir);
+    final second = SyncWorld(imageDirectory: downloadDir);
+    final path = await first.images.saveBytes(
+      Uint8List.fromList([1, 2, 3]),
+      'gallery/source',
+      'photo',
+      'png',
+    );
+    final sourceImage = GalleryEntry(
+      id: 'photo',
+      characterId: 'source',
+      imagePath: path,
+    );
+    first.characters.data['source'] = const Character(
+      id: 'source',
+      name: 'Source',
+    ).copyWith(gallery: [sourceImage]);
+    final variantImage = sourceImage.copyWith(characterId: 'variant');
+    first.characters.data['variant'] = const Character(
+      id: 'variant',
+      name: 'Rewrite',
+      variantGroupId: 'source',
+      variantOrder: 1,
+    ).copyWith(gallery: [variantImage]);
+
+    await first.engine.pushEntities(onProgress: (_) {});
+    expect(
+      first.cloud.files.keys.where((path) => path.endsWith('/photo.png')),
+      [galleryCloudPath('source', 'photo', 'png')],
+    );
+    second.cloud.files.addAll(first.cloud.files);
+    // SyncWorlds share the test preference store; this device has no manifest.
+    await second.manifestProvider.writeLocalManifest(
+      const SyncManifest(deviceId: 'fresh-device', createdAt: 0),
+    );
+    await second.engine.pullEntities(
+      onProgress: (_) {},
+      onConflict: (_) => fail('Unexpected conflict'),
+    );
+    expect(second.characters.data['source']?.gallery, [sourceImage]);
+    expect(second.characters.data['variant']?.gallery, [variantImage]);
+    expect(second.images.saved.keys, [path]);
+    expect(await File(second.images.absolutePath(path)!).readAsBytes(), [
+      1,
+      2,
+      3,
+    ]);
+
+    final accepted = await second.manifestProvider.readLocalManifest();
+    final otherPath = await first.images.saveBytes(
+      Uint8List.fromList([9, 8, 7]),
+      'gallery/other',
+      'photo',
+      'png',
+    );
+    final oldCard = first.characters.data['variant']!;
+    final relinked = oldCard.copyWith(
+      gallery: [variantImage.copyWith(imagePath: otherPath)],
+    );
+    expect(
+      SyncCharacterHash.compute(oldCard.toJson(), 0),
+      isNot(SyncCharacterHash.compute(relinked.toJson(), 0)),
+    );
+    expect(
+      SyncCharacterHash.compute(
+        oldCard.toJson(),
+        0,
+        includeSharedGalleryAssets: false,
+      ),
+      SyncCharacterHash.compute(
+        relinked.toJson(),
+        0,
+        includeSharedGalleryAssets: false,
+      ),
+    );
+    first.characters.data['variant'] = relinked;
+    await first.engine.pushEntities(onProgress: (_) {});
+    second.cloud.files.addAll(first.cloud.files);
+    await second.manifestProvider.writeLocalManifest(accepted);
+    await second.engine.pullEntities(
+      onProgress: (_) {},
+      onConflict: (_) => fail('Unexpected relink conflict'),
+    );
+    expect(second.characters.data['variant']?.gallery, relinked.gallery);
+    expect(await File(second.images.absolutePath(otherPath)!).readAsBytes(), [
+      9,
+      8,
+      7,
+    ]);
   });
 
   test(

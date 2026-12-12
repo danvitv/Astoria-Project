@@ -2171,12 +2171,21 @@ class SyncEngine {
       }
       final gallery = result['gallery'];
       if (gallery is List) {
+        Map<String, dynamic> portableEntry(Map<String, dynamic> entry) {
+          final asset = ignoreCharacterMetadata
+              ? sharedGalleryAsset(entry['imagePath'], entry['id'], data['id'])
+              : null;
+          return Map<String, dynamic>.from(entry)
+            ..remove('imagePath')
+            ..addAll({'imagePath': ?asset});
+        }
+
         result['gallery'] = [
           for (final item in gallery)
             if (ignoreCharacterMetadata && item is GalleryEntry)
-              item.toJson()..remove('imagePath')
+              portableEntry(item.toJson())
             else if (item is Map<String, dynamic>)
-              Map<String, dynamic>.from(item)..remove('imagePath'),
+              portableEntry(item),
         ];
       }
       return result;
@@ -2303,9 +2312,15 @@ class SyncEngine {
         legacy: true,
       );
       final localHash = SyncCharacterHash.compute(localData, size);
+      final previousCloudHash = SyncCharacterHash.compute(
+        cloudCard,
+        size,
+        includeSharedGalleryAssets: false,
+      );
       // Authenticate the existing fingerprint BEFORE comparing repository
       // materialization. Never publish the projected cloud fingerprint.
       if ((cloudEntry.hash == cloudHash ||
+              cloudEntry.hash == previousCloudHash ||
               cloudEntry.hash == legacyCloudHash) &&
           SyncCharacterHash.compute(
                 SyncCharacterWorldEquivalence.project(localData)!,
@@ -2728,10 +2743,13 @@ class SyncEngine {
                           .where(
                             (image) =>
                                 image.id == cloudImage.id &&
+                                sharedGalleryAsset(image.imagePath, image.id, id) ==
+                                    sharedGalleryAsset(cloudImage.imagePath, cloudImage.id, id) &&
                                 _binarySyncer.localFileExists(image.imagePath),
                           )
                           .firstOrNull
                           ?.copyWith(
+                            characterId: id,
                             label: cloudImage.label,
                             createdAt: cloudImage.createdAt,
                           ) ??
@@ -2751,9 +2769,15 @@ class SyncEngine {
         if (raw['id'] is String)
           GalleryEntry.fromJson({
             ...Map<String, dynamic>.from(raw),
-            // The source path can be absolute on another device. Binary pulls
-            // use the image id, so keep only a portable local placeholder.
+            'characterId': id,
+            // Preserve a managed link so the binary stays shared on this device.
             'imagePath':
+                (raw['imagePath'] is String
+                    ? managedGalleryPath(
+                        raw['imagePath'] as String,
+                        raw['id'] as String,
+                      )
+                    : null) ??
                 'gallery/$id/${raw['id']}.${_galleryExtension(raw['imagePath'])}',
           }),
     ];

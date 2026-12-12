@@ -45,10 +45,7 @@ class GalleryService {
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
 
-    final c = await _characterRepo.getById(charId);
-    if (c != null) {
-      await _characterRepo.put(c.copyWith(gallery: [...c.gallery, entry]));
-    }
+    await _characterRepo.appendGalleryEntry(charId, entry);
 
     return entry;
   }
@@ -75,31 +72,49 @@ class GalleryService {
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
 
-    final c = await _characterRepo.getById(charId);
-    if (c != null) {
-      await _characterRepo.put(c.copyWith(gallery: [...c.gallery, entry]));
-    }
+    await _characterRepo.appendGalleryEntry(charId, entry);
 
     return entry;
   }
 
   Future<void> deleteImage(String charId, String entryId) async {
-    final c = await _characterRepo.getById(charId);
-    if (c == null) return;
+    final entry = await _characterRepo.unlinkGalleryEntry(charId, entryId);
+    if (entry != null) await cleanUnlinkedFiles([entry]);
+  }
 
-    final entry = c.gallery.where((e) => e.id == entryId).firstOrNull;
-    if (entry != null) {
-      final file = File(
-        _imageStorage.absolutePath(entry.imagePath) ?? entry.imagePath,
-      );
-      if (await file.exists()) {
-        await file.delete();
-      }
-    }
-
-    await _characterRepo.put(
-      c.copyWith(gallery: c.gallery.where((e) => e.id != entryId).toList()),
+  /// The folder name identifies the media, not the owner of all its links.
+  /// Collect individual files only after the last card stops referencing them.
+  Future<void> cleanUnlinkedFiles(Iterable<GalleryEntry> entries) async {
+    final galleryRoot = p.normalize(
+      p.absolute(_imageStorage.baseDir, 'gallery'),
     );
+    String localPath(String path) =>
+        p.normalize(p.absolute(_imageStorage.absolutePath(path) ?? path));
+    final candidates = {
+      for (final entry in entries)
+        if (entry.imagePath.isNotEmpty) localPath(entry.imagePath),
+    }..removeWhere((path) => !p.isWithin(galleryRoot, path));
+    if (candidates.isEmpty) return;
+
+    await _characterRepo.withLiveImagePaths((livePaths) {
+      for (final live in livePaths) {
+        if (live.isEmpty) continue;
+        final path = localPath(live);
+        candidates.removeWhere((candidate) => p.equals(candidate, path));
+        if (candidates.isEmpty) return;
+      }
+      for (final path in candidates) {
+        try {
+          final file = File(path);
+          if (file.existsSync() &&
+              p.isWithin(galleryRoot, file.resolveSymbolicLinksSync())) {
+            file.deleteSync();
+          }
+        } on FileSystemException {
+          // The unlink already committed; a failed cleanup leaves an orphan.
+        }
+      }
+    });
   }
 
   Future<void> setAsAvatar(String charId, String entryId) async {
@@ -118,6 +133,6 @@ class GalleryService {
     final avatarPath = await _imageStorage.saveAvatar(charId, bytes);
     await _imageStorage.saveThumbnail(charId, bytes);
 
-    await _characterRepo.put(c.copyWith(avatarPath: avatarPath));
+    await _characterRepo.updateAvatarPath(charId, avatarPath);
   }
 }

@@ -97,7 +97,7 @@ class UnusedCharacterStore implements SyncCharacterStore {
       throw UnimplementedError();
 
   @override
-  Future<void> updateGallery(String id, List<GalleryEntry> gallery) =>
+  Future<void> updateMatchingGalleryPaths(String id, Map<GalleryEntry, String> paths) =>
       throw UnimplementedError();
 
   @override

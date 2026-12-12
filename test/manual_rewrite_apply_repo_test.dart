@@ -15,6 +15,7 @@ import 'package:glaze_flutter/core/db/repositories/lorebook_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_repo.dart';
 import 'package:glaze_flutter/core/llm/prompt/ledger_tracker_loader.dart';
 import 'package:glaze_flutter/core/models/character.dart';
+import 'package:glaze_flutter/core/models/gallery_entry.dart';
 import 'package:glaze_flutter/core/models/lorebook.dart';
 import 'package:glaze_flutter/core/models/tracker.dart';
 import 'package:glaze_flutter/core/utils/cast_helpers.dart';
@@ -23,6 +24,13 @@ import 'package:glaze_flutter/core/services/card_rewriter/effective_canon_assemb
 import 'package:glaze_flutter/core/services/card_rewriter/effective_canon_read_repository.dart';
 
 void main() {
+  const originalImage = GalleryEntry(
+    id: 'pic',
+    characterId: 'c',
+    imagePath: 'gallery/c/pic.png',
+    label: 'Reference',
+    createdAt: 1,
+  );
   late AppDatabase db;
   late CharacterRepo characters;
   late CharacterRevisionRepo revisions;
@@ -57,6 +65,7 @@ void main() {
       name: 'Card',
       description: 'old text',
       personality: 'untouched',
+      gallery: [originalImage],
       extensions: {
         'opaque': {'preserved': true},
       },
@@ -362,6 +371,8 @@ void main() {
       final card = await characters.getById(session.characterId);
       expect(card!.description, 'new text');
       expect(card.personality, 'untouched');
+      expect(original.gallery, [originalImage]);
+      expect(card.gallery, [originalImage.copyWith(characterId: card.id)]);
       expect(card.extensions, {
         'opaque': {'preserved': true},
       });
@@ -371,6 +382,12 @@ void main() {
         await revisions.getForCharacter(session.characterId),
         hasLength(2),
       );
+      for (final revision in await revisions.getForCharacter(card.id)) {
+        final snapshot = Character.fromJson(
+          jsonDecode(revision.snapshotJson) as Map<String, dynamic>,
+        );
+        expect(snapshot.gallery, card.gallery);
+      }
       expect(
         await db.select(db.sessionCanonCheckpointRows).get(),
         hasLength(2),
@@ -386,6 +403,53 @@ void main() {
         )).kind,
         'alreadyApplied',
       );
+    },
+  );
+
+  test(
+    'only a proven legacy rewrite variant offers explicit gallery repair',
+    () async {
+      final stamp = await seed();
+      final repo = ManualRewriteApplyRepo(db: db, canonReader: reader);
+      expect(
+        (await repo.applyApproved(
+          jobId: 'job',
+          expectedCanonStamp: stamp,
+          expectedJobVersion: 1,
+        )).kind,
+        'applied',
+      );
+      final rewrittenId =
+          (await db.select(db.chatSessions).getSingle()).characterId;
+      await characters.updateGallery(rewrittenId, []);
+      await characters.put(
+        const Character(
+          id: 'independent',
+          name: 'Other',
+          variantGroupId: 'c',
+          variantOrder: 2,
+        ),
+      );
+
+      expect(await characters.originalGalleryForEmptyRewrite(rewrittenId), [
+        originalImage,
+      ]);
+      expect(
+        await characters.originalGalleryForEmptyRewrite('independent'),
+        isEmpty,
+      );
+      expect((await characters.getById(rewrittenId))!.gallery, isEmpty);
+      await characters.restoreOriginalGalleryLinks(rewrittenId);
+      expect((await characters.getById(rewrittenId))!.gallery, [
+        originalImage.copyWith(characterId: rewrittenId),
+      ]);
+      final ownImage = originalImage.copyWith(
+        characterId: rewrittenId,
+        imagePath: 'gallery/$rewrittenId/pic.png',
+      );
+      await characters.updateGallery(rewrittenId, [ownImage]);
+      await characters.restoreOriginalGalleryLinks(rewrittenId);
+      expect((await characters.getById(rewrittenId))!.gallery, [ownImage]);
     },
   );
 

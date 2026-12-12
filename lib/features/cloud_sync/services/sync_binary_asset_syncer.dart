@@ -193,7 +193,7 @@ class SyncBinaryAssetSyncer {
   Future<void> pushCharacterGallery(String charId) async {
     final c = await _read(() => _characterRepo.getById(charId));
     if (c == null || c.gallery.isEmpty) return;
-    await _adapter.ensureFolder('$cloudBase/gallery/$charId');
+    final readyFolders = <String>{};
     for (final entry in c.gallery) {
       final absPath = _imageStorage.absolutePath(entry.imagePath);
       if (absPath == null) continue;
@@ -201,10 +201,11 @@ class SyncBinaryAssetSyncer {
       if (!await _read(file.exists)) continue;
       final bytes = await _read(file.readAsBytes);
       final ext = entry.imagePath.split('.').last;
-      await _adapter.uploadBinary(
-        galleryCloudPath(charId, entry.id, ext),
-        bytes,
-      );
+      final folder = _galleryFolder(charId, entry);
+      if (readyFolders.add(folder)) {
+        await _adapter.ensureFolder('$cloudBase/$folder');
+      }
+      await _adapter.uploadBinary('$cloudBase/$folder/${entry.id}.$ext', bytes);
     }
   }
 
@@ -212,28 +213,39 @@ class SyncBinaryAssetSyncer {
     final c = await _read(() => _characterRepo.getById(charId));
     if (c == null) return;
 
-    final updatedGallery = <GalleryEntry>[];
+    final updatedPaths = <GalleryEntry, String>{};
     for (final entry in c.gallery) {
-      var pulled = false;
-      for (final ext in _extensionsToProbe(entry.imagePath)) {
+      final folder = _galleryFolder(charId, entry);
+      final asset = sharedGalleryAsset(entry.imagePath, entry.id, charId);
+      if (asset != null && localFileExists(entry.imagePath)) {
+        continue;
+      }
+      final extensions = asset == null
+          ? _extensionsToProbe(entry.imagePath)
+          : [_extensionOf(asset)];
+      for (final ext in extensions) {
         final bytes = await _downloadIfAvailable(
-          galleryCloudPath(charId, entry.id, ext),
+          '$cloudBase/$folder/${entry.id}.$ext',
         );
         if (bytes == null || bytes.isEmpty) continue;
-        late String destPath;
-        await _commit(() async { destPath = await _imageStorage.saveBytes(bytes, 'gallery/$charId', entry.id, ext); });
-        updatedGallery.add(entry.copyWith(imagePath: destPath));
-        pulled = true;
+        await _commit(() async {
+          await _imageStorage.saveBytes(bytes, folder, entry.id, ext);
+        });
+        final path = '$folder/${entry.id}.$ext';
+        if (path != entry.imagePath) updatedPaths[entry] = path;
         break;
       }
-      if (!pulled) {
-        // Keep metadata if the binary is temporarily unavailable; retry later.
-        updatedGallery.add(entry);
-      }
     }
-    if (!_galleriesEqual(updatedGallery, c.gallery)) {
-      await _commit(() => _characterRepo.updateGallery(charId, updatedGallery));
+    if (updatedPaths.isNotEmpty) {
+      await _commit(() => _characterRepo.updateMatchingGalleryPaths(charId, updatedPaths));
     }
+  }
+
+  String _galleryFolder(String charId, GalleryEntry entry) {
+    final managed = managedGalleryPath(entry.imagePath, entry.id);
+    return managed == null
+        ? 'gallery/$charId'
+        : managed.substring(0, managed.lastIndexOf('/'));
   }
 
   Future<Uint8List?> _downloadIfAvailable(String path) async {
@@ -251,11 +263,4 @@ class SyncBinaryAssetSyncer {
     return abs != null && File(abs).existsSync();
   }
 
-  bool _galleriesEqual(List<GalleryEntry> a, List<GalleryEntry> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].id != b[i].id || a[i].imagePath != b[i].imagePath) return false;
-    }
-    return true;
-  }
 }

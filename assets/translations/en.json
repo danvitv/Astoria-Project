@@ -800,6 +800,7 @@
   "label_export_png": "PNG (Character Card)",
   "label_export_json": "JSON (SillyTavern V2)",
   "label_export_charx": "CharX (with gallery)",
+  "gallery_restore_rewrite_links": "Restore gallery links from source card",
   "label_export_zip": "ZIP (with gallery)",
   "title_error": "Error",
   "msg_vector_generation_failed": "The embedding model did not respond during generation, so vector lorebook retrieval could not complete.",

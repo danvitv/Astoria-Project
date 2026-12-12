@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../db/repositories/character_repo.dart';
 import '../models/character.dart';
 import '../models/lorebook.dart';
+import '../services/gallery_service.dart';
 import '../utils/id_generator.dart';
 import '../utils/sync_deletion_tracker.dart';
 import '../utils/platform_paths.dart';
@@ -503,6 +504,15 @@ class CharactersNotifier extends AsyncNotifier<List<Character>> {
       ref.invalidate(lorebooksProvider);
     }
 
+    try {
+      final storage = await ref.read(imageStorageProvider.future);
+      await GalleryService(
+        repo,
+        storage,
+      ).cleanUnlinkedFiles(characters.expand((character) => character.gallery));
+    } catch (_) {
+      // File collection is best-effort after the character deletion commits.
+    }
     for (final character in characters) {
       await _cleanupFiles(character);
     }
@@ -558,19 +568,6 @@ class CharactersNotifier extends AsyncNotifier<List<Character>> {
           for (final extension in kThumbnailExtensions) {
             final thumb = File(p.join(dir, 'thumbnails', '$name.$extension'));
             if (await thumb.exists()) await thumb.delete();
-          }
-        }
-      }
-      if (character.gallery.isNotEmpty) {
-        final avatarDir = character.avatarPath != null
-            ? p.dirname(character.avatarPath!)
-            : null;
-        if (avatarDir != null) {
-          final galleryDir = Directory(
-            p.join(p.dirname(avatarDir), 'gallery', character.id),
-          );
-          if (await galleryDir.exists()) {
-            await galleryDir.delete(recursive: true);
           }
         }
       }
