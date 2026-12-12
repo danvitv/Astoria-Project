@@ -21,8 +21,11 @@ and the final Writer's local persistence. Each record describes its own stage.
   and the strict recorded-event reader.
 - `5086cb8a`: `chat_continuation_outcome` reports append to the existing message,
   no usable text, rejection, or write failure. Tests cover durable append, empty
-  output and stale-anchor refusal. Stop's separate partial-save path does not
-  produce this evidence.
+  output and stale-anchor refusal.
+- `0adb73be`: `chat_continuation_stop_outcome` separately reports whether Stop
+  saved usable partial text, had no usable text, or the local write was rejected
+  or failed. Attribution requires the original started Writer call; a fallback
+  reload cannot attest persistence. Verification is deferred.
 - `db4d28a8`: `studioRecallRouting` records candidate count, packed-fragment count
   and packing reason, then counts dedicated Recall blocks routed into the Main
   Writer's constructed request and the subset still matching the packed text.

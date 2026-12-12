@@ -51,6 +51,8 @@ for the committed baseline, working-tree work and dated evidence.
   The run summary groups independently read Studio events under a
   per-Send reference. It distinguishes recorded pre-generation, batch retry,
   Writer and local save outcomes; absent stages stay unconfirmed.
+  Stop during Studio Continue records its separate local partial-save outcome
+  when the original Writer call can be identified. Verification is deferred.
   Broader pipeline/controller coverage and live provider/device validation remain open.
 - Maintain the native ordinary/Studio macro and insertion catalog as runtime
   syntax, prerequisites and routing change. Verify changed advice through the
@@ -65,9 +67,11 @@ Build on the accepted event-registry, consolidation-job, sync and Recall owners.
 Memory + Links can attach reviewed episode evidence for participants, subjects,
 witnesses, language and explicit understanding. The prompt receives historical
 annotations; per-character knowledge filtering and live model validation remain
-open. Update all clients before syncing a registry with structured events: old
-clients reject the new payload but can still publish registry deletions. Use a
-pre-upgrade database copy to roll back to an older binary.
+open. Follow the [cloud upgrade procedure](CLOUD_SYNC_PAYLOADS.md#compatibility-and-deployment)
+before syncing a registry with structured events or replacement history. Current
+adapters write by path without a provider-side precondition. Safe concurrent
+destructive registry writes need a precondition or enforced single-writer
+coordination and a durable record of the exact clear for retries.
 
 On a custom Memory API connection, Memory + Links consolidation can request one
 additional batch of full Memory Book sources from the current branch per
