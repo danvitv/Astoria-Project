@@ -15,6 +15,7 @@ import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
 import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/features/chat/abort_handler.dart';
 import 'package:glaze_flutter/features/chat/chat_state.dart';
+import 'package:glaze_flutter/features/chat/services/pipeline_utils.dart';
 import 'package:glaze_flutter/features/chat/services/stages/cleaner_stage.dart';
 import 'package:glaze_flutter/features/chat/services/stages/ext_blocks_stage.dart';
 import 'package:glaze_flutter/features/chat/services/stages/ledger_stage.dart';
@@ -74,6 +75,46 @@ class _RecordingLedgerStage extends LedgerStage {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'Studio regeneration proof requires a new durable tip from the writer',
+    () {
+      const original = ChatMessage(
+        id: 'a',
+        role: 'assistant',
+        content: 'reply',
+      );
+      // Identical model text is still a fresh variation when it has a new slot.
+      final fresh = original.copyWith(swipes: ['reply', 'reply'], swipeId: 1);
+      bool proven(
+        List<ChatMessage> messages, {
+        String? marker,
+        String? error,
+      }) => isFreshStudioRegeneration(
+        result: ChatState(
+          session: ChatSession(
+            id: 's',
+            characterId: 'c',
+            sessionIndex: 0,
+            messages: messages,
+          ),
+          regenTargetId: marker,
+          error: error,
+        ),
+        previous: original,
+        targetId: original.id,
+      );
+
+      expect(proven([fresh], marker: 'a'), isTrue);
+      expect(proven([fresh]), isFalse, reason: 'no successful writer handoff');
+      expect(proven([original], marker: 'a'), isFalse, reason: 'unchanged tip');
+      expect(proven([fresh], marker: 'a', error: 'failed'), isFalse);
+      expect(
+        proven([fresh, fresh.copyWith(id: 'later')], marker: 'a'),
+        isFalse,
+      );
+    },
+  );
 
   test(
     'disabled cleaner still runs ExtBlocks and Ledger without a MemoryBook',
@@ -173,6 +214,7 @@ void main() {
         messages: populatedSession.messages,
         genId: genId,
         isRegeneration: true,
+        freshLedgerSwipe: true,
         character: Character(id: 'c1', name: 'Alice'),
       );
 

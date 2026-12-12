@@ -98,6 +98,12 @@ class TrackerSnapshotRepo {
           row.messageId: row,
     };
     for (final message in window.messages.reversed) {
+      if (message.role != 'assistant' ||
+          message.isHidden ||
+          message.isError ||
+          message.isTyping) {
+        continue;
+      }
       final row = byMessage[message.id];
       if (row != null) return _rowToModel(row);
     }
@@ -116,8 +122,9 @@ class TrackerSnapshotRepo {
   /// anchor read and decodes only the winning snapshot.
   Future<TrackerSnapshot?> getLatestCommittedForMessages(
     String sessionId,
-    Iterable<ChatMessage> messages,
-  ) async {
+    Iterable<ChatMessage> messages, {
+    bool Function(TrackerSnapshot)? matches,
+  }) async {
     final query = db.selectOnly(db.trackerSnapshots)
       ..addColumns([
         db.trackerSnapshots.messageId,
@@ -144,12 +151,15 @@ class TrackerSnapshotRepo {
         message.swipeId,
         message.agentSwipeId,
       ))) {
-        return getByAnchor(
+        final snapshot = await getByAnchor(
           sessionId: sessionId,
           messageId: message.id,
           swipeId: message.swipeId,
           agentSwipeId: message.agentSwipeId,
         );
+        if (snapshot != null && (matches == null || matches(snapshot))) {
+          return snapshot;
+        }
       }
     }
     return null;
@@ -202,6 +212,23 @@ class TrackerSnapshotRepo {
         committed: committed,
       ),
     );
+  }
+
+  Future<bool> hasCommittedForMessage(
+    String sessionId,
+    String messageId,
+  ) async {
+    final rows =
+        await (db.selectOnly(db.trackerSnapshots)
+              ..addColumns([db.trackerSnapshots.committed])
+              ..where(
+                db.trackerSnapshots.sessionId.equals(sessionId) &
+                    db.trackerSnapshots.messageId.equals(messageId) &
+                    db.trackerSnapshots.committed.equals(1),
+              )
+              ..limit(1))
+            .get();
+    return rows.isNotEmpty;
   }
 
   /// Fetch the exact snapshot for `(sessionId, messageId, swipeId,

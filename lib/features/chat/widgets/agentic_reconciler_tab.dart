@@ -155,8 +155,8 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     }
   }
 
-  Future<void> _rerunLedger({required bool missingEndpoint}) async {
-    if (_runningLedger) return;
+  Future<void> _rerunLedger({ChatMessage? missingTarget}) async {
+    if (_runningLedger || _runningReconciliation || _regenerating) return;
     final jobs = _jobs;
     final sessionId = widget.sessionId;
     final key = _ledgerKey;
@@ -166,21 +166,28 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
       return;
     }
     try {
-      final outcome = missingEndpoint
-          ? await service.rerunMissingForReconciliation(sessionId)
-          : await (() async {
-              final target = await _latestAssistant(chatRepo, sessionId);
-              if (target == null) return null;
-              return service.rerun(sessionId: sessionId, target: target);
-            })();
-      if (outcome == null || !mounted || widget.sessionId != sessionId) return;
+      final ManualStudioLedgerResult outcome;
+      if (missingTarget != null) {
+        outcome = await service.rerunMissingForReconciliation(
+          sessionId,
+          expectedEndpoint: missingTarget,
+        );
+      } else {
+        final target = await _latestAssistant(chatRepo, sessionId);
+        if (target == null) return;
+        outcome = await service.rerun(sessionId: sessionId, target: target);
+      }
+      if (!mounted || widget.sessionId != sessionId) return;
       final result = outcome.result;
+      final success = missingTarget == null
+          ? 'agent_ops_ledger_rerun_completed'.tr(
+              namedArgs: {'count': '${result.opsApplied}'},
+            )
+          : 'agent_ops_missing_ledger_recovery_completed'.tr();
       GlazeToast.show(
         context,
         result.status == 'ok'
-            ? 'agent_ops_ledger_rerun_completed'.tr(
-                namedArgs: {'count': '${result.opsApplied}'},
-              )
+            ? success
             : 'agent_ops_ledger_rerun_failed'.tr(
                 namedArgs: {'error': result.error ?? result.status},
               ),
@@ -196,6 +203,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
           isError: true,
           position: ToastPosition.top,
         );
+        if (missingTarget != null) await _refresh();
       }
     } finally {
       await jobs.finishWithForeground(key);
@@ -321,6 +329,8 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     final evidence = snapshot.isLoading || evidenceState.isLoading
         ? null
         : evidenceState.asData?.value;
+    final missingTarget = evidence?.missingLedgerTarget;
+    final evidenceIsValid = evidence?.integrity is ReconciliationRunValid;
     final checking = snapshot.isLoading || evidenceState.isLoading;
     final service = ref.watch(reconcilerViewServiceProvider);
     final sessionId = widget.sessionId;
@@ -409,10 +419,8 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                   children: [
                                     if (_runningReconciliation ||
                                         (evidence?.reconciliationDue == true &&
-                                            evidence?.missingLedgerTarget ==
-                                                null &&
-                                            evidence?.integrity
-                                                is ReconciliationRunValid))
+                                            missingTarget == null &&
+                                            evidenceIsValid))
                                       GlazeActionButton(
                                         icon: Icons.rule_folder_outlined,
                                         label: 'agent_ops_run_reconciliation'
@@ -421,29 +429,34 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                         busy: _runningReconciliation,
                                         onTap: busy ? null : _runReconciliation,
                                       ),
-                                    if (evidence?.missingLedgerTarget != null)
-                                      GlazeActionButton(
-                                        icon: Icons.warning_amber_rounded,
-                                        label: 'agent_ops_run_missing_ledger'
-                                            .tr(),
-                                        tone: GlazeActionTone.primary,
-                                        busy: _runningLedger,
-                                        onTap: busy
-                                            ? null
-                                            : () => _rerunLedger(
-                                                missingEndpoint: true,
-                                              ),
+                                    if (missingTarget != null)
+                                      Text(
+                                        'agent_ops_historical_ledger_gap'.tr(
+                                          namedArgs: {
+                                            'message':
+                                                '${evidence?.messageOrdinals[missingTarget.id] ?? '?'}',
+                                          },
+                                        ),
                                       ),
-                                    if (evidence != null &&
-                                        evidence.missingLedgerTarget == null)
+                                    if (evidence != null)
                                       GlazeActionButton(
                                         icon: Icons.replay_outlined,
-                                        label: 'agent_ops_rerun_ledger'.tr(),
+                                        label:
+                                            (missingTarget == null
+                                                    ? 'agent_ops_rerun_ledger'
+                                                    : 'agent_ops_run_missing_ledger')
+                                                .tr(),
                                         busy: _runningLedger,
-                                        onTap: busy
+                                        onTap:
+                                            busy ||
+                                                (missingTarget != null &&
+                                                    (!data.chainIsValid ||
+                                                        !evidenceIsValid ||
+                                                        !evidence
+                                                            .canRecoverMissingLedger))
                                             ? null
                                             : () => _rerunLedger(
-                                                missingEndpoint: false,
+                                                missingTarget: missingTarget,
                                               ),
                                       ),
                                     if (evidence?.regenerationTarget

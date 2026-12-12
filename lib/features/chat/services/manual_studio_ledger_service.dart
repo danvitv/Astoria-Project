@@ -91,6 +91,7 @@ abstract interface class StudioLedgerExecutor {
     required MacroContext macroCtx,
     required FutureOr<bool> Function() isStillCurrent,
     required StudioLedgerEngine engine,
+    FutureOr<bool> Function()? historicalRecoveryGuard,
   });
 
   Future<LedgerRunResult> reconcile({
@@ -128,6 +129,7 @@ class DefaultStudioLedgerExecutor implements StudioLedgerExecutor {
     required MacroContext macroCtx,
     required FutureOr<bool> Function() isStillCurrent,
     required StudioLedgerEngine engine,
+    FutureOr<bool> Function()? historicalRecoveryGuard,
   }) {
     return _service.run(
       sessionId: sessionId,
@@ -145,6 +147,7 @@ class DefaultStudioLedgerExecutor implements StudioLedgerExecutor {
       commitSnapshot: true,
       isManualRerun: true,
       engine: engine,
+      historicalRecoveryGuard: historicalRecoveryGuard,
       operationIdentity:
           'manual:${target.id}:${target.swipeId}:${target.agentSwipeId}',
     );
@@ -268,23 +271,14 @@ class ManualStudioLedgerService {
       await _writeAbortedDiagnostic(sessionId, target, 'before the run');
       return _abortedManualResult(target, startedAt);
     }
-    final result = await _runForeground(
-      () => ledger.run(
-        sessionId: sessionId,
-        turnConfig: turnConfig,
-        config: ledgerConfig,
-        finalAssistantText: target.content,
-        recentHistoryText: _recentHistoryText(
-          session.messages,
-          maxMessages: 10,
-          upToMessageId: target.id,
-          excludeMessageId: target.id,
-        ),
-        target: target,
-        macroCtx: macroCtx,
-        isStillCurrent: isTargetCurrent,
-        engine: StudioLedgerEngine.currentReconciled,
-      ),
+    final result = await _runTarget(
+      sessionId: sessionId,
+      messages: session.messages,
+      target: target,
+      turnConfig: turnConfig,
+      config: ledgerConfig,
+      macroCtx: macroCtx,
+      isStillCurrent: isTargetCurrent,
     );
     if (result == LedgerRunResult.historicalTurnUnavailable) {
       return ManualStudioLedgerResult(
@@ -377,15 +371,24 @@ class ManualStudioLedgerService {
   }
 
   Future<ManualStudioLedgerResult> rerunMissingForReconciliation(
-    String sessionId,
-  ) => _withSessionMutation(sessionId, () async {
+    String sessionId, {
+    ChatMessage? expectedEndpoint,
+  }) => _withSessionMutation(sessionId, () async {
+    final pipeline = readPipelineSettings();
+    final activeApiConfig = readActiveApiConfig();
     final session = await chatRepo.getById(sessionId);
     if (session == null) throw StateError('Session not found');
-    final plan = await _reconciliationPlan(session);
+    final (plan, priorHeadId) = await _readRecoveryPlan(sessionId);
     if (plan == null) {
       throw StateError('No batch of five committed Ledger ranges is due');
     }
     final endpoint = plan.endMessage;
+    final historical = session.messages.lastOrNull?.id != endpoint.id;
+    final startedAt = DateTime.now().millisecondsSinceEpoch;
+    if (expectedEndpoint != null &&
+        !_sameSelection(endpoint, expectedEndpoint)) {
+      return _abortedManualResult(endpoint, startedAt);
+    }
     final snapshot = await snapshotRepo.getByAnchor(
       sessionId: sessionId,
       messageId: endpoint.id,
@@ -395,8 +398,79 @@ class ManualStudioLedgerService {
     if (snapshot?.committed == true) {
       throw StateError('The reconciliation endpoint is already committed');
     }
-    return rerun(sessionId: sessionId, target: endpoint);
+    if (historical && snapshot != null) {
+      return ManualStudioLedgerResult(
+        target: endpoint,
+        result: LedgerRunResult.historicalTurnUnavailable,
+        startedAtMs: startedAt,
+      );
+    }
+
+    Future<bool> isDueRangeCurrent() async {
+      final (current, headId) = await _readRecoveryPlan(sessionId);
+      return current != null &&
+          headId == priorHeadId &&
+          current.rangeHash == plan.rangeHash &&
+          _sameSelection(current.endMessage, endpoint);
+    }
+
+    final turnConfig = await _loadTurnConfig(
+      sessionId,
+      pipeline: pipeline,
+      activeApiConfig: activeApiConfig,
+    );
+    _requireLedgerEnabled(turnConfig);
+    final config = turnConfig.resolveLedgerConfig(
+      errorLabel: 'ledger-reconciliation-endpoint-recovery',
+    );
+    final macroCtx = await _macroContext(
+      sessionId,
+      session.characterId,
+      _personaName(plan.messages),
+    );
+    if (!await isDueRangeCurrent()) {
+      return _abortedManualResult(endpoint, startedAt);
+    }
+    final ownsTarget = _targetOwnershipGuard(sessionId, endpoint);
+    final result = await _runTarget(
+      sessionId: sessionId,
+      messages: plan.messages,
+      target: endpoint,
+      turnConfig: turnConfig,
+      config: config,
+      macroCtx: macroCtx,
+      isStillCurrent: historical
+          ? ownsTarget
+          : () async => await ownsTarget() && await isDueRangeCurrent(),
+      historicalRecoveryGuard: historical ? isDueRangeCurrent : null,
+    );
+    // Recovery stops at the historical snapshot. The user can run the paid
+    // reconciliation separately, or let a later turn trigger it.
+    return ManualStudioLedgerResult(
+      target: endpoint,
+      result: result,
+      startedAtMs: startedAt,
+    );
   });
+
+  Future<(LedgerReconciliationPlan?, String?)> _readRecoveryPlan(
+    String sessionId,
+  ) async {
+    final (:audit, :messages) = await reconciliationRunRepo
+        .readSessionAuditWithTranscript(sessionId);
+    if (audit.integrity is! ReconciliationRunValid) return (null, null);
+    final head = audit.logical.lastOrNull;
+    final checkpoint = await reconciliationCheckpointRepo.get(sessionId);
+    final plan = _planDue(
+      [
+        for (final message in messages)
+          ChatMessage.fromJson(message as Map<String, dynamic>),
+      ],
+      checkpoint: checkpoint,
+      previousEndMessageId: head?.endMessageId,
+    );
+    return (plan, head?.id);
+  }
 
   Future<ManualStudioLedgerResult> reconcile(String sessionId) =>
       _withSessionMutation(sessionId, () async {
@@ -462,23 +536,33 @@ class ManualStudioLedgerService {
   Future<LedgerReconciliationPlan?> _reconciliationPlan(
     ChatSession session,
   ) async {
-    final trigger = session.messages.reversed.where((message) {
+    final checkpoint = await reconciliationCheckpointRepo.get(session.id);
+    final previousHead = await reconciliationRunRepo.getHead(session.id);
+    return _planDue(
+      session.messages,
+      checkpoint: checkpoint,
+      previousEndMessageId: previousHead?.endMessageId,
+    );
+  }
+
+  LedgerReconciliationPlan? _planDue(
+    List<ChatMessage> messages, {
+    required LedgerReconciliationCheckpoint? checkpoint,
+    required String? previousEndMessageId,
+  }) {
+    final trigger = messages.reversed.where((message) {
       return message.role == 'assistant' &&
           !message.isError &&
           !message.isTyping &&
           !message.isHidden &&
           message.content.trim().isNotEmpty;
     }).firstOrNull;
-    if (trigger == null) {
-      throw StateError('No assistant turn can trigger reconciliation');
-    }
-    final checkpoint = await reconciliationCheckpointRepo.get(session.id);
-    final previousHead = await reconciliationRunRepo.getHead(session.id);
+    if (trigger == null) return null;
     return const LedgerReconciliationPlanner().plan(
-      messages: session.messages,
+      messages: messages,
       currentAssistantMessageId: trigger.id,
       checkpoint: checkpoint,
-      previousEndMessageId: previousHead?.endMessageId,
+      previousEndMessageId: previousEndMessageId,
     );
   }
 
@@ -551,7 +635,7 @@ class ManualStudioLedgerService {
     Future<T> Function() action,
   ) async {
     // Claim before preparation, and retain ownership through executor cleanup
-    // and final diagnostics. Nested recovery/rerun claims may share foreground.
+    // and final diagnostics.
     final gate = sessionMutationGate;
     final lease = gate?.tryForeground(sessionId);
     if (gate != null && lease == null) {
@@ -635,6 +719,34 @@ class ManualStudioLedgerService {
     }
   }
 
+  Future<LedgerRunResult> _runTarget({
+    required String sessionId,
+    required List<ChatMessage> messages,
+    required ChatMessage target,
+    required StudioTurnConfigSnapshot turnConfig,
+    required AuxApiConfig config,
+    required MacroContext macroCtx,
+    required FutureOr<bool> Function() isStillCurrent,
+    FutureOr<bool> Function()? historicalRecoveryGuard,
+  }) => _runForeground(
+    () => ledger.run(
+      sessionId: sessionId,
+      turnConfig: turnConfig,
+      config: config,
+      finalAssistantText: target.content,
+      recentHistoryText: _recentHistoryText(
+        messages,
+        upToMessageId: target.id,
+        excludeMessageId: target.id,
+      ),
+      target: target,
+      macroCtx: macroCtx,
+      isStillCurrent: isStillCurrent,
+      engine: StudioLedgerEngine.currentReconciled,
+      historicalRecoveryGuard: historicalRecoveryGuard,
+    ),
+  );
+
   FutureOr<bool> Function() _targetOwnershipGuard(
     String sessionId,
     ChatMessage target,
@@ -643,11 +755,14 @@ class ManualStudioLedgerService {
     final message = current?.messages
         .where((item) => item.id == target.id)
         .firstOrNull;
-    return message != null &&
-        message.swipeId == target.swipeId &&
-        message.agentSwipeId == target.agentSwipeId &&
-        message.content == target.content;
+    return message != null && _sameSelection(message, target);
   };
+
+  bool _sameSelection(ChatMessage message, ChatMessage target) =>
+      message.id == target.id &&
+      message.swipeId == target.swipeId &&
+      message.agentSwipeId == target.agentSwipeId &&
+      message.content == target.content;
 
   ManualStudioLedgerResult _abortedManualResult(
     ChatMessage target,

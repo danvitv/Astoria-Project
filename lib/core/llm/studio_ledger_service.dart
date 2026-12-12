@@ -323,6 +323,7 @@ class StudioLedgerService {
     LedgerAttemptCallback? onAttemptStart,
     bool isRegeneration = false,
     bool isManualRerun = false,
+    FutureOr<bool> Function()? historicalRecoveryGuard,
   }) {
     final request = LedgerTurnRequest(
       sessionId: sessionId,
@@ -343,8 +344,9 @@ class StudioLedgerService {
       onAttemptStart: onAttemptStart,
       isRegeneration: isRegeneration,
       isManualRerun: isManualRerun,
+      historicalRecoveryGuard: historicalRecoveryGuard,
     );
-    if (operationIdentity == null) {
+    if (operationIdentity == null || historicalRecoveryGuard != null) {
       return _turnRunner.run(request);
     }
     final key = _inFlightRegistry.runKey(

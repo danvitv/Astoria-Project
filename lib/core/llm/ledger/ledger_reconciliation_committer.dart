@@ -14,6 +14,7 @@ import '../../db/repositories/tracker_snapshot_repo.dart';
 import '../../models/knowledge_cleanup.dart';
 import '../../models/studio_ledger_export.dart';
 import '../../models/tracker.dart';
+import '../game_time.dart';
 import '../../utils/cast_helpers.dart';
 import '../../utils/time_helpers.dart';
 import '../studio_ledger_reconciliation.dart';
@@ -365,12 +366,28 @@ final class LedgerReconciliationCommitter {
         target: target,
         checkCanon: false,
       );
+      final endpointSnapshot = await _snapshotRepo.getByAnchor(
+        sessionId: request.sessionId,
+        messageId: plan.endMessage.id,
+        swipeId: plan.endMessage.swipeId,
+        agentSwipeId: plan.endMessage.agentSwipeId,
+      );
+      if (endpointSnapshot?.committed != true) throw const LedgerCommitStale();
+      // A reconciliation publishes general Ledger corrections, but the clock
+      // at its historical endpoint belongs to that turn, not the current tip.
       await _snapshotRepo.upsertTrackers(
         sessionId: request.sessionId,
         messageId: plan.endMessage.id,
         swipeId: plan.endMessage.swipeId,
         agentSwipeId: plan.endMessage.agentSwipeId,
-        trackers: updated,
+        trackers: [
+          ...updated.where(
+            (row) => !GameTimeState.trackerKeys.contains(row.name),
+          ),
+          ...endpointSnapshot!.trackers.where(
+            (row) => GameTimeState.trackerKeys.contains(row.name),
+          ),
+        ],
         committed: true,
       );
       await _throwIfReconciliationAborted(request);

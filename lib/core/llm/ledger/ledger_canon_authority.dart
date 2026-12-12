@@ -55,6 +55,27 @@ class LedgerCanonAuthority {
         return LedgerCanonContext(source, context, revision);
       });
 
+  Future<LedgerCanonContext> loadSwipePredecessor(
+    String sessionId,
+    String messageId,
+  ) => trackerRepo.db.transaction(() async {
+    final source = await _loadSourceCharacter(sessionId);
+    final context = await canonContextLoader.loadReadOnly(
+      sessionId: sessionId,
+      sourceCharacter: source,
+      excludeSnapshotMessageId: messageId,
+    );
+    final revision = await trackerRepo.getLedgerManualMutationRevision(
+      sessionId,
+    );
+    return LedgerCanonContext(
+      source,
+      context,
+      revision,
+      excludeSnapshotMessageId: messageId,
+    );
+  });
+
   Future<LedgerCanonContext> loadReadOnlyFromReconciliationState({
     required String sessionId,
     required Character sourceCharacter,
@@ -88,6 +109,7 @@ class LedgerCanonAuthority {
       sessionId: sessionId,
       sourceCharacter: currentSource,
       stamp: canon.context.stamp,
+      excludeSnapshotMessageId: canon.excludeSnapshotMessageId,
     );
   }
 
@@ -101,9 +123,12 @@ class LedgerCanonAuthority {
     if (session == null) return '';
     final index = session.messages.indexWhere((item) => item.id == messageId);
     if (index < 0) return '';
+    return currentUserTurnBefore(session.messages.take(index));
+  }
+
+  static String currentUserTurnBefore(Iterable<ChatMessage> prefix) {
     final texts = <String>[];
-    for (var i = index - 1; i >= 0; i--) {
-      final message = session.messages[i];
+    for (final message in prefix.toList().reversed) {
       if (message.isHidden || message.isError || message.isTyping) continue;
       if (message.role == 'assistant') break;
       if (message.role == 'user' && message.content.trim().isNotEmpty) {
@@ -255,12 +280,14 @@ class LedgerCanonContext {
   const LedgerCanonContext(
     this.source,
     this.context,
-    this.manualMutationRevision,
-  );
+    this.manualMutationRevision, {
+    this.excludeSnapshotMessageId,
+  });
 
   final Character source;
   final EffectiveCanonContext context;
   final int manualMutationRevision;
+  final String? excludeSnapshotMessageId;
 }
 
 class LedgerCommitStale implements Exception {

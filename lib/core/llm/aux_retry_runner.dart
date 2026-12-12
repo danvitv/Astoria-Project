@@ -165,6 +165,7 @@ class AuxRetryRunner {
     onAttemptComplete,
     FutureOr<void> Function(int attempt, int maxAttempts)? onAttemptStart,
     FutureOr<bool> Function()? isRetryCurrent,
+    bool checkCurrentOnFirstAttempt = false,
     LlmCaptureContext? captureContext,
   }) async {
     if ((attempt == null) == (attemptWithCancelToken == null)) {
@@ -214,7 +215,7 @@ class AuxRetryRunner {
 
       await _notifyAttemptStart(onAttemptStart, i + 1, policy.maxAttempts);
       if (cancelToken?.isCancelled == true ||
-          (i > 0 &&
+          ((i > 0 || checkCurrentOnFirstAttempt) &&
               isRetryCurrent != null &&
               (!await isRetryCurrent() || cancelToken?.isCancelled == true))) {
         attemptsLog.add(_logCancelled(i, sw.elapsedMilliseconds));

@@ -1,10 +1,12 @@
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/ledger_raw_tracker_state_reader.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/tracker_snapshot_repo.dart';
 import 'package:glaze_flutter/core/models/tracker.dart';
+import 'package:glaze_flutter/core/models/chat_message.dart';
 
 void main() {
   late AppDatabase db;
@@ -19,6 +21,57 @@ void main() {
     snapshots = TrackerSnapshotRepo(db);
   });
   tearDown(() => db.close());
+
+  test('a missing selected swipe uses the preceding selected clock', () async {
+    await ChatRepo(db).put(
+      const ChatSession(
+        id: 'session',
+        characterId: 'char',
+        sessionIndex: 0,
+        messages: [
+          ChatMessage(id: 'previous', role: 'assistant', content: 'Previous'),
+          ChatMessage(
+            id: 'current',
+            role: 'assistant',
+            content: 'Selected',
+            swipeId: 1,
+          ),
+        ],
+      ),
+    );
+    for (final (messageId, time) in [
+      ('previous', '17:35'),
+      ('current', '17:32'),
+    ]) {
+      await snapshots.upsertTrackers(
+        sessionId: 'session',
+        messageId: messageId,
+        swipeId: 0,
+        agentSwipeId: 0,
+        committed: true,
+        trackers: [
+          for (final (key, value) in [
+            ('time', time),
+            ('date', '11.04.2026'),
+            ('day', '1'),
+          ])
+            Tracker(
+              sessionId: 'session',
+              name: 'world:$key',
+              value: value,
+              scope: 'ledger',
+            ),
+        ],
+      );
+    }
+    final state = await db.transaction(() => reader.read('session'));
+    expect(
+      state.committedTrackers
+          .singleWhere((row) => row.name == 'world:time')
+          .value,
+      '17:35',
+    );
+  });
 
   test(
     'reads committed Ledger snapshot and only live canon controls',

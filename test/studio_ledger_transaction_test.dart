@@ -40,6 +40,8 @@ import 'package:glaze_flutter/core/models/tracker_snapshot.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/effective_canon_context_loader.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/effective_canon_fence_resolver.dart';
 
+class _LoopbackHttpOverrides extends HttpOverrides {}
+
 final _memoryBookRepoProvider = Provider<MemoryBookRepo>(
   (ref) => throw UnimplementedError(),
 );
@@ -709,6 +711,86 @@ ${jsonEncode({
     expect(endpoint.count(), 2);
   });
 
+  test(
+    'historical reconciliation cannot exchange the endpoint and current clocks',
+    () async {
+      final chat = (await chats.getById('session'))!;
+      const later = ChatMessage(
+        id: 'later',
+        role: 'assistant',
+        content: 'Later.',
+      );
+      await chats.put(chat.copyWith(messages: [...chat.messages, later]));
+      for (final (message, time) in [(assistant, '14:22'), (later, '18:54')]) {
+        await snapshots.upsert(
+          TrackerSnapshot(
+            sessionId: 'session',
+            messageId: message.id,
+            swipeId: 0,
+            agentSwipeId: 0,
+            committed: true,
+            createdAt: message == assistant ? 100 : 200,
+            trackers: [
+              for (final (name, value) in [
+                ('world:time', time),
+                ('world:date', '10.04.2026'),
+                ('world:day', '0'),
+              ])
+                Tracker(
+                  sessionId: 'session',
+                  name: name,
+                  value: value,
+                  scope: 'ledger',
+                ),
+            ],
+          ),
+        );
+      }
+      final endpoint = await _serveCounting(_reconciliationResponse);
+      addTearDown(endpoint.close);
+      final result = await HttpOverrides.runWithHttpOverrides(
+        () => service.reconcile(
+          sessionId: 'session',
+          settings: const PipelineSettings(),
+          ledgerBlocks: _ledgerBlocks,
+          config: _config(endpoint.url),
+          plan: LedgerReconciliationPlan(
+            messages: chat.messages,
+            endMessage: assistant,
+            rangeHash: 'clock-history',
+          ),
+        ),
+        _LoopbackHttpOverrides(),
+      );
+      expect(result.status, 'ok', reason: result.error);
+      String clock(Iterable<Tracker> rows) =>
+          rows.singleWhere((row) => row.name == 'world:time').value;
+      final historical = await snapshots.getByAnchor(
+        sessionId: 'session',
+        messageId: assistant.id,
+        swipeId: 0,
+        agentSwipeId: 0,
+      );
+      expect(clock(historical!.trackers), '14:22');
+      expect(
+        (await snapshots.getLatestCommitted('session'))!.messageId,
+        assistant.id,
+      );
+      expect(
+        clock(
+          (await LedgerRawTrackerStateReader(
+            db,
+          ).read('session')).committedTrackers,
+        ),
+        '18:54',
+      );
+      expect(
+        clock(await trackers.getBySessionAndScope('session', 'ledger')),
+        '18:54',
+      );
+    },
+  );
+
   test('busy reconciliation lease performs no model call', () async {
     await snapshots.upsert(
       const TrackerSnapshot(
@@ -947,12 +1029,15 @@ ${jsonEncode({
       addTearDown(endpoint.close);
 
       expect(
-        (await service.reconcile(
-          sessionId: 'session',
-          settings: const PipelineSettings(),
-          ledgerBlocks: _ledgerBlocks,
-          config: _config(endpoint.url),
-          plan: plan,
+        (await HttpOverrides.runWithHttpOverrides(
+          () => service.reconcile(
+            sessionId: 'session',
+            settings: const PipelineSettings(),
+            ledgerBlocks: _ledgerBlocks,
+            config: _config(endpoint.url),
+            plan: plan,
+          ),
+          _LoopbackHttpOverrides(),
         )).status,
         'ok',
       );
@@ -965,12 +1050,15 @@ ${jsonEncode({
       );
       await _seedRecoverableReplacementState(db, oldHead);
 
-      final replacement = await service.replaceLatestReconciliation(
-        sessionId: 'session',
-        expectedRunId: oldHead.id,
-        settings: const PipelineSettings(),
-        ledgerBlocks: _ledgerBlocks,
-        config: _config(endpoint.url),
+      final replacement = await HttpOverrides.runWithHttpOverrides(
+        () => service.replaceLatestReconciliation(
+          sessionId: 'session',
+          expectedRunId: oldHead.id,
+          settings: const PipelineSettings(),
+          ledgerBlocks: _ledgerBlocks,
+          config: _config(endpoint.url),
+        ),
+        _LoopbackHttpOverrides(),
       );
 
       expect(replacement.status, 'ok');
@@ -1030,22 +1118,28 @@ ${jsonEncode({
     );
     final endpoint = await _serveTwice(_reconciliationResponse);
     addTearDown(endpoint.close);
-    await service.reconcile(
-      sessionId: 'session',
-      settings: const PipelineSettings(),
-      ledgerBlocks: _ledgerBlocks,
-      config: _config(endpoint.url),
-      plan: plan,
+    await HttpOverrides.runWithHttpOverrides(
+      () => service.reconcile(
+        sessionId: 'session',
+        settings: const PipelineSettings(),
+        ledgerBlocks: _ledgerBlocks,
+        config: _config(endpoint.url),
+        plan: plan,
+      ),
+      _LoopbackHttpOverrides(),
     );
     final oldHead = (await reconciliationRuns.readSession('session')).single;
     await _seedRecoverableReplacementState(db, oldHead);
 
-    final replacement = await service.replaceLatestReconciliation(
-      sessionId: 'session',
-      expectedRunId: oldHead.id,
-      settings: const PipelineSettings(),
-      ledgerBlocks: _ledgerBlocks,
-      config: _config(endpoint.url),
+    final replacement = await HttpOverrides.runWithHttpOverrides(
+      () => service.replaceLatestReconciliation(
+        sessionId: 'session',
+        expectedRunId: oldHead.id,
+        settings: const PipelineSettings(),
+        ledgerBlocks: _ledgerBlocks,
+        config: _config(endpoint.url),
+      ),
+      _LoopbackHttpOverrides(),
     );
 
     expect(replacement.status, 'ok');
@@ -1481,6 +1575,276 @@ ${jsonEncode({
     expect(userTurn, isNot(contains('вчерашнюю ночь')));
     expect(prompt, contains('There is no five-minute cap'));
   });
+
+  test(
+    'latest new swipe uses the committed predecessor and saves its own snapshot',
+    () async {
+      final session = (await chats.getById('session'))!;
+      final previous = assistant.copyWith(swipes: [assistant.content]);
+      const tip = ChatMessage(
+        id: 'a2',
+        role: 'assistant',
+        content: 'The alternative reply.',
+        swipeId: 1,
+        swipes: ['The original reply.', 'The alternative reply.'],
+        agentSwipes: [
+          AgentSwipe(content: 'The alternative reply.', kind: 'final'),
+        ],
+      );
+      await chats.put(
+        session.copyWith(
+          messages: [
+            session.messages.first,
+            previous,
+            const ChatMessage(
+              id: 'u2',
+              role: 'user',
+              content: 'Show another path.',
+            ),
+            tip,
+          ],
+        ),
+      );
+      Future<void> snapshot(
+        String id,
+        String location, {
+        required bool committed,
+      }) => snapshots.upsertTrackers(
+        sessionId: 'session',
+        messageId: id,
+        swipeId: 0,
+        agentSwipeId: 0,
+        trackers: [
+          Tracker(
+            sessionId: 'session',
+            name: 'world:location',
+            value: location,
+            scope: 'ledger',
+          ),
+        ],
+        committed: committed,
+      );
+      await snapshot(tip.id, 'sibling-only-location', committed: false);
+      await trackers.upsertValue(
+        'session',
+        'canon_override:world:weather',
+        'manual-weather',
+        scope: 'ledger',
+      );
+      final endpoint = await _serveSequence([_repairResponse]);
+      addTearDown(endpoint.close);
+      Future<LedgerRunResult> runSwipe() => service.run(
+        sessionId: 'session',
+        messageId: tip.id,
+        swipeId: 1,
+        agentSwipeId: 0,
+        finalAssistantText: tip.content,
+        recentHistoryText: 'STALE-CALLER-HISTORY',
+        settings: const PipelineSettings(),
+        ledgerBlocks: _ledgerBlocks,
+        config: _config(endpoint.url),
+        isRegeneration: true,
+      );
+      expect(await runSwipe(), LedgerRunResult.historicalTurnUnavailable);
+      expect(endpoint.bodies(), isEmpty);
+      await snapshot(previous.id, 'prior-anchor-location', committed: true);
+      expect(
+        (await HttpOverrides.runWithHttpOverrides(
+          runSwipe,
+          _LoopbackHttpOverrides(),
+        )).status,
+        'ok',
+      );
+      expect(endpoint.bodies().single, contains('prior-anchor-location'));
+      expect(endpoint.bodies().single, contains('Show another path.'));
+      expect(endpoint.bodies().single, contains('manual-weather'));
+      expect(endpoint.bodies().single, isNot(contains('STALE-CALLER-HISTORY')));
+      expect(
+        endpoint.bodies().single,
+        isNot(contains('sibling-only-location')),
+      );
+      final own = await snapshots.getByAnchor(
+        sessionId: 'session',
+        messageId: tip.id,
+        swipeId: 1,
+        agentSwipeId: 0,
+      );
+      expect(own?.committed, isFalse);
+      expect(own?.trackers.any((t) => t.name == 'world:weather'), isFalse);
+      expect(
+        own?.trackers.singleWhere((t) => t.name == 'world:location').value,
+        'courtyard',
+      );
+      await snapshot(tip.id, 'sibling-only-location', committed: true);
+      expect(await runSwipe(), LedgerRunResult.historicalTurnUnavailable);
+      expect(endpoint.bodies(), hasLength(1));
+
+      // The opening greeting has a swipe but never went through Ledger.
+      const greeting = ChatMessage(
+        id: 'greeting',
+        role: 'assistant',
+        content: 'Welcome.',
+        greetingIndex: 0,
+        swipes: ['Welcome.'],
+      );
+      final firstReply = tip.copyWith(id: 'first-reply');
+      await chats.put(
+        session.copyWith(
+          messages: [greeting, session.messages.first, firstReply],
+        ),
+      );
+      final result = await HttpOverrides.runWithHttpOverrides(
+        () => service.run(
+          sessionId: 'session',
+          messageId: firstReply.id,
+          swipeId: 1,
+          agentSwipeId: 0,
+          finalAssistantText: firstReply.content,
+          recentHistoryText: '',
+          settings: const PipelineSettings(),
+          ledgerBlocks: _ledgerBlocks,
+          config: _config(endpoint.url),
+          isRegeneration: true,
+        ),
+        _LoopbackHttpOverrides(),
+      );
+      expect(result.status, 'ok');
+      expect(endpoint.bodies(), hasLength(2));
+    },
+  );
+
+  test(
+    'historical endpoint replay saves only a committed historical snapshot',
+    () async {
+      final chat = (await chats.getById('session'))!;
+      const target = ChatMessage(
+        id: 'gap',
+        role: 'assistant',
+        content: 'At the courtyard.',
+      );
+      const later = ChatMessage(
+        id: 'later',
+        role: 'assistant',
+        content: 'FUTURE-REPLY',
+      );
+      const hidden = ChatMessage(
+        id: 'hidden',
+        role: 'assistant',
+        content: 'HIDDEN-REPLY',
+        isHidden: true,
+      );
+      await chats.put(
+        chat.copyWith(
+          messages: [
+            ...chat.messages,
+            hidden,
+            const ChatMessage(
+              id: 'before-gap',
+              role: 'user',
+              content: 'Enter the courtyard.',
+            ),
+            target,
+            const ChatMessage(
+              id: 'after-gap',
+              role: 'user',
+              content: 'FUTURE-USER',
+            ),
+            later,
+          ],
+        ),
+      );
+      for (final (message, value, time) in [
+        (assistant, 'historical-location', 100),
+        (hidden, 'HIDDEN-LOCATION', 110),
+        (later, 'future-location', 200),
+      ]) {
+        await snapshots.upsert(
+          TrackerSnapshot(
+            sessionId: 'session',
+            messageId: message.id,
+            swipeId: 0,
+            agentSwipeId: 0,
+            trackers: [
+              Tracker(
+                sessionId: 'session',
+                name: 'world:location',
+                value: value,
+                scope: 'ledger',
+              ),
+            ],
+            committed: true,
+            createdAt: time,
+          ),
+        );
+      }
+      await trackers.upsertValue(
+        'session',
+        'world:location',
+        'live-location',
+        scope: 'ledger',
+      );
+      final endpoint = await _serveSequence([_repairResponse]);
+      addTearDown(endpoint.close);
+      var stillDue = false;
+      var invalidateAtAttempt = false;
+      Future<LedgerRunResult> run() => HttpOverrides.runWithHttpOverrides(
+        () => service.run(
+          sessionId: 'session',
+          messageId: target.id,
+          swipeId: 0,
+          agentSwipeId: 0,
+          finalAssistantText: target.content,
+          recentHistoryText: 'FUTURE-CALLER-CONTEXT',
+          settings: const PipelineSettings(),
+          config: _config(endpoint.url),
+          ledgerBlocks: _ledgerBlocks,
+          isManualRerun: true,
+          commitSnapshot: true,
+          historicalRecoveryGuard: () => stillDue,
+          onAttemptStart: (_, _, _) {
+            if (invalidateAtAttempt) stillDue = false;
+          },
+        ),
+        _LoopbackHttpOverrides(),
+      );
+      expect(await run(), LedgerRunResult.aborted);
+      expect(endpoint.bodies(), isEmpty);
+      stillDue = true;
+      invalidateAtAttempt = true;
+      expect(await run(), LedgerRunResult.aborted);
+      expect(endpoint.bodies(), isEmpty);
+      invalidateAtAttempt = false;
+      stillDue = true;
+      expect((await run()).status, 'ok');
+      expect(endpoint.bodies().single, contains('historical-location'));
+      expect(endpoint.bodies().single, isNot(contains('FUTURE-')));
+      expect(endpoint.bodies().single, isNot(contains('HIDDEN-')));
+      expect(endpoint.bodies().single, isNot(contains('future-location')));
+      final recovered = await snapshots.getByAnchor(
+        sessionId: 'session',
+        messageId: target.id,
+        swipeId: 0,
+        agentSwipeId: 0,
+      );
+      expect(recovered?.committed, isTrue);
+      expect(
+        recovered?.trackers
+            .singleWhere((t) => t.name == 'world:location')
+            .value,
+        'courtyard',
+      );
+      expect(
+        (await snapshots.getLatestCommitted('session'))?.messageId,
+        later.id,
+      );
+      expect(
+        (await trackers.getBySessionId('session')).single.value,
+        'live-location',
+      );
+      expect(await run(), LedgerRunResult.historicalTurnUnavailable);
+      expect(endpoint.bodies(), hasLength(1));
+    },
+  );
 
   test(
     'Ledger refuses historical turns and gates manual rerun keywords',

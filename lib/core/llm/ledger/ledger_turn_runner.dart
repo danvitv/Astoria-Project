@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -15,9 +16,11 @@ import '../../models/pipeline_settings.dart';
 import '../../models/studio_config.dart';
 import '../../models/studio_ledger_export.dart';
 import '../../models/studio_regex.dart';
+import '../../models/tracker.dart';
 import '../../utils/id_generator.dart';
 import '../aux_llm_client.dart';
 import '../aux_retry_runner.dart';
+import '../canon_evidence_text.dart';
 import '../game_time.dart';
 import '../knowledge_cleanup_parser.dart';
 import '../macro_engine.dart';
@@ -56,6 +59,7 @@ class LedgerTurnRequest {
     required this.engine,
     this.isRegeneration = false,
     this.isManualRerun = false,
+    this.historicalRecoveryGuard,
     this.onAttemptStart,
   });
 
@@ -76,6 +80,7 @@ class LedgerTurnRequest {
   final StudioLedgerEngine engine;
   final bool isRegeneration;
   final bool isManualRerun;
+  final FutureOr<bool> Function()? historicalRecoveryGuard;
   final LedgerAttemptCallback? onAttemptStart;
 }
 
@@ -174,10 +179,11 @@ class LedgerTurnRunner {
 
       final session = await _canonAuthority.chatRepo.getById(request.sessionId);
       final history = session?.messages;
-      if (request.isRegeneration ||
-          (history != null &&
-              history.isNotEmpty &&
-              history.last.id != request.messageId)) {
+      final recoverEndpoint = request.historicalRecoveryGuard != null;
+      if (!recoverEndpoint &&
+          history != null &&
+          history.isNotEmpty &&
+          history.last.id != request.messageId) {
         // Ordinary turn generation has no verified predecessor-state loader
         // or safe historical committer. Reconciliation has its own path.
         return LedgerRunResult.historicalTurnUnavailable;
@@ -185,10 +191,110 @@ class LedgerTurnRunner {
       if (history == null ||
           history.isEmpty ||
           history.where((message) => message.id == request.messageId).length !=
-              1 ||
-          history.last.swipeId != request.swipeId ||
-          history.last.agentSwipeId != request.agentSwipeId) {
+              1) {
         return LedgerRunResult.aborted;
+      }
+
+      final swipeRerun = request.isRegeneration;
+      final historicalBase = swipeRerun || recoverEndpoint;
+      final targetIndex = history.indexWhere((m) => m.id == request.messageId);
+      final targetMessage = history[targetIndex];
+      if (targetMessage.swipeId != request.swipeId ||
+          targetMessage.agentSwipeId != request.agentSwipeId) {
+        return LedgerRunResult.aborted;
+      }
+      final prefix = historicalBase
+          ? history.sublist(0, targetIndex)
+          : const <ChatMessage>[];
+      final historyStamp = historicalBase
+          ? _swipeHistoryStamp(history.take(targetIndex + 1))
+          : null;
+      final controls = swipeRerun
+          ? await _canonAuthority.trackerRepo.getLiveCanonControls(
+              request.sessionId,
+            )
+          : const <Tracker>[];
+      final controlStamp = _controlStamp(controls);
+      bool matchesTarget(ChatMessage? tip) =>
+          tip?.id == request.messageId &&
+          tip?.swipeId == request.swipeId &&
+          tip?.agentSwipeId == request.agentSwipeId &&
+          tip?.content == request.finalAssistantText;
+
+      if (recoverEndpoint &&
+          (!request.isManualRerun ||
+              !request.commitSnapshot ||
+              swipeRerun ||
+              targetIndex == history.length - 1 ||
+              targetMessage.role != 'assistant' ||
+              targetMessage.isHidden ||
+              targetMessage.isError ||
+              targetMessage.isTyping ||
+              !matchesTarget(targetMessage))) {
+        return LedgerRunResult.historicalTurnUnavailable;
+      }
+
+      Future<bool> hasHistoricalBasis() async {
+        if (!historicalBase) return true;
+        final snapshots = _canonAuthority.snapshotRepo;
+        if (recoverEndpoint &&
+            await snapshots.getByAnchor(
+                  sessionId: request.sessionId,
+                  messageId: request.messageId,
+                  swipeId: request.swipeId,
+                  agentSwipeId: request.agentSwipeId,
+                ) !=
+                null) {
+          return false;
+        }
+        if (!recoverEndpoint &&
+            await snapshots.hasCommittedForMessage(
+              request.sessionId,
+              request.messageId,
+            )) {
+          return false;
+        }
+        final previous = prefix.reversed
+            .where(
+              (message) =>
+                  message.role == 'assistant' &&
+                  !message.isTyping &&
+                  !message.isHidden &&
+                  !message.isError,
+            )
+            .firstOrNull;
+        if (previous == null) return !recoverEndpoint;
+        final snapshot = await snapshots.getByAnchor(
+          sessionId: request.sessionId,
+          messageId: previous.id,
+          swipeId: previous.swipeId,
+          agentSwipeId: previous.agentSwipeId,
+        );
+        // The opening greeting has no Ledger turn; other assistant messages
+        // require their exact selected snapshot, including older imports.
+        return snapshot?.committed == true ||
+            (!recoverEndpoint &&
+                snapshot == null &&
+                previous == prefix.first &&
+                previous.greetingIndex != null);
+      }
+
+      if (recoverEndpoint && !await hasHistoricalBasis()) {
+        return LedgerRunResult.historicalTurnUnavailable;
+      }
+
+      if (swipeRerun &&
+          (request.isManualRerun ||
+              request.commitSnapshot ||
+              history.last.role != 'assistant' ||
+              history.last.isError ||
+              history.last.isHidden ||
+              history.last.isTyping ||
+              request.swipeId <= 0 ||
+              request.swipeId != history.last.swipes.length - 1 ||
+              !matchesTarget(history.last) ||
+              !await hasHistoricalBasis())) {
+        return LedgerRunResult.historicalTurnUnavailable;
       }
 
       Future<bool> isTurnCurrent() async {
@@ -201,22 +307,73 @@ class LedgerTurnRunner {
           request.sessionId,
         );
         final tip = current?.messages.lastOrNull;
+        if (recoverEndpoint) {
+          final messages = current?.messages;
+          return messages != null &&
+              messages.length > targetIndex + 1 &&
+              _swipeHistoryStamp(messages.take(targetIndex + 1)) ==
+                  historyStamp &&
+              await hasHistoricalBasis() &&
+              await request.historicalRecoveryGuard!();
+        }
+        if (swipeRerun) {
+          final messages = current?.messages;
+          return matchesTarget(tip) &&
+              messages != null &&
+              _swipeHistoryStamp(messages) == historyStamp &&
+              _controlStamp(
+                    await _canonAuthority.trackerRepo.getLiveCanonControls(
+                      request.sessionId,
+                    ),
+                  ) ==
+                  controlStamp &&
+              await hasHistoricalBasis();
+        }
         return tip?.id == request.messageId &&
             tip?.swipeId == request.swipeId &&
             tip?.agentSwipeId == request.agentSwipeId;
       }
 
       // ── 2. Load prompt base (committed canon + live manual overrides) ────
-      final canon = await _canonAuthority.load(request.sessionId);
-      final promptTrackers = _canonAuthority.projectPromptTrackers(
-        canon.context,
+      final canon = historicalBase
+          ? await _canonAuthority.loadSwipePredecessor(
+              request.sessionId,
+              request.messageId,
+            )
+          : await _canonAuthority.load(request.sessionId);
+      final baseTrackers = _canonAuthority.projectPromptTrackers(canon.context);
+      final promptTrackers = swipeRerun
+          ? _withSwipeOverrides(baseTrackers, controls)
+          : baseTrackers;
+      final predecessorCard = canon.context.character;
+      final callerMacros = request.macroCtx;
+      final macroCtx = historicalBase && callerMacros != null
+          ? MacroContext(
+              charName: predecessorCard.name,
+              charDescription: predecessorCard.description,
+              charScenario: predecessorCard.scenario,
+              charPersonality: predecessorCard.personality,
+              charMesExample: predecessorCard.mesExample,
+              macroName: predecessorCard.macroName,
+              userName: callerMacros.userName,
+              charId: callerMacros.charId,
+              sessionId: callerMacros.sessionId,
+            )
+          : callerMacros;
+      final recentEntries = await _loadMemoryEntries(
+        request,
+        recoverEndpoint ? history.sublist(0, targetIndex + 1) : history,
       );
-      final recentEntries = await _loadMemoryEntries(request, history);
-      final entityAliases = await _knowledgeFactRepo.getEntityAliases(
-        request.sessionId,
-      );
-      final entityIdentityRegistry = await _knowledgeFactRepo
-          .getEntityIdentityRegistry(request.sessionId);
+      // Legacy ordinary cleanup can rename older facts without a before-image.
+      // Do not feed those potentially sibling-dependent names into a new swipe.
+      final entityAliases = historicalBase
+          ? const <String, String>{}
+          : await _knowledgeFactRepo.getEntityAliases(request.sessionId);
+      final entityIdentityRegistry = historicalBase
+          ? const <String, String>{}
+          : await _knowledgeFactRepo.getEntityIdentityRegistry(
+              request.sessionId,
+            );
 
       if (token.isCancelled ||
           await _canonAuthority.passesCurrentnessGuard(
@@ -230,13 +387,23 @@ class LedgerTurnRunner {
       }
 
       // ── 3. Build prompt ─────────────────────────────────────────────────
-      final gameClockHistory = await _canonAuthority.loadRecentGameClock(
-        request.sessionId,
-      );
-      final currentUserText = await _canonAuthority.loadCurrentUserTurn(
-        request.sessionId,
-        request.messageId,
-      );
+      final gameClockHistory = historicalBase
+          ? LedgerCanonAuthority.recentActiveGameClock(
+              prefix,
+              await _canonAuthority.snapshotRepo.getBySessionId(
+                request.sessionId,
+              ),
+            )
+          : await _canonAuthority.loadRecentGameClock(request.sessionId);
+      final currentUserText = historicalBase
+          ? LedgerCanonAuthority.currentUserTurnBefore(prefix)
+          : await _canonAuthority.loadCurrentUserTurn(
+              request.sessionId,
+              request.messageId,
+            );
+      final recentHistoryText = historicalBase
+          ? _recentSwipeHistory(prefix)
+          : request.recentHistoryText;
       if (token.isCancelled ||
           !await _canonAuthority.isStillCurrent(request.sessionId, canon) ||
           !await isTurnCurrent()) {
@@ -245,23 +412,23 @@ class LedgerTurnRunner {
       final rawPrompt = _promptFactory.buildLedgerPrompt(
         finalAssistantText: request.finalAssistantText,
         currentUserText: currentUserText,
-        recentHistoryText: request.recentHistoryText,
+        recentHistoryText: recentHistoryText,
         currentTrackers: promptTrackers,
         recentMemoryEntries: recentEntries,
         ledgerBlocks: request.ledgerBlocks,
-        macroCtx: request.macroCtx,
-        character: canon.source,
+        macroCtx: macroCtx,
+        character: historicalBase ? canon.context.character : canon.source,
         entityAliases: entityAliases,
         engine: request.engine,
         gameClockHistory: gameClockHistory,
       );
-      final prompt = request.macroCtx == null
+      final prompt = macroCtx == null
           ? rawPrompt
           : applyStudioRegexesToText(
               text: rawPrompt,
               stage: 'ledger',
               entries: _readStudioRegexes(),
-              macroContext: request.macroCtx!,
+              macroContext: macroCtx,
             );
 
       debugPrint(
@@ -298,6 +465,7 @@ class LedgerTurnRunner {
         omitReasoning: request.config.omitReasoning,
         omitReasoningEffort: request.config.omitReasoningEffort,
         requireVisibleText: true,
+        checkCurrentOnFirstAttempt: recoverEndpoint,
         isRetryCurrent: () async {
           try {
             await _canonAuthority.throwIfCommitStale(
@@ -431,7 +599,7 @@ class LedgerTurnRunner {
           effectiveResponse,
           systemPrompt: const LedgerPresetPromptResolver().resolveOutputRepair(
             blocks: request.ledgerBlocks,
-            macroCtx: request.macroCtx,
+            macroCtx: macroCtx,
           ),
         );
         totalPromptChars += repairPrompt.length;
@@ -446,7 +614,14 @@ class LedgerTurnRunner {
           reasoningEffort: request.config.reasoningEffort,
           omitReasoning: request.config.omitReasoning,
           omitReasoningEffort: request.config.omitReasoningEffort,
-          isRetryCurrent: isTurnCurrent,
+          checkCurrentOnFirstAttempt: recoverEndpoint,
+          isRetryCurrent: () async =>
+              await isTurnCurrent() &&
+              (!historicalBase ||
+                  await _canonAuthority.isStillCurrent(
+                    request.sessionId,
+                    canon,
+                  )),
           onAttemptStart: (attempt, maxAttempts) => request.onAttemptStart
               ?.call(LedgerAttemptPhase.parserRepair, attempt, maxAttempts),
           captureContext: LlmCaptureContext(
@@ -576,8 +751,7 @@ class LedgerTurnRunner {
       // tracker patch so an obsolete swipe can never rename live facts.
       final cleanupOps = const KnowledgeCleanupParser().parse(
         output: effectiveResponse,
-        reviewText:
-            '${request.recentHistoryText}\n${request.finalAssistantText}',
+        reviewText: '$recentHistoryText\n${request.finalAssistantText}',
         entityKeys: entityAliases.keys.toSet(),
       );
       final facts = export.knowledgeFacts
@@ -621,8 +795,10 @@ class LedgerTurnRunner {
           currentUserText: currentUserText,
           canon: canon,
           promptTrackers: promptTrackers,
+          persistenceBase: swipeRerun ? baseTrackers : null,
+          recoverEndpoint: recoverEndpoint,
           export: export,
-          cleanupOps: cleanupOps,
+          cleanupOps: historicalBase ? const [] : cleanupOps,
           facts: facts,
           token: token,
           isStillCurrent: isTurnCurrent,
@@ -678,6 +854,75 @@ class LedgerTurnRunner {
     }
   }
 
+  static String _swipeHistoryStamp(Iterable<ChatMessage> messages) =>
+      jsonEncode([
+        for (final message in messages)
+          [
+            message.id,
+            message.role,
+            message.content,
+            message.swipeId,
+            message.agentSwipeId,
+            message.isHidden,
+            message.isTyping,
+            message.isError,
+            message.time,
+            message.personaId,
+            message.personaName,
+            message.imageHidden,
+            message.swipes.length,
+          ],
+      ]);
+
+  static String _controlStamp(List<Tracker> controls) => jsonEncode([
+    for (final control in [
+      ...controls,
+    ]..sort((a, b) => a.name.compareTo(b.name)))
+      [control.name, control.value],
+  ]);
+
+  static List<Tracker> _withSwipeOverrides(
+    List<Tracker> base,
+    List<Tracker> controls,
+  ) {
+    const prefix = 'canon_override:';
+    return <String, Tracker>{
+      for (final tracker in base) tracker.name: tracker,
+      for (final control in controls)
+        if (control.name.startsWith(prefix) &&
+            control.name.length > prefix.length)
+          control.name.substring(prefix.length): Tracker(
+            sessionId: control.sessionId,
+            name: control.name.substring(prefix.length),
+            value: control.value,
+            scope: 'ledger',
+          ),
+    }.values.toList();
+  }
+
+  static String _recentSwipeHistory(List<ChatMessage> prefix) => prefix.reversed
+      .where(
+        (message) =>
+            !message.isHidden &&
+            !message.isTyping &&
+            !message.isError &&
+            (message.role == 'user' || message.role == 'assistant') &&
+            message.content.trim().isNotEmpty,
+      )
+      .take(10)
+      .toList()
+      .reversed
+      .map((message) {
+        final role = message.role == 'assistant' ? 'Assistant' : 'User';
+        final text = CanonEvidenceText.forMessage(
+          message.role,
+          message.content,
+        ).trim();
+        return text.isEmpty ? '' : '$role: $text';
+      })
+      .where((line) => line.isNotEmpty)
+      .join('\n');
+
   Future<List<MemoryEntry>> _loadMemoryEntries(
     LedgerTurnRequest request,
     List<ChatMessage> history,
@@ -698,7 +943,9 @@ class LedgerTurnRunner {
     return active
         .where(
           (entry) =>
-              (!request.isManualRerun && !inherited(entry)) ||
+              (!request.isManualRerun &&
+                  !request.isRegeneration &&
+                  !inherited(entry)) ||
               MemoryEntryRevisions.verifiesStoryAt(entry, prefix),
         )
         .take(20)

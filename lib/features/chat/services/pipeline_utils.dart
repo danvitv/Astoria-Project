@@ -2,6 +2,32 @@ import '../../../core/models/agent_operation_record.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/llm/prompt_builder.dart' show PromptPayload;
 import '../../../core/llm/canon_evidence_text.dart';
+import '../chat_state.dart';
+
+/// The writer marks the target only when it writes the regeneration result.
+/// After commit, also require the active tip to differ from the saved reply:
+/// rollback, passive selection and older-turn work cannot confer this proof.
+bool isFreshStudioRegeneration({
+  required ChatState result,
+  required ChatMessage? previous,
+  required String targetId,
+}) {
+  final tip = result.session?.messages.lastOrNull;
+  return result.error == null &&
+      result.regenTargetId == targetId &&
+      previous != null &&
+      previous.id == targetId &&
+      previous.role == 'assistant' &&
+      tip != null &&
+      tip.id == targetId &&
+      tip.role == 'assistant' &&
+      !tip.isError &&
+      !tip.isTyping &&
+      tip.content.trim().isNotEmpty &&
+      tip.swipes.length ==
+          (previous.swipes.isEmpty ? 2 : previous.swipes.length + 1) &&
+      tip.swipeId == tip.swipes.length - 1;
+}
 
 /// Extracts recent conversation as plain text for auxiliary prompt analysis.
 /// Format: "Role: content" per line, last [maxMessages] messages.

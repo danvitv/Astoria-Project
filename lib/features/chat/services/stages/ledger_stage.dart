@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/llm/aux_llm_client.dart' show AuxApiConfig;
 import '../../../../core/llm/game_time.dart';
+import '../../../../core/llm/prompt/ledger_tracker_loader.dart';
 import '../../../../core/llm/ledger/ledger_turn_runner.dart';
 import '../../../../core/llm/macro_engine.dart';
 import '../../../../core/llm/studio_ledger_service.dart';
@@ -73,9 +74,12 @@ class LedgerStage {
     StudioTurnConfigSnapshot? studioTurnConfig,
   }) async {
     if (!ctx.ref.mounted) return;
-    // The turn runner cannot rebuild or safely commit historical canon. Stop
-    // before stamping the current clock or triggering normal reconciliation.
-    if (isRegeneration || messages.lastOrNull?.id != targetMessage.id) return;
+    // Regeneration is dispatched only by the successful generation pipeline.
+    // Older turns and manual reruns cannot enter that path.
+    if ((isManualRerun && isRegeneration) ||
+        messages.lastOrNull?.id != targetMessage.id) {
+      return;
+    }
 
     final statusOwner = ctx.ref.read(postGenStatusProvider.notifier);
     PostGenStatusState? ownedRunningStatus;
@@ -117,7 +121,12 @@ class LedgerStage {
 
     final isCurrent = isManualRerun
         ? () => ctx.ref.mounted
-        : () => ctx.ref.mounted && ctx.abortHandler.isCurrentGen(genId);
+        : () =>
+              ctx.ref.mounted &&
+              ctx.abortHandler.isCurrentGen(genId) &&
+              (!isRegeneration ||
+                  (cancelToken?.isCancelled != true &&
+                      ctx.getState().value?.session?.id == sessionId));
 
     try {
       final turnConfig =
@@ -184,19 +193,22 @@ class LedgerStage {
       if (!isCurrent() ||
           latest?.id != targetMessage.id ||
           latest?.swipeId != targetMessage.swipeId ||
-          latest?.agentSwipeId != targetMessage.agentSwipeId) {
+          latest?.agentSwipeId != targetMessage.agentSwipeId ||
+          (isRegeneration && latest?.content != finalAssistantText)) {
         return;
       }
 
       // Project the seeded opening clock immediately. The Ledger call may be
       // delayed by reconciliation or fail; a valid seed is still the current
       // story time until Ledger advances it.
-      await _syncGameTimeToMessage(
-        sessionId: sessionId,
-        targetMessage: targetMessage,
-        isCurrent: isCurrent,
-      );
-      if (!isCurrent()) return;
+      if (!isRegeneration) {
+        await _syncGameTimeToMessage(
+          sessionId: sessionId,
+          targetMessage: targetMessage,
+          isCurrent: isCurrent,
+        );
+        if (!isCurrent()) return;
+      }
 
       // Always resolve the dedicated Ledger slot from the immutable turn
       // snapshot. A cleaner config must never override an explicit Ledger slot.
@@ -363,6 +375,7 @@ class LedgerStage {
         macroCtx: ledgerMacroCtx,
         engine: StudioLedgerEngine.currentReconciled,
         isManualRerun: isManualRerun,
+        isRegeneration: isRegeneration,
         operationIdentity: 'automatic:$genId',
         onAttemptStart: (phase, attempt, maxAttempts) {
           if (!ctx.ref.mounted || !isCurrent()) return;
@@ -439,11 +452,14 @@ class LedgerStage {
         'error=${result.error ?? "none"}',
       );
 
-      await _syncGameTimeToMessage(
-        sessionId: sessionId,
-        targetMessage: targetMessage,
-        isCurrent: isCurrent,
-      );
+      if (result.status == 'ok') {
+        await _syncGameTimeToMessage(
+          sessionId: sessionId,
+          targetMessage: targetMessage,
+          isCurrent: isCurrent,
+          requireExactSnapshot: true,
+        );
+      }
     } catch (e) {
       debugPrint(
         '[StudioLedger] pipeline trigger failed session=$sessionId: $e',
@@ -512,11 +528,23 @@ class LedgerStage {
     required String sessionId,
     required ChatMessage targetMessage,
     required bool Function() isCurrent,
+    bool requireExactSnapshot = false,
   }) async {
     try {
-      final trackers = await ctx.ref
-          .read(trackerRepoProvider)
-          .getBySessionAndScope(sessionId, 'ledger');
+      final trackers = requireExactSnapshot
+          ? (await ctx.ref
+                    .read(trackerSnapshotRepoProvider)
+                    .getByAnchor(
+                      sessionId: sessionId,
+                      messageId: targetMessage.id,
+                      swipeId: targetMessage.swipeId,
+                      agentSwipeId: targetMessage.agentSwipeId,
+                    ))
+                ?.trackers
+          : await LedgerTrackerLoader(
+              ctx.ref,
+            ).loadEffectiveLedgerTrackers(sessionId);
+      if (trackers == null) return;
       final display = GameTimeState.fromTrackers(trackers).format();
       if (display == null) return;
       if (!isCurrent()) return;
@@ -532,7 +560,9 @@ class LedgerStage {
                   tip == null ||
                   tip.id != targetMessage.id ||
                   tip.swipeId != targetMessage.swipeId ||
-                  tip.agentSwipeId != targetMessage.agentSwipeId) {
+                  tip.agentSwipeId != targetMessage.agentSwipeId ||
+                  (requireExactSnapshot &&
+                      tip.content != targetMessage.content)) {
                 return null;
               }
               return session.copyWith(
@@ -548,7 +578,7 @@ class LedgerStage {
               );
             },
           );
-      if (updated == null) return;
+      if (updated == null || !isCurrent()) return;
       ChatSessionService.updateCache(updated);
       final liveState = ctx.getState().value;
       if (liveState == null || liveState.session?.id != updated.id) return;

@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../db/repositories/ledger_raw_tracker_state_reader.dart';
 import '../../state/db_provider.dart';
 import '../../models/ledger_raw_tracker_state.dart';
 import '../../models/tracker.dart';
@@ -23,28 +24,10 @@ class LedgerTrackerLoader {
   /// Snapshot-first raw state for fencing. Manual controls intentionally remain
   /// separate so the pure resolver, rather than this compatibility adapter,
   /// decides their precedence.
-  Future<LedgerRawTrackerState> loadRawLedgerState(String sessionId) async {
-    final trackerRepo = _ref.read(trackerRepoProvider);
-    final snapshot = await _ref
-        .read(trackerSnapshotRepoProvider)
-        .getLatestCommitted(sessionId);
-    final liveLedger = await trackerRepo.getBySessionAndScope(
-      sessionId,
-      'ledger',
-    );
-    return LedgerRawTrackerState(
-      committedTrackers:
-          snapshot?.trackers
-              .where((tracker) => tracker.scope == 'ledger')
-              .toList(growable: false) ??
-          const [],
-      manualControls: liveLedger
-          .where(
-            (tracker) =>
-                tracker.name.startsWith('canon_override:') ||
-                tracker.name.startsWith('canon_lock:'),
-          )
-          .toList(growable: false),
+  Future<LedgerRawTrackerState> loadRawLedgerState(String sessionId) {
+    final db = _ref.read(appDbProvider);
+    return db.transaction(
+      () => LedgerRawTrackerStateReader(db).read(sessionId),
     );
   }
 

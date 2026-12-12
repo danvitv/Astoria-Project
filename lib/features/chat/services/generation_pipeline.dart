@@ -26,6 +26,7 @@ import 'stages/regen_resolver.dart';
 import 'stages/stage_context.dart';
 import 'continuation_message_merger.dart';
 import 'generation_result_committer.dart';
+import 'pipeline_utils.dart' show isFreshStudioRegeneration;
 import '../state/continue_failure_provider.dart';
 
 // Re-export for backward compatibility (tracker_memory_recovery_service,
@@ -298,6 +299,13 @@ class GenerationPipeline {
           regenMsg != null &&
           !regenMsg.isError &&
           !regenMsg.isTyping;
+      final freshLedgerSwipe =
+          regenTargetId != null &&
+          isFreshStudioRegeneration(
+            result: result,
+            previous: (saveSession ?? session).messages.lastOrNull,
+            targetId: regenTargetId,
+          );
       final regenOutcome = await _regenResolver.resolve(
         result: result,
         regenTargetId: regenTargetId,
@@ -326,6 +334,7 @@ class GenerationPipeline {
             notifService: notifService,
             completedMessageId: completedMessageId,
             isRegeneration: true,
+            freshLedgerSwipe: freshLedgerSwipe,
             studioTurnConfig: studioTurnConfig,
           );
           // Post-gen finished — clear isPostGenRunning (unless a newer

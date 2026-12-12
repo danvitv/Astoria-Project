@@ -18,6 +18,7 @@ class GameTimeState {
   static const String timeKey = 'world:time';
   static const String dateKey = 'world:date';
   static const String dayKey = 'world:day';
+  static const trackerKeys = {timeKey, dateKey, dayKey};
 
   /// `HH:MM` in-game time of day, or null when the ledger has none yet.
   final String? time;

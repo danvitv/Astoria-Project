@@ -112,6 +112,7 @@ final class ReconcilerEvidenceView {
     required this.missingLedgerTarget,
     required this.regenerationTarget,
     this.reconciliationDue = false,
+    this.canRecoverMissingLedger = true,
   });
 
   final ReconciliationRunIntegrity integrity;
@@ -120,6 +121,7 @@ final class ReconcilerEvidenceView {
   final ChatMessage? missingLedgerTarget;
   final ReconciliationCommitSummary? regenerationTarget;
   final bool reconciliationDue;
+  final bool canRecoverMissingLedger;
 }
 
 class ReconcilerViewService {
@@ -218,6 +220,8 @@ class ReconcilerViewService {
           ? null
           : endpoint,
       reconciliationDue: endpoint != null,
+      canRecoverMissingLedger:
+          endpointSnapshot == null || endpoint?.id == transcript.lastOrNull?.id,
       regenerationTarget: !hasEffect
           ? null
           : (

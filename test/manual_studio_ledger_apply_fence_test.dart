@@ -251,6 +251,8 @@ void main() {
       trackerRepo.beforeDiagnostic = () async {
         diagnostics++;
       };
+      final execute = Completer<LedgerRunResult>();
+      executor.action = () => execute.future;
 
       final future = invoke(_Operation.recoverMissing);
       expect(gate.tryApply('session'), isNull);
@@ -259,11 +261,15 @@ void main() {
       expectApplyAvailable('other');
       releaseRead.complete();
 
-      // The due endpoint precedes the trigger: a historical turn cannot replay.
+      await executor.started.future;
+      expect(gate.tryApply('session'), isNull);
+      expectApplyAvailable('other');
+      execute.complete(const LedgerRunResult(status: 'ok', opsApplied: 2));
+
       final result = await future;
       expect(result.target.id, endpoint.id);
-      expect(result.result, LedgerRunResult.historicalTurnUnavailable);
-      expect(executor.calls, 0);
+      expect(result.result.status, 'ok');
+      expect(executor.calls, 1);
       expect(diagnostics, 0);
       expectApplyAvailable('session');
     },
@@ -405,6 +411,7 @@ class _Executor implements StudioLedgerExecutor {
     required MacroContext macroCtx,
     required FutureOr<bool> Function() isStillCurrent,
     required StudioLedgerEngine engine,
+    FutureOr<bool> Function()? historicalRecoveryGuard,
   }) => _execute();
 
   @override

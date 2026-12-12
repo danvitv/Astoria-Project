@@ -216,6 +216,9 @@ class EffectiveCanonReadRepository {
           content: raw['content'] as String,
           swipeId: swipeId as int? ?? 0,
           agentSwipeId: agentSwipeId as int? ?? 0,
+          isHidden: raw['isHidden'] == true,
+          isError: raw['isError'] == true,
+          isTyping: raw['isTyping'] == true,
         ),
       );
     }

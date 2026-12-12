@@ -147,6 +147,7 @@ class PostGenCoordinator {
     required GenerationNotificationService notifService,
     required String completedMessageId,
     bool isRegeneration = false,
+    bool freshLedgerSwipe = false,
     ChatSession? committedSend,
     StudioTurnConfigSnapshot? studioTurnConfig,
   }) async {
@@ -241,6 +242,7 @@ class PostGenCoordinator {
       messages: result.session!.messages,
       genId: genId,
       isRegeneration: isRegeneration,
+      freshLedgerSwipe: freshLedgerSwipe,
       promptPayload: result.promptPayload,
       mainModelContextSnapshot: result.mainModelContextSnapshot,
       character: character,

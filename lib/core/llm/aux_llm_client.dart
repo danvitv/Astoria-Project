@@ -223,6 +223,7 @@ class AuxLlmClient {
     FutureOr<void> Function(int attempt, int maxAttempts)? onAttemptStart,
     bool requireVisibleText = false,
     FutureOr<bool> Function()? isRetryCurrent,
+    bool checkCurrentOnFirstAttempt = false,
     Future<void> Function(void Function() dispatch)? beforeMemoryCustomDispatch,
     void Function()? onMemoryCustomDispatch,
   }) async {
@@ -252,6 +253,7 @@ class AuxLlmClient {
       cancelToken: cancelToken,
       captureContext: identifiedContext,
       isRetryCurrent: isRetryCurrent,
+      checkCurrentOnFirstAttempt: checkCurrentOnFirstAttempt,
       onAttemptStart: config.memoryCustomApi == null || onAttemptStart == null
           ? onAttemptStart
           : (attempt, maximum) async {

@@ -129,6 +129,7 @@ class CleanerStage {
     required List<ChatMessage> messages,
     required int genId,
     bool isRegeneration = false,
+    bool freshLedgerSwipe = false,
     PromptPayload? promptPayload,
     MainModelContextSnapshot? mainModelContextSnapshot,
     Character? character,
@@ -151,6 +152,7 @@ class CleanerStage {
         messages: messages,
         genId: genId,
         isRegeneration: isRegeneration,
+        freshLedgerSwipe: freshLedgerSwipe,
         promptPayload: promptPayload,
         mainModelContextSnapshot: mainModelContextSnapshot,
         character: character,
@@ -164,6 +166,7 @@ class CleanerStage {
     required List<ChatMessage> messages,
     required int genId,
     required bool isRegeneration,
+    required bool freshLedgerSwipe,
     PromptPayload? promptPayload,
     MainModelContextSnapshot? mainModelContextSnapshot,
     Character? character,
@@ -255,7 +258,8 @@ class CleanerStage {
             );
           }
         }
-        if (ctx.ref.mounted &&
+        if ((!isRegeneration || freshLedgerSwipe) &&
+            ctx.ref.mounted &&
             _ownsRun &&
             ctx.abortHandler.isCurrentGen(genId)) {
           _cleanerCancelToken = CancelToken();
@@ -349,6 +353,7 @@ class CleanerStage {
         sessionId: sessionId,
         genId: genId,
         isRegeneration: isRegeneration,
+        freshLedgerSwipe: freshLedgerSwipe,
         targetMessage: lastAssistant,
         assistantText: lastAssistant.content,
         recentMessages: recentMessages,
@@ -467,6 +472,7 @@ class CleanerStage {
     required String sessionId,
     required int genId,
     required bool isRegeneration,
+    bool freshLedgerSwipe = false,
     required ChatMessage targetMessage,
     required String assistantText,
     required List<ChatMessage> recentMessages,
@@ -954,8 +960,10 @@ class CleanerStage {
     // ran on the raw text during auto post-gen.
     // Awaited (not unawaited) so the foreground service hold acquired by
     // PostGenCoordinator stays alive until the ledger LLM call finishes.
-    if (ctx.ref.mounted && !skipPostGenOnRerun) {
-      final ledgerText = selectStudioLedgerTextAfterCleaner(
+    if (ctx.ref.mounted &&
+        !skipPostGenOnRerun &&
+        (!isRegeneration || freshLedgerSwipe)) {
+      var ledgerText = selectStudioLedgerTextAfterCleaner(
         cleanerStatus: result.status,
         wasCleaned: result.wasCleaned,
         cleanedText: result.cleanedText,
@@ -965,6 +973,29 @@ class CleanerStage {
       final ledgerTargetMessage = refreshedMessages
           ?.where((m) => m.id == targetMessage.id)
           .firstOrNull;
+
+      if (isRegeneration) {
+        // A refresh can observe a different selection. Only the generated
+        // variation or the cleaner output produced for it may reach Ledger.
+        final expectedAgentSwipeId = switch (outcome) {
+          CleanerSwipeOutcome.cleaned ||
+          CleanerSwipeOutcome.partial => targetMessage.agentSwipes.length,
+          _ => targetMessage.agentSwipeId,
+        };
+        final expectedText = switch (outcome) {
+          CleanerSwipeOutcome.cleaned => result.cleanedText,
+          CleanerSwipeOutcome.partial => _lastStreamedText,
+          _ => assistantText,
+        };
+        if (!abortCheck() ||
+            ledgerTargetMessage == null ||
+            ledgerTargetMessage.swipeId != targetMessage.swipeId ||
+            ledgerTargetMessage.agentSwipeId != expectedAgentSwipeId ||
+            ledgerTargetMessage.content != expectedText) {
+          return;
+        }
+        ledgerText = ledgerTargetMessage.content;
+      }
 
       await ledger.run(
         sessionId: sessionId,

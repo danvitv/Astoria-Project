@@ -161,6 +161,7 @@ void main() {
 
     expect(outcome.result.status, 'ok');
     expect(ledger.runCalls, 1);
+    expect(ledger.lastUsedHistoricalRecovery, isFalse);
     expect(ledger.lastTurnConfig?.pipelineSettings, isNot(same(pipeline)));
     expect(ledger.lastConfig?.endpoint, 'https://snapshot.example');
     expect(ledger.lastConfig?.model, 'snapshot-model');
@@ -254,18 +255,69 @@ void main() {
     expect(ledger.reconcileCalls, 0);
   });
 
-  test('missing Ledger recovery refuses the historical due endpoint', () async {
-    final messages = reconciliationMessages();
-    await putSession('session', messages: messages);
+  test(
+    'missing Ledger recovery repairs only the historical due endpoint',
+    () async {
+      final messages = reconciliationMessages();
+      await putSession('session', messages: messages);
+      final endpoint = messages[10];
+      ledger.commitRecoveredSnapshot = (target) => commit('session', target, 1);
+      final service = createService();
 
-    final outcome = await createService().rerunMissingForReconciliation(
-      'session',
-    );
+      final outcome = await service.rerunMissingForReconciliation(
+        'session',
+        expectedEndpoint: endpoint,
+      );
 
-    expect(outcome.target.id, 'a6');
-    expect(outcome.result, LedgerRunResult.historicalTurnUnavailable);
-    expect(ledger.runCalls, 0);
-  });
+      expect(outcome.target.id, 'a6');
+      expect(outcome.result.status, 'ok');
+      expect(ledger.runCalls, 1);
+      expect(ledger.lastUsedHistoricalRecovery, isTrue);
+      expect(ledger.lastTarget?.id, 'a6');
+      expect(ledger.lastRecentHistory, isNot(contains('User: User 7')));
+      expect(ledger.reconcileCalls, 0);
+      expect(ledger.replaceCalls, 0);
+      expect(
+        await trackerRepo.get('session', '_ledger_diag:studio_ledger'),
+        isNull,
+      );
+
+      final reconciliation = await service.reconcile('session');
+      expect(reconciliation.target.id, 'a6');
+      expect(reconciliation.result.status, 'ok');
+      expect(ledger.reconcileCalls, 1);
+      expect(ledger.runCalls, 1);
+    },
+  );
+
+  test(
+    'missing Ledger recovery aborts if evidence inside the due range changes',
+    () async {
+      final messages = reconciliationMessages();
+      await putSession('session', messages: messages);
+      final gate = Completer<void>();
+      ledger.beforeRunComplete = () => gate.future;
+      ledger.commitRecoveredSnapshot = (target) => commit('session', target, 1);
+      final result = createService().rerunMissingForReconciliation('session');
+      await ledger.runStarted.future;
+      final changed = [...messages];
+      changed[3] = changed[3].copyWith(content: 'Changed inside the range');
+      await putSession('session', messages: changed);
+      gate.complete();
+
+      expect((await result).result, LedgerRunResult.aborted);
+      expect(ledger.reconcileCalls, 0);
+      expect(
+        await snapshotRepo.getByAnchor(
+          sessionId: 'session',
+          messageId: messages[10].id,
+          swipeId: messages[10].swipeId,
+          agentSwipeId: messages[10].agentSwipeId,
+        ),
+        isNull,
+      );
+    },
+  );
 
   test('disabled Ledger preset blocks manual reconciliation', () async {
     final messages = reconciliationMessages();
@@ -424,6 +476,8 @@ class _FakeLedgerExecutor implements StudioLedgerExecutor {
   StudioLedgerEngine? lastEngine;
   ChatMessage? lastTarget;
   String? lastExpectedRunId;
+  bool lastUsedHistoricalRecovery = false;
+  Future<void> Function(ChatMessage)? commitRecoveredSnapshot;
   Future<void> Function()? beforeRunComplete;
   Future<void> Function()? beforeReconcileComplete;
   final runStarted = Completer<void>();
@@ -440,6 +494,7 @@ class _FakeLedgerExecutor implements StudioLedgerExecutor {
     required MacroContext macroCtx,
     required FutureOr<bool> Function() isStillCurrent,
     required StudioLedgerEngine engine,
+    FutureOr<bool> Function()? historicalRecoveryGuard,
   }) async {
     runCalls++;
     lastTurnConfig = turnConfig;
@@ -448,9 +503,14 @@ class _FakeLedgerExecutor implements StudioLedgerExecutor {
     lastMacroContext = macroCtx;
     lastEngine = engine;
     lastTarget = target;
+    lastUsedHistoricalRecovery = historicalRecoveryGuard != null;
     if (!runStarted.isCompleted) runStarted.complete();
     await beforeRunComplete?.call();
     if (!await isStillCurrent()) return LedgerRunResult.aborted;
+    if (historicalRecoveryGuard != null) {
+      if (!await historicalRecoveryGuard()) return LedgerRunResult.aborted;
+      await commitRecoveredSnapshot?.call(target);
+    }
     return const LedgerRunResult(status: 'ok', opsApplied: 2);
   }
 

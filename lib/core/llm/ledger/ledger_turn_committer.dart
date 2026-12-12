@@ -9,10 +9,12 @@ import '../../models/character_knowledge_fact.dart';
 import '../../models/knowledge_cleanup.dart';
 import '../../models/studio_ledger_export.dart';
 import '../../models/tracker.dart';
+import '../../models/tracker_snapshot.dart';
 import '../canon_evidence_text.dart';
 import 'ledger_canon_authority.dart';
 import 'ledger_attribution_guard.dart';
 import 'ledger_op_applier.dart';
+import 'ledger_provenance.dart';
 
 class LedgerTurnCommitRequest {
   const LedgerTurnCommitRequest({
@@ -30,6 +32,8 @@ class LedgerTurnCommitRequest {
     required this.isStillCurrent,
     required this.commitSnapshot,
     this.currentUserText = '',
+    this.persistenceBase,
+    this.recoverEndpoint = false,
   });
 
   final String sessionId;
@@ -40,12 +44,14 @@ class LedgerTurnCommitRequest {
   final String currentUserText;
   final LedgerCanonContext canon;
   final List<Tracker> promptTrackers;
+  final List<Tracker>? persistenceBase;
   final StudioLedgerExport export;
   final List<KnowledgeCleanupOp> cleanupOps;
   final List<CharacterKnowledgeFact> facts;
   final CancelToken token;
   final FutureOr<bool> Function()? isStillCurrent;
   final bool commitSnapshot;
+  final bool recoverEndpoint;
 }
 
 class LedgerTurnCommitter {
@@ -100,10 +106,27 @@ class LedgerTurnCommitter {
         isStillCurrent: request.isStillCurrent,
         target: target,
       );
+      if (request.recoverEndpoint) {
+        opsApplied = await _saveRecoveredEndpoint(request);
+        return;
+      }
+      if (request.canon.excludeSnapshotMessageId != null &&
+          await _snapshotRepo.getByAnchor(
+                sessionId: request.sessionId,
+                messageId: request.messageId,
+                swipeId: request.swipeId,
+                agentSwipeId: request.agentSwipeId,
+              ) !=
+              null) {
+        throw const LedgerCommitStale();
+      }
       // Rebuild model-owned state from committed canon before this patch.
       await _trackerRepo.replaceLedgerState(
         request.sessionId,
-        _canonAuthority.stampTrackers(request.canon, request.promptTrackers),
+        _canonAuthority.stampTrackers(
+          request.canon,
+          request.persistenceBase ?? request.promptTrackers,
+        ),
       );
       for (final op in request.export.ops) {
         await _canonAuthority.throwIfCommitStale(
@@ -186,4 +209,89 @@ class LedgerTurnCommitter {
     });
     return opsApplied;
   }
+
+  // A historical replay publishes only the missing snapshot. Never run the
+  // normal applier against the live tracker or knowledge repositories here.
+  Future<int> _saveRecoveredEndpoint(LedgerTurnCommitRequest request) async {
+    final current = await _snapshotRepo.getLatestCommitted(request.sessionId);
+    // The ordinary canon reader orders by insertion timestamp. Keep the
+    // recovered anchor behind the existing current snapshot on all devices.
+    if (current == null ||
+        current.createdAt <= 1 ||
+        request.canon.excludeSnapshotMessageId != request.messageId) {
+      throw const LedgerCommitStale();
+    }
+    final chat = await _canonAuthority.chatRepo.getById(request.sessionId);
+    final messages = chat?.messages;
+    final index = messages?.indexWhere((m) => m.id == request.messageId) ?? -1;
+    if (messages == null ||
+        index < 0 ||
+        index == messages.length - 1 ||
+        await _snapshotRepo.getByAnchor(
+              sessionId: request.sessionId,
+              messageId: request.messageId,
+              swipeId: request.swipeId,
+              agentSwipeId: request.agentSwipeId,
+            ) !=
+            null) {
+      throw const LedgerCommitStale();
+    }
+    final laterIds = messages.skip(index + 1).map((m) => m.id).toSet();
+    var timestampCeiling = current.createdAt;
+    for (final snapshot in await _snapshotRepo.getBySessionId(
+      request.sessionId,
+    )) {
+      if (laterIds.contains(snapshot.messageId) &&
+          snapshot.createdAt < timestampCeiling) {
+        timestampCeiling = snapshot.createdAt;
+      }
+    }
+    if (timestampCeiling <= 1 || request.token.isCancelled) {
+      throw const LedgerCommitStale();
+    }
+    final byName = {
+      for (final tracker in request.promptTrackers)
+        if (!_isCanonControl(tracker.name)) tracker.name: tracker,
+    };
+    var opsApplied = 0;
+    for (final op in request.export.ops) {
+      if (_isCanonControl(op.key)) continue;
+      switch (op.op) {
+        case 'set':
+          byName[op.key] = Tracker(
+            sessionId: request.sessionId,
+            name: op.key,
+            value: op.value,
+            scope: 'ledger',
+            provenance: buildLedgerProvenance(
+              messageId: request.messageId,
+              swipeId: request.swipeId,
+              agentSwipeId: request.agentSwipeId,
+              evidence: op.evidence,
+            ),
+          );
+        case 'delete':
+          byName.remove(op.key);
+      }
+      opsApplied++;
+    }
+    await _snapshotRepo.upsert(
+      TrackerSnapshot(
+        sessionId: request.sessionId,
+        messageId: request.messageId,
+        swipeId: request.swipeId,
+        agentSwipeId: request.agentSwipeId,
+        trackers: _canonAuthority.stampTrackers(
+          request.canon,
+          byName.values.toList(),
+        ),
+        committed: true,
+        createdAt: timestampCeiling - 1,
+      ),
+    );
+    return opsApplied;
+  }
+
+  static bool _isCanonControl(String key) =>
+      key.startsWith('canon_override:') || key.startsWith('canon_lock:');
 }
