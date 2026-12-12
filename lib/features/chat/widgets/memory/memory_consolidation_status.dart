@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../shared/theme/app_colors.dart';
 import '../../../../shared/widgets/glaze_action_button.dart';
+import '../../../../shared/widgets/glaze_expansion_tile.dart';
 
 /// One durable package row in the session queue — status, source count,
 /// machine-readable failure cause, and the attempt number after retries.
@@ -26,8 +27,8 @@ class MemoryConsolidationQueueItem {
 
 /// Compact queue of durable consolidation packages for one session.
 ///
-/// Every package is visible with its state and localized cause; actions are
-/// offered per row and only for the states where they are safe. Internal
+/// Cancelled packages sit in a collapsed history with their recovery actions.
+/// Other packages show their state and localized cause in the main queue. Internal
 /// job ids stay hidden — rows are numbered by package order.
 class MemoryConsolidationStatus extends StatelessWidget {
   const MemoryConsolidationStatus({
@@ -147,35 +148,35 @@ class MemoryConsolidationStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty && completedCount == 0) return const SizedBox.shrink();
+    final cancelled = items
+        .where((item) => item.status == 'cancelled')
+        .toList();
     final trailing = <Widget>[
       for (final item in items)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(child: _rowLabel(context, item)),
-                  if (item.status != 'failed') ...[
-                    const SizedBox(width: 8),
-                    _rowAction(item),
-                  ],
-                ],
-              ),
-              if (item.status == 'failed') _rowAction(item),
-            ],
-          ),
-        ),
+        if (item.status != 'cancelled') _packageRow(context, item),
       if (completedCount > 0)
         Padding(
-          padding: const EdgeInsets.only(bottom: 4),
+          padding: const EdgeInsets.only(bottom: 6),
           child: Text(
             'memory_consolidation_queue_completed'.tr(
               namedArgs: {'count': '$completedCount'},
             ),
             style: TextStyle(fontSize: 11, color: context.cs.onSurfaceVariant),
           ),
+        ),
+      if (cancelled.isNotEmpty)
+        GlazeExpansionTile(
+          key: const ValueKey('cancelled-memory-packages'),
+          title: Text(
+            'memory_consolidation_queue_cancelled_history'.tr(
+              namedArgs: {'count': '${cancelled.length}'},
+            ),
+            style: TextStyle(fontSize: 12, color: context.cs.onSurfaceVariant),
+          ),
+          childrenPadding: EdgeInsets.zero,
+          childrenBuilder: (context) => [
+            for (final item in cancelled) _packageRow(context, item),
+          ],
         ),
     ];
     return Padding(
@@ -199,6 +200,26 @@ class MemoryConsolidationStatus extends StatelessWidget {
       ),
     );
   }
+
+  Widget _packageRow(BuildContext context, MemoryConsolidationQueueItem item) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(child: _rowLabel(context, item)),
+                if (item.status != 'failed') ...[
+                  const SizedBox(width: 8),
+                  _rowAction(item),
+                ],
+              ],
+            ),
+            if (item.status == 'failed') _rowAction(item),
+          ],
+        ),
+      );
 
   Widget _rowLabel(BuildContext context, MemoryConsolidationQueueItem item) =>
       Column(

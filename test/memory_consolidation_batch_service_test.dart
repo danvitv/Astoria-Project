@@ -86,6 +86,7 @@ class _Transport {
     ).firstMatch(prompt)!;
     final pack = jsonDecode(prompt.substring(prompt.indexOf('\n') + 1)) as Map;
     final firstSource = (pack['sources'] as List).first as Map;
+    final secondSource = (pack['sources'] as List)[1] as Map;
     final claims = jsonEncode({
       'version': 1,
       'claims': [
@@ -110,8 +111,8 @@ class _Transport {
   "version":3,
   "outcome":"confirmed",
   "events":[
-    {"eventId":"${ids.group(1)}","kind":"promise","description":"Mira promised to return the brass key.","state":"open","sourceRefs":["entry:batch-entry-1"],"boundary":null,"semantics":$claims},
-    {"eventId":"${ids.group(2)}","kind":"result","description":"Mira returned the brass key.","state":"completed","sourceRefs":["entry:batch-entry-2"],"boundary":null,"semantics":null}
+    {"eventId":"${ids.group(1)}","kind":"promise","description":"Mira promised to return the brass key.","state":"open","sourceRefs":[${jsonEncode(firstSource['ref'])}],"boundary":null,"semantics":$claims},
+    {"eventId":"${ids.group(2)}","kind":"result","description":"Mira returned the brass key.","state":"completed","sourceRefs":[${jsonEncode(secondSource['ref'])}],"boundary":null,"semantics":null}
   ],
   "links":[{"linkId":"batch-link-1","fromEventId":"${ids.group(1)}","toEventId":"${ids.group(2)}","relation":"fulfills"}],
   "unverifiedSourceRefs":[],
@@ -202,12 +203,15 @@ Future<MemoryBook> _seedBook(
   _Harness harness, {
   int count = 2,
   int contentSize = 0,
+  String originSessionId = _sessionId,
 }) async {
   final entries = <MemoryEntry>[];
   final messages = <ChatMessage>[];
   for (var i = 1; i <= count; i++) {
     final messageId = 'batch-message-$i';
-    final entryId = 'batch-entry-$i';
+    final entryId = originSessionId == _sessionId
+        ? 'batch-entry-$i'
+        : 'batch-entry-$i@$_sessionId';
     final baseContent = i == 1
         ? _promise
         : (i == 2
@@ -228,7 +232,7 @@ Future<MemoryBook> _seedBook(
     messages.add(message);
     final manifest =
         MemorySourceManifest.capture(
-          _sessionId,
+          originSessionId,
           [message],
           [messageId],
         ).bindGeneratedText(
@@ -2159,6 +2163,83 @@ void main() {
       final items = await harness.jobRepo.getItems(queued.single.id);
       expect(items.single.memoryEntryId, book.entries.first.id);
       expect(harness.transport.calls, 0);
+    },
+  );
+
+  test('explicit scan queues verified inherited entries only', () async {
+    final harness = await _makeHarness();
+    final book = await _seedBook(harness, originSessionId: 'parent');
+    await _changeSecondSourceTime(harness, book);
+    expect(
+      await harness.batch.enqueuePending(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        entries: book.entries,
+        minCount: 1,
+      ),
+      isNull,
+    );
+    final plan = await harness.batch.planScan(
+      sessionId: _sessionId,
+      branchId: _sessionId,
+      entries: book.entries,
+    );
+    expect(plan.eligibleCount, 1);
+    expect(plan.ineligibleCount, 1);
+    final queued = await harness.batch.enqueueScan(
+      sessionId: _sessionId,
+      branchId: _sessionId,
+      plan: plan,
+    );
+    final item = (await harness.jobRepo.getItems(queued.single.id)).single;
+    expect(item.memoryEntryId, book.entries.first.id);
+    final pack = await harness.batch.packBuilder.build(
+      sessionId: _sessionId,
+      branchId: _sessionId,
+      proposedEventId: item.proposedEventId,
+      memoryEntryIds: [item.memoryEntryId],
+    );
+    expect(pack!.sources.single.sourceManifest.originSessionId, 'parent');
+  });
+
+  test(
+    'verified inherited scan reaches review and accepts in this branch',
+    () async {
+      final harness = await _makeHarness();
+      final book = await _seedBook(harness, originSessionId: 'parent');
+      Future<MemoryConsolidationScanPlan> plan() => harness.batch.planScan(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        entries: book.entries,
+      );
+      final queued = await harness.batch.enqueueScan(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        plan: await plan(),
+      );
+      final job = queued.single;
+      expect(await _run(harness, 'inherited-scan'), isTrue);
+      expect(harness.transport.calls, 1);
+      expect((await harness.job(job.id))!.status, 'review_pending');
+      expect(
+        await harness.batch.acceptReviewed(
+          jobId: job.id,
+          isCurrent: _alwaysCurrent,
+        ),
+        isTrue,
+      );
+      final events = await harness.db.select(harness.db.memoryEventRows).get();
+      expect(events, hasLength(2));
+      expect(
+        events.every(
+          (event) =>
+              event.sessionId == _sessionId && event.branchId == _sessionId,
+        ),
+        isTrue,
+      );
+      final after = await plan();
+      expect(after.eligibleCount, 0);
+      expect(after.coveredCount, 2);
     },
   );
 

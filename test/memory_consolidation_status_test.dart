@@ -64,7 +64,7 @@ void main() {
     await EasyLocalization.ensureInitialized();
   });
 
-  testWidgets('durable queue exposes every package, cause and safe actions', (
+  testWidgets('queue keeps cancelled packages in collapsed history', (
     tester,
   ) async {
     // Empty queue renders nothing.
@@ -130,8 +130,9 @@ void main() {
     expect(find.textContaining('Package 1 · 10 memories'), findsOneWidget);
     expect(find.textContaining('Package 2 · 10 memories'), findsOneWidget);
     expect(find.textContaining('Package 3 · 10 memories'), findsOneWidget);
-    expect(find.textContaining('Package 4 · 3 memories'), findsOneWidget);
-    expect(find.textContaining('Package 5 · 5 memories'), findsOneWidget);
+    expect(find.textContaining('Package 4 · 3 memories'), findsNothing);
+    expect(find.textContaining('Package 5 · 5 memories'), findsNothing);
+    expect(find.text('Cancelled packages: 2'), findsOneWidget);
     expect(find.text('1 completed'), findsOneWidget);
     // Localized durable causes, never raw machine strings.
     expect(find.textContaining('awaiting review'), findsOneWidget);
@@ -141,10 +142,6 @@ void main() {
     );
     expect(
       find.textContaining('failed · attempt 2 · the API request failed'),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining('memory book changed during processing'),
       findsOneWidget,
     );
     // An attempt count does not identify a model problem.
@@ -171,21 +168,6 @@ void main() {
       find.byKey(const ValueKey('package-cancel-job-running')),
       findsOneWidget,
     );
-    // A stale source gets a fresh-book rebuild action; it must not reuse the
-    // frozen package. Explicit user cancellation can restart that snapshot.
-    expect(
-      find.byKey(const ValueKey('package-restart-job-stale')),
-      findsNothing,
-    );
-    expect(
-      find.byKey(const ValueKey('package-rebuild-job-stale')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey('package-restart-job-cancelled')),
-      findsOneWidget,
-    );
-
     await tester.tap(find.byKey(const ValueKey('package-review-job-review')));
     expect(reviewed, 'job-review');
     await tester.tap(find.byKey(const ValueKey('package-retry-job-failed')));
@@ -198,6 +180,18 @@ void main() {
     expect(skipped, ['job-failed']);
     await tester.tap(find.byKey(const ValueKey('package-cancel-job-running')));
     expect(cancelled, 'job-running');
+    await tester.tap(find.text('Cancelled packages: 2'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Package 4 · 3 memories'), findsOneWidget);
+    expect(find.textContaining('Package 5 · 5 memories'), findsOneWidget);
+    expect(
+      find.textContaining('memory book changed during processing'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('package-restart-job-stale')),
+      findsNothing,
+    );
     await tester.tap(
       find.byKey(const ValueKey('package-restart-job-cancelled')),
     );

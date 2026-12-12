@@ -319,6 +319,7 @@ class MemoryConsolidationBatchService {
     final verified = await packBuilder.getVerifiedScanSources(
       sessionId: sessionId,
       branchId: branchId,
+      includeInherited: true,
       memoryEntryIds: entries
           .where((entry) => !covered.contains(entry.id))
           .map((entry) => entry.id),
@@ -332,9 +333,7 @@ class MemoryConsolidationBatchService {
         coveredCount++;
         continue;
       }
-      if (verified.containsKey(entry.id) &&
-          entry.status == 'active' &&
-          isEligibleSource(entry, sessionId)) {
+      if (verified.containsKey(entry.id) && entry.status == 'active') {
         final identity = _sourceItems(sessionId, branchId, [
           entry,
         ]).single.sourceIdentity;
@@ -401,6 +400,7 @@ class MemoryConsolidationBatchService {
     final verified = await packBuilder.getVerifiedScanSources(
       sessionId: sessionId,
       branchId: branchId,
+      includeInherited: true,
       memoryEntryIds: plan.packages.expand(
         (package) => package.entries.map((entry) => entry.id),
       ),
@@ -463,6 +463,7 @@ class MemoryConsolidationBatchService {
     final verified = await packBuilder.getVerifiedScanSources(
       sessionId: job.sessionId,
       branchId: job.branchId,
+      includeInherited: true,
       memoryEntryIds: items.map((item) => item.memoryEntryId),
     );
     final exact = [
@@ -668,6 +669,12 @@ class MemoryConsolidationBatchService {
       }
       final offered = followUp;
       final offeredEvidence = offered?.expand(offered.options.values);
+      final hasInheritedSources = pack.sources.any(
+        (source) => source.sourceManifest.originSessionId != job.sessionId,
+      );
+      final requireSourceFence =
+          isEventRebuild ||
+          (hasInheritedSources && service.supportsFollowUp(resolved.config));
       Future<
         ({
           MemoryConsolidationPackageResponse? response,
@@ -687,12 +694,14 @@ class MemoryConsolidationBatchService {
         isCurrent: current,
         cancelToken: cancelToken,
         followUp: finalAfterRead ? null : followUp,
-        requireSourceFence: isEventRebuild,
+        requireSourceFence: requireSourceFence,
         finalAfterRead: finalAfterRead,
         inputTokenLimit:
             requestBudget.contextTokens - requestBudget.outputReserveTokens,
         beforeDispatch: (dispatch) => fenceRequest(
-          recheck: finalAfterRead || isEventRebuild ? input : offeredEvidence,
+          recheck: finalAfterRead || isEventRebuild
+              ? input
+              : offeredEvidence ?? (requireSourceFence ? input : null),
           dispatch: dispatch,
         ),
         onRequest: (messages) {
@@ -702,7 +711,7 @@ class MemoryConsolidationBatchService {
           requestMessages = messages;
         },
       );
-      await fenceRequest();
+      await fenceRequest(recheck: hasInheritedSources ? pack : null);
       failureReason = 'package_request_failed';
       var result = await request(pack);
       sentReadOffers = result.offeredReads;
