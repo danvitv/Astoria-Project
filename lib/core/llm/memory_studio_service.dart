@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_config.dart';
 import '../models/studio_config.dart';
+import '../models/studio_regex.dart';
 import '../state/active_studio_preset_provider.dart';
 import '../state/db_provider.dart';
 import '../state/studio_regex_provider.dart';
@@ -111,17 +112,18 @@ class MemoryStudioService {
     void Function(Set<String> classifications)?
     onFinalLorebookClassificationsBuilt,
   }) async {
-    await _ref.read(studioRegexProvider.future);
+    final studioRegexes = await _ref.read(studioRegexProvider.future);
     final token = cancelToken ?? CancelToken();
     if (token.isCancelled) {
       return const StudioPipelineResult(status: 'aborted', response: '');
     }
     final phaseResult = writerCheckpoint != null
         ? _resumeWriterPhase(
-            turnConfig?.preset,
+            turnConfig,
             writerCheckpoint,
             trackerContext,
             finalContext,
+            studioRegexes,
           )
         : await _phaseRunner.run(
             config: config,
@@ -279,27 +281,45 @@ class MemoryStudioService {
   }
 
   PreGenPhaseResult _resumeWriterPhase(
-    StudioPreset? preset,
+    StudioTurnConfigSnapshot? turn,
     StudioWriterCheckpoint checkpoint,
     StudioContext trackerContext,
     StudioContext finalContext,
+    List<StudioRegex> studioRegexes,
   ) {
-    const unavailable = PreGenPhaseResult(
-      status: 'error',
-      error: 'Studio controllers changed. Use full regeneration.',
-    );
-    if (preset == null) return unavailable;
+    final preset = turn?.preset;
+    if (preset == null) {
+      return const PreGenPhaseResult(
+        status: 'error',
+        error: 'studio_writer_configuration_changed',
+      );
+    }
     final agents = preset.agents.where((agent) => agent.enabled).toList()
       ..sort((a, b) => a.order.compareTo(b.order));
     final split = StudioActivationGate.splitAgentsByPhase(agents);
     if (!checkpoint.matchesTopology(preset.id, split) ||
+        (checkpoint.version == 2 &&
+            checkpoint.phaseInputs !=
+                StudioWriterCheckpoint.fingerprintConfiguration(
+                  turn!,
+                  studioRegexes,
+                ))) {
+      return const PreGenPhaseResult(
+        status: 'error',
+        error: 'studio_writer_configuration_changed',
+      );
+    }
+    if (checkpoint.version == 1 &&
         checkpoint.phaseInputs !=
             StudioWriterCheckpoint.fingerprintPhase(
               preset,
               trackerContext,
               finalContext,
             )) {
-      return unavailable;
+      return const PreGenPhaseResult(
+        status: 'error',
+        error: 'studio_writer_legacy_context_changed',
+      );
     }
     return PreGenPhaseResult(
       status: 'ok',

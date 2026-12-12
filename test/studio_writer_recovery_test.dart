@@ -14,6 +14,7 @@ import 'package:glaze_flutter/core/llm/prompt_payload_builder.dart';
 import 'package:glaze_flutter/core/llm/prompt_worker.dart';
 import 'package:glaze_flutter/core/llm/studio/agent_config_resolver.dart';
 import 'package:glaze_flutter/core/llm/studio/studio_context_preparer.dart';
+import 'package:glaze_flutter/core/llm/studio/studio_history_limiter.dart';
 import 'package:glaze_flutter/core/llm/studio/studio_writer_checkpoint.dart';
 import 'package:glaze_flutter/core/llm/studio_stage_brief.dart';
 import 'package:glaze_flutter/core/llm/studio_turn_config_snapshot.dart';
@@ -363,6 +364,56 @@ void main() {
       _repairedWriterApi.model,
     ]);
   });
+
+  test(
+    'completed reply can retry only Writer after clock and window advance',
+    () async {
+      final worker = await PromptWorker.ensureInitialized();
+      addTearDown(worker.dispose);
+      final transport = _RecoveryTransport();
+      final f = _Fixture(transport);
+      final repo = f.container.read(chatRepoProvider);
+      await repo.put(_session);
+      final turn = _turn(
+        _preset.copyWith(
+          expensiveApiConfigId: _repairedWriterApi.id,
+          agents: [_think, _writer],
+        ),
+      );
+      final original = await f.generate(turn: turn);
+      expect(original.error, isNull);
+      final reply = original.session!.messages.last;
+      expect(StudioWriterCheckpoint.forMessage(reply)?.version, 2);
+      f.builder.gameTime = '19:42';
+      final advanced = original.session!.copyWith(
+        sessionVars: {
+          StudioHistoryLimiter.historyWindowStartVar:
+              _session.messages.first.id,
+        },
+      );
+      final saved = (await repo.commitGenerationResult(
+        baseSession: _session,
+        generatedSession: advanced,
+        regenTargetId: null,
+      ))!;
+
+      final retried = await f.generate(turn: turn, retryFrom: saved);
+      expect(retried.error, isNull);
+      expect(f.builder.excludeSnapshotMessageIds, [null, reply.id]);
+      expect(transport.models, [
+        _thinkApi.model,
+        _repairedWriterApi.model,
+        _repairedWriterApi.model,
+      ]);
+      final retryMessages = transport.requests.last.messages;
+      expect(
+        retryMessages.map((message) => message['content']),
+        contains(_seed),
+      );
+      expect(jsonEncode(retryMessages), contains('19:30'));
+      expect(jsonEncode(retryMessages), isNot(contains('19:42')));
+    },
+  );
 }
 
 class _Fixture {
@@ -465,18 +516,25 @@ class _Chat extends ChatNotifier {
   String? studioWriterPendingOwnerFor(int genId) => 'test-writer-$genId';
 }
 
-GenerationContextInputs _inputs(ChatSession session, {String? guidanceText}) =>
-    GenerationContextInputs(
-      character: _character,
-      history: session.messages,
-      sessionId: session.id,
-      apiConfig: _writerApi,
-      sessionVars: session.sessionVars,
-      guidanceText: guidanceText,
-    );
+GenerationContextInputs _inputs(
+  ChatSession session, {
+  String? guidanceText,
+  String? gameTime,
+}) => GenerationContextInputs(
+  character: _character,
+  history: session.messages,
+  sessionId: session.id,
+  apiConfig: _writerApi,
+  sessionVars: session.sessionVars,
+  guidanceText: guidanceText,
+  gameTime: gameTime,
+  gameDate: gameTime == null ? null : '2026-12-10',
+  gameDay: gameTime == null ? null : '1',
+);
 
 class _InputsBuilder implements PromptPayloadBuilder {
   final excludeSnapshotMessageIds = <String?>[];
+  String? gameTime = '19:30';
 
   @override
   Future<GenerationContextInputs> collectGenerationContext({
@@ -496,7 +554,11 @@ class _InputsBuilder implements PromptPayloadBuilder {
     void Function(GenerationPhase)? onPhase,
   }) async {
     excludeSnapshotMessageIds.add(excludeSnapshotMessageId);
-    return _inputs(session!, guidanceText: guidanceText);
+    return _inputs(
+      session!,
+      guidanceText: guidanceText,
+      gameTime: excludeSnapshotMessageId == null ? gameTime : '19:30',
+    );
   }
 
   @override

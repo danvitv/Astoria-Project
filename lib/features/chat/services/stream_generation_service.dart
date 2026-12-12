@@ -258,6 +258,7 @@ class StreamGenerationService {
           ? StudioWriterCheckpoint.sourceFor(session, guidanceText)
           : null;
       StudioWriterCheckpoint? retryCheckpoint;
+      String? retrySnapshotExclusion;
       if (studioFinalOnly) {
         final target = saveSession?.messages.lastOrNull;
         if (target != null && target.id == regenTargetId) {
@@ -267,6 +268,12 @@ class StreamGenerationService {
             retryCheckpoint == null ||
             retryCheckpoint.source != source) {
           return fail('studio_writer_checkpoint_stale'.tr());
+        }
+        retrySnapshotExclusion = retryCheckpoint.excludeSnapshotMessageId;
+        if (retryCheckpoint.version == 2 && target?.isError == false) {
+          // A completed reply can advance Ledger and Memory. Do not feed
+          // those consequences into a rewrite of the reply that caused them.
+          retrySnapshotExclusion = target!.id;
         }
       }
 
@@ -291,11 +298,9 @@ class StreamGenerationService {
             : kContinueInstruction,
         includeEffectiveCanon: turnConfig.enabled,
         recordRecallRetrievalDecisions: ordinarySend,
-        // Reproduce the exact canon/summary projection that produced the
-        // saved controller phase. A checkpoint from full regeneration used
-        // its replaced message ID; one from an initial send used null.
+        // Legacy and interrupted retries retain the original projection.
         excludeSnapshotMessageId: studioFinalOnly
-            ? retryCheckpoint!.excludeSnapshotMessageId
+            ? retrySnapshotExclusion
             : regenTargetId,
         shouldAbort: _isAborted,
         cancelToken: cancelToken,
@@ -672,19 +677,20 @@ class StreamGenerationService {
               writerCheckpoint: retryCheckpoint,
               onPregenCompleted: (presetId, briefs) async {
                 if (_isAborted() || continueTargetId != null) return;
-                completedPregen = StudioWriterCheckpoint(
-                  presetId: presetId,
-                  source: source!,
-                  briefs: briefs,
-                  excludeSnapshotMessageId: studioFinalOnly
-                      ? retryCheckpoint!.excludeSnapshotMessageId
-                      : regenTargetId,
-                  phaseInputs: StudioWriterCheckpoint.fingerprintPhase(
-                    turnConfig.preset!,
-                    trackerStudioContext,
-                    finalStudioContext,
-                  ),
-                );
+                completedPregen =
+                    retryCheckpoint ??
+                    StudioWriterCheckpoint(
+                      presetId: presetId,
+                      source: source!,
+                      briefs: briefs,
+                      excludeSnapshotMessageId: regenTargetId,
+                      version: 2,
+                      phaseInputs:
+                          StudioWriterCheckpoint.fingerprintConfiguration(
+                            turnConfig,
+                            studioOutputRegexes,
+                          ),
+                    );
                 // A writer-only retry already has a durable checkpoint on its
                 // selected variation. Stop must leave that variation untouched.
                 if (studioFinalOnly) return;
@@ -826,8 +832,13 @@ class StreamGenerationService {
           );
         }
         if (studioResult.status != 'ok' || studioResult.response.isEmpty) {
-          final message =
-              studioResult.error ?? 'Studio failed: ${studioResult.status}';
+          final message = switch (studioResult.error) {
+            'studio_writer_configuration_changed' =>
+              'studio_writer_configuration_changed'.tr(),
+            'studio_writer_legacy_context_changed' =>
+              'studio_writer_legacy_context_changed'.tr(),
+            final error => error ?? 'Studio failed: ${studioResult.status}',
+          };
           _log(
             'studio failed char=$_charId session=${session.id} '
             'status=${studioResult.status} error=$message',

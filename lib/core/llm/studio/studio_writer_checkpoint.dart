@@ -4,8 +4,10 @@ import 'package:crypto/crypto.dart';
 
 import '../../models/chat_message.dart';
 import '../../models/studio_config.dart';
+import '../../models/studio_regex.dart';
 import '../studio_activation_gate.dart';
 import '../studio_stage_brief.dart';
+import '../studio_turn_config_snapshot.dart';
 import 'studio_context.dart';
 
 /// The completed pre-generation phase, stored on its own outer variation.
@@ -18,6 +20,7 @@ class StudioWriterCheckpoint {
   final String source;
   final List<StudioStageBrief> briefs;
   final String phaseInputs;
+  final int version;
 
   /// Reproduces the canon/summary projection used when the controller phase
   /// was built. Full regeneration supplies the replaced message ID even though
@@ -29,6 +32,7 @@ class StudioWriterCheckpoint {
     required this.source,
     required List<StudioStageBrief> briefs,
     this.phaseInputs = '',
+    this.version = 1,
     this.excludeSnapshotMessageId,
   }) : briefs = List.unmodifiable(briefs);
 
@@ -61,7 +65,9 @@ class StudioWriterCheckpoint {
   }
 
   static StudioWriterCheckpoint? fromJson(Object? data) {
-    if (data is! Map || data['version'] != 1) return null;
+    if (data is! Map) return null;
+    final version = data['version'];
+    if (version is! int || (version != 1 && version != 2)) return null;
     final preset = data['presetId'];
     final source = data['source'];
     final outputs = data['briefs'];
@@ -106,28 +112,64 @@ class StudioWriterCheckpoint {
       source: source,
       briefs: briefs,
       phaseInputs: phaseInputs,
+      version: version,
       excludeSnapshotMessageId: excludeSnapshotMessageId as String?,
     );
   }
 
-  /// Think audits the final prompt too, so those instructions belong to the
-  /// saved phase. API/model credentials are deliberately not part of this:
-  /// repairing a failed writer connection must not rerun a healthy Think.
+  /// V2 binds the completed briefs to the authored phase, not to the result
+  /// of rebuilding mutable Ledger, retrieval and history projections. A
+  /// Writer retry builds a fresh prompt from the same transcript and briefs.
+  /// Connection and Writer sampling changes are allowed for transport repair.
+  static String fingerprintConfiguration(
+    StudioTurnConfigSnapshot turn,
+    List<StudioRegex> regexes,
+  ) {
+    final preset = turn.preset!;
+    final settings = turn.pipelineSettings.studioAgent;
+    final agents = preset.agents.where((agent) => agent.enabled).toList()
+      ..sort((a, b) => a.order.compareTo(b.order));
+    final split = StudioActivationGate.splitAgentsByPhase(agents);
+    final encoded = jsonEncode([
+      for (final agent in [...split.preGenTrackers, ?split.finalAgent])
+        agent.toJson(),
+      for (final block in _phaseBlocks(preset)) block.toJson(),
+      for (final regex in regexes)
+        if (!regex.script.disabled &&
+            regex.stages.any(
+              const {'pregen', 'specificAgent', 'final'}.contains,
+            ))
+          regex.toJson(),
+      preset.runtime.reasoningTagStart,
+      preset.runtime.reasoningTagEnd,
+      turn.ledgerPromptInjectionPolicy.identity,
+      settings.studioControllerContextSize,
+      settings.studioFinalContextSize > 0
+          ? settings.studioFinalContextSize
+          : preset.maxFinalHistoryMessages,
+      settings.studioFinalReasoningHistoryCount,
+      settings.studioFinalExcludeReasoningFromContextBudget,
+    ]);
+    return sha256.convert(utf8.encode(encoded)).toString();
+  }
+
+  static Iterable<StudioPresetBlock> _phaseBlocks(StudioPreset preset) =>
+      preset.blocks.where(
+        (block) =>
+            block.enabled &&
+            block.section != 'cleaner' &&
+            block.section != 'ledger' &&
+            block.section != 'build' &&
+            block.section != 'brief_parser',
+      );
+
+  /// Legacy checkpoints contain only the combined digest. Keep their exact
+  /// check; a mismatch cannot prove that the authored preset stayed the same.
   static String fingerprintPhase(
     StudioPreset preset,
     StudioContext trackerContext,
     StudioContext finalContext,
   ) {
-    final blocks = preset.blocks
-        .where(
-          (block) =>
-              block.enabled &&
-              block.section != 'cleaner' &&
-              block.section != 'ledger' &&
-              block.section != 'build' &&
-              block.section != 'brief_parser',
-        )
-        .toList();
     Object contextJson(StudioContext context) {
       final slots = context.slots.entries.toList()
         ..sort((a, b) => a.key.name.compareTo(b.key.name));
@@ -146,7 +188,7 @@ class StudioWriterCheckpoint {
     }
 
     final encoded = jsonEncode([
-      for (final block in blocks) block.toJson(),
+      for (final block in _phaseBlocks(preset)) block.toJson(),
       contextJson(trackerContext),
       contextJson(finalContext),
       preset.maxFinalHistoryMessages,
@@ -172,7 +214,7 @@ class StudioWriterCheckpoint {
   }
 
   Map<String, dynamic> toJson() => {
-    'version': 1,
+    'version': version,
     'presetId': presetId,
     'source': source,
     'phaseInputs': phaseInputs,
