@@ -9,6 +9,8 @@ import '../../../core/credentials/image_novelai_credential_owner.dart';
 import '../../../core/credentials/image_novelai_legacy_source.dart';
 import '../../../core/credentials/image_naistera_credential_owner.dart';
 import '../../../core/credentials/image_naistera_legacy_source.dart';
+import '../../core/credentials/image_xai_credential_owner.dart';
+import '../../core/credentials/image_xai_destinations.dart';
 import '../../../core/credentials/secret_redactor.dart';
 import '../../../core/credentials/credential_vault.dart';
 import '../../../core/state/credential_vault_provider.dart';
@@ -19,11 +21,13 @@ import 'image_gen_settings_codec.dart';
 import 'image_openrouter_auth_provider.dart';
 import 'image_novelai_auth_provider.dart';
 import 'image_naistera_auth_provider.dart';
+import 'image_xai_auth_provider.dart';
 import 'services/image_gen_service.dart';
 
 export 'image_openrouter_auth_provider.dart';
 export 'image_novelai_auth_provider.dart';
 export 'image_naistera_auth_provider.dart';
+export 'image_xai_auth_provider.dart';
 
 final imageRoutmyCredentialOwnerProvider = Provider<ImageRoutmyCredentialOwner>(
   (ref) {
@@ -87,6 +91,7 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
   late ImageOpenRouterCredentialOwner _openrouter;
   late ImageNovelAiCredentialOwner _novelai;
   late ImageNaisteraCredentialOwner _naistera;
+  late ImageXaiCredentialOwner _xai;
 
   @override
   Future<ImageGenSettings> build() async {
@@ -96,6 +101,8 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
     _openrouter = ref.watch(imageOpenRouterCredentialOwnerProvider);
     _novelai = ref.watch(imageNovelAiCredentialOwnerProvider);
     _naistera = ref.watch(imageNaisteraCredentialOwnerProvider);
+    _xai = ref.watch(imageXaiCredentialOwnerProvider);
+    final originalXai = _xai;
     final redaction = ref.watch(secretRedactionCoordinatorProvider);
     void projectNewAliases(SecretRedactor _) {
       final current = state.value;
@@ -130,6 +137,12 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
       await _routmy.load();
       await _openrouter.load();
       await _novelai.load();
+      if (json.containsKey('xai') || json['apiType'] == 'xai') {
+        if (!ref.mounted || !lease.current || !identical(_xai, originalXai)) {
+          throw const CredentialVaultAdmissionDenied();
+        }
+        await originalXai.load();
+      }
       if (json.containsKey('naisteraApiKey') || json['apiType'] == 'naistera') {
         await _naistera.load();
       }
@@ -286,7 +299,8 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
               },
               isCurrent: current,
               hasNovelAiRecord: _novelai.hasNativeRecord,
-              hasOpenRouterRecord: _openrouter.hasNativeRecord,
+               hasOpenRouterRecord: _openrouter.hasNativeRecord,
+              hasXaiRecord: _xai.hasNativeRecord,
             );
             if (!current()) throw const CredentialVaultAdmissionDenied();
             state = AsyncData(_publicModels(next));
@@ -315,6 +329,9 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
     if (settings.naisteraApiKey.isNotEmpty) {
       throw StateError('Use the native Naistera key replacement action');
     }
+    if (settings.xai.apiKey.isNotEmpty) {
+      throw StateError('Use the native xAI image key replacement action');
+    }
     if (previous == null) throw StateError('Image settings are still loading');
     final ordinary = ImageGenSettingsCodec.toJson(settings)
       ..remove('routmyApiKey')
@@ -340,11 +357,22 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
         if (!_sameSetting(entry.value, novelAiBefore[entry.key]))
           entry.key: entry.value,
     };
+    final xaiBefore = before['xai'] as Map<String, dynamic>;
+    final xaiChanges = <String, dynamic>{
+      for (final entry in (ordinary['xai'] as Map<String, dynamic>).entries)
+        if (!_sameSetting(entry.value, xaiBefore[entry.key]))
+          entry.key: entry.value,
+    };
+    final publicXai = _xai.capturePublicTextGuard();
+    final xaiEndpoint = xaiChanges.containsKey('endpoint')
+        ? ImageXaiDestinations(settings.xai.endpoint)
+        : null;
     // A codec round-trip may normalize old/other-provider data. Do not let an
     // unrelated native toggle rewrite it: persist only genuinely changed rows.
     final changed = <String, dynamic>{
       for (final entry in ordinary.entries)
         if (entry.key != 'novelai' &&
+            entry.key != 'xai' &&
             entry.key != 'naisteraModel' &&
             !_sameSetting(entry.value, before[entry.key]))
           entry.key: entry.value,
@@ -352,6 +380,7 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
           (displayedNaisteraModelBefore ?? previous.naisteraModel))
         'naisteraModel': settings.naisteraModel,
       if (novelAiChanges.isNotEmpty) 'novelai': novelAiChanges,
+      if (xaiChanges.isNotEmpty) 'xai': xaiChanges,
     };
     final publicText = _routmy.capturePublicTextGuard();
     final publicOpenRouter = _openrouter.capturePublicTextGuard();
@@ -363,6 +392,8 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
           (model) => publicText(model.id) && publicText(model.name),
         ) &&
         publicOpenRouter(settings.openrouter.model) &&
+        xaiChanges.values.whereType<String>().every(publicXai) &&
+        (xaiEndpoint?.routes.every(publicXai) ?? true) &&
         [
           settings.novelai.model,
           settings.novelai.endpoint,
@@ -393,6 +424,7 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
       isCurrent: () => ref.mounted && intent == _intent && publicModels(),
       hasNovelAiRecord: _novelai.hasNativeRecord,
       hasOpenRouterRecord: _openrouter.hasNativeRecord,
+      hasXaiRecord: _xai.hasNativeRecord,
     );
     if (ref.mounted && intent == _intent && publicModels()) {
       state = AsyncData(_publicModels(settings));
@@ -408,6 +440,7 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
       if (changed.containsKey('naisteraModel')) {
         ref.invalidate(imageNaisteraAuthProvider);
       }
+      if (xaiChanges.containsKey('endpoint')) ref.invalidate(imageXaiAuthProvider);
     }
   }
 
@@ -416,8 +449,14 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
     final publicOpenRouter = _openrouter.capturePublicTextGuard();
     final publicNovelAi = _novelai.capturePublicTextGuard(url: true);
     final publicNaistera = _naistera.capturePublicTextGuard();
+    final publicXai = _xai.capturePublicTextGuard();
     return settings.copyWith(
       naisteraApiKey: '',
+      xai: settings.xai.copyWith(
+        apiKey: '',
+        model: publicXai(settings.xai.model) ? settings.xai.model : '',
+        endpoint: publicXai(settings.xai.endpoint) ? settings.xai.endpoint : '',
+      ),
       naisteraModel:
           publicNaistera(settings.naisteraModel) &&
               publicNaistera(
@@ -500,12 +539,14 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
     final originalOpenRouter = _openrouter;
     final originalNovelAi = _novelai;
     final originalNaistera = _naistera;
+    final originalXai = _xai;
     final storage = await ref.read(imageStorageProvider.future);
     if (!ref.mounted ||
         !identical(_routmy, originalOwner) ||
         !identical(_openrouter, originalOpenRouter) ||
         !identical(_novelai, originalNovelAi) ||
-        !identical(_naistera, originalNaistera)) {
+        !identical(_naistera, originalNaistera) ||
+        !identical(_xai, originalXai)) {
       throw StateError('Image settings owner retired');
     }
     _service = ImageGenService(
@@ -514,6 +555,7 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
       openrouterCredentials: originalOpenRouter,
       novelaiCredentials: originalNovelAi,
       naisteraCredentials: originalNaistera,
+      xaiCredentials: originalXai,
     );
     return _service!;
   }
@@ -528,6 +570,7 @@ class ImageGenSettingsNotifier extends AsyncNotifier<ImageGenSettings> {
       openrouterCredentials: _openrouter,
       novelaiCredentials: _novelai,
       naisteraCredentials: _naistera,
+      xaiCredentials: _xai,
     );
     return _service!;
   }

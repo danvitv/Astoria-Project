@@ -8,6 +8,7 @@
 library;
 
 import '../../core/credentials/image_naistera_destinations.dart';
+import '../../core/credentials/image_xai_destinations.dart';
 
 const routmyMaxInjectedReferenceImages = 10;
 
@@ -192,7 +193,7 @@ class NaisteraConstants {
 /// `/v1/images/generations` without references, `/v1/images/edits` with them,
 /// and a `quality` parameter only `grok-imagine-image-2.0` understands.
 class XaiConstants {
-  static const String defaultEndpoint = 'https://api.x.ai';
+  static const String defaultEndpoint = ImageXaiDestinations.defaultEndpoint;
 
   /// Reference images accepted by one `/v1/images/edits` request.
   static const int maxReferences = 3;
@@ -249,11 +250,8 @@ class XaiConstants {
       (value ?? '').trim().toLowerCase() == 'low' ? 'low' : 'medium';
 
   /// Strips a trailing `/v1` so the client can append its own paths.
-  static String normalizeEndpoint(String? endpoint) {
-    final trimmed = (endpoint ?? '').trim().replaceFirst(RegExp(r'/+$'), '');
-    if (trimmed.isEmpty) return defaultEndpoint;
-    return trimmed.replaceFirst(RegExp(r'/v1$', caseSensitive: false), '');
-  }
+  static String normalizeEndpoint(String? endpoint) =>
+      ImageXaiDestinations.normalizeBase(endpoint ?? '');
 }
 
 class OpenAIConstants {

@@ -143,6 +143,7 @@ final class ImageNaisteraLegacySource {
     required bool Function() isCurrent,
     required Future<bool> Function(bool Function()) hasNovelAiRecord,
     required Future<bool> Function(bool Function()) hasOpenRouterRecord,
+    Future<bool> Function(bool Function())? hasXaiRecord,
   }) {
     late final Map<String, dynamic> admitted;
     try {
@@ -165,6 +166,7 @@ final class ImageNaisteraLegacySource {
       isCurrent: () => current && original.current && isCurrent(),
       hasNativeRecord: hasNovelAiRecord,
       hasOpenRouterRecord: hasOpenRouterRecord,
+      hasXaiRecord: hasXaiRecord,
     );
   }
 }

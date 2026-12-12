@@ -11,6 +11,7 @@ import '../../db/repositories/ledger_reconciliation_run_repo.dart';
 import '../../db/repositories/portable_backup_restore_repo.dart';
 import 'backup_gallery_paths.dart';
 import 'backup_secrets.dart';
+import 'backup_xai_image_credentials.dart';
 
 /// Runs entirely in a backup isolate. No platform channels or UI state.
 final class BackupArchiveWriter {
@@ -33,6 +34,9 @@ final class BackupArchiveWriter {
     required bool includeApiKeys,
     required Map<String, dynamic> preferences,
   }) async {
+    final scrubXai = BackupXaiImageCredentials.exportScrubber(
+      preferences[BackupXaiImageCredentials.settingsKey],
+    );
     await _removeInterruptedArtifacts(Directory(directory));
     final now = DateTime.now();
     final filename =
@@ -58,6 +62,7 @@ final class BackupArchiveWriter {
             staged,
             imageDirectory: imageDirectory,
             includeApiKeys: includeApiKeys,
+            scrubXai: scrubXai,
           );
           if (hasStructuredMemory &&
               archiveSchemaVersion < structuredMemorySchemaVersion) {
@@ -88,16 +93,22 @@ final class BackupArchiveWriter {
         'tables': writtenTables,
         BackupSecrets.manifestFlag: includeApiKeys,
       });
+      final portablePreferences = includeApiKeys
+          ? preferences.map((key, value) => MapEntry(
+              key, BackupSecrets.stripXaiImageCredential(key, value),
+            ))
+          : BackupSecrets.stripPrefs(preferences);
       _addJson(
         encoder,
         'preferences.json',
-        includeApiKeys ? preferences : BackupSecrets.stripPrefs(preferences),
+        scrubXai(portablePreferences)!,
       );
       await _addImages(
         encoder,
         imageDirectory,
         characterAvatars,
         personaAvatars,
+        (name) => scrubXai(name) == name,
       );
       await encoder.close();
       return output.path;
@@ -139,6 +150,7 @@ final class BackupArchiveWriter {
     File output, {
     required bool includeApiKeys,
     required String imageDirectory,
+    required Object? Function(Object?) scrubXai,
   }) async {
     final file = output.openSync(mode: FileMode.write);
     var hasStructuredMemory = false;
@@ -169,7 +181,7 @@ final class BackupArchiveWriter {
           // Chunked UTF-8 writes avoid a second row-sized JSON string/byte
           // array and an unbounded IOSink queue for a single huge chat.
           final json = JsonUtf8Encoder().startChunkedConversion(sink);
-          json.add(data);
+          json.add(scrubXai(data));
           json.close();
           file.writeByteSync(0x0A);
         }
@@ -221,6 +233,7 @@ final class BackupArchiveWriter {
     String directory,
     Set<String> characters,
     Set<String> personas,
+    bool Function(String) isPublicName,
   ) async {
     final avatars = Directory(p.join(directory, 'avatars'));
     if (await avatars.exists()) {
@@ -232,10 +245,8 @@ final class BackupArchiveWriter {
             : personas.contains(id)
             ? 'personas/'
             : '';
-        await encoder.addFile(
-          entity,
-          'avatars/$subfolder${p.basename(entity.path)}',
-        );
+        final name = 'avatars/$subfolder${p.basename(entity.path)}';
+        if (isPublicName(name)) await encoder.addFile(entity, name);
       }
     }
     final gallery = Directory(p.join(directory, 'gallery'));
@@ -245,10 +256,9 @@ final class BackupArchiveWriter {
         if (charDir is! Directory) continue;
         await for (final image in charDir.list(followLinks: false)) {
           if (image is File) {
-            await encoder.addFile(
-              image,
-              'gallery/${p.basename(charDir.path)}/${p.basename(image.path)}',
-            );
+            final name =
+                'gallery/${p.basename(charDir.path)}/${p.basename(image.path)}';
+            if (isPublicName(name)) await encoder.addFile(image, name);
           }
         }
       }

@@ -221,29 +221,35 @@ void main() {
   });
 
   group('settings persistence', () {
-    test('xAI settings and the Naistera catalog round-trip', () {
-      const settings = ImageGenSettings(
-        apiType: ImageGenApiType.xai,
-        xai: XaiImageSettings(
-          apiKey: 'xai-key',
-          endpoint: 'https://proxy.example',
-          model: 'grok-imagine-image',
-          aspectRatio: '16:9',
-          resolution: '2k',
-          quality: 'low',
-        ),
-        naisteraModels: [NaisteraModelInfo(id: 'flux-pro', name: 'FLUX Pro')],
-        naisteraCharacterDescriptionsMode:
-            CharacterDescriptionsMode.characterPrompt,
-      );
+    test(
+      'xAI settings round-trip without the key and retain the Naistera catalog',
+      () {
+        const settings = ImageGenSettings(
+          apiType: ImageGenApiType.xai,
+          xai: XaiImageSettings(
+            apiKey: 'xai-key',
+            endpoint: 'https://proxy.example',
+            model: 'grok-imagine-image',
+            aspectRatio: '16:9',
+            resolution: '2k',
+            quality: 'low',
+          ),
+          naisteraModels: [NaisteraModelInfo(id: 'flux-pro', name: 'FLUX Pro')],
+          naisteraCharacterDescriptionsMode:
+              CharacterDescriptionsMode.characterPrompt,
+        );
 
-      final restored = ImageGenSettingsCodec.fromJson(
-        ImageGenSettingsCodec.toJson(settings),
-      );
+        final encoded = ImageGenSettingsCodec.toJson(settings);
+        expect(encoded['xai'], isNot(contains('apiKey')));
+        final restored = ImageGenSettingsCodec.fromJson(encoded);
 
-      expect(restored, settings);
-      expect(restored.apiType, ImageGenApiType.xai);
-    });
+        expect(
+          restored,
+          settings.copyWith(xai: settings.xai.copyWith(apiKey: '')),
+        );
+        expect(restored.apiType, ImageGenApiType.xai);
+      },
+    );
 
     test('the mode defaults to as-is for a blob written before it existed', () {
       expect(

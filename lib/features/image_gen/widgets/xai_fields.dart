@@ -1,8 +1,10 @@
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/widgets/menu_group.dart';
 import '../image_gen_models.dart';
+import '../image_gen_provider.dart';
 import 'model_fields.dart';
 import 'rows.dart' as rows;
 
@@ -12,22 +14,151 @@ import 'rows.dart' as rows;
 List<Widget> buildXaiConnectionFields(
   ImageGenSettings s,
   ValueChanged<ImageGenSettings> onUpdate,
+  VoidCallback onAuthAdmission,
 ) {
   return [
-    rows.ImageGenTextFieldItem(
-      label: 'imggen_api_key'.tr(),
-      value: s.xai.apiKey,
-      obscure: true,
-      hint: 'xai-...',
-      onChanged: (v) => onUpdate(s.copyWith(xai: s.xai.copyWith(apiKey: v))),
+    _XaiEndpointField(
+      endpoint: s.xai.endpoint,
+      onSave: (value) =>
+          onUpdate(s.copyWith(xai: s.xai.copyWith(endpoint: value))),
     ),
-    rows.ImageGenTextFieldItem(
-      label: 'imggen_endpoint'.tr(),
-      value: s.xai.endpoint,
-      hint: XaiConstants.defaultEndpoint,
-      onChanged: (v) => onUpdate(s.copyWith(xai: s.xai.copyWith(endpoint: v))),
-    ),
+    _XaiKeyField(endpoint: s.xai.endpoint, onAdmission: onAuthAdmission),
   ];
+}
+
+class _XaiEndpointField extends StatefulWidget {
+  const _XaiEndpointField({required this.endpoint, required this.onSave});
+
+  final String endpoint;
+  final ValueChanged<String> onSave;
+
+  @override
+  State<_XaiEndpointField> createState() => _XaiEndpointFieldState();
+}
+
+class _XaiEndpointFieldState extends State<_XaiEndpointField> {
+  late final _draft = TextEditingController(text: widget.endpoint);
+
+  @override
+  void didUpdateWidget(covariant _XaiEndpointField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.endpoint != oldWidget.endpoint &&
+        widget.endpoint != _draft.text) {
+      _draft.text = widget.endpoint;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => MenuFieldItem(
+    label: 'imggen_endpoint'.tr(),
+    controller: _draft,
+    placeholder: XaiConstants.defaultEndpoint,
+    suffix: IconButton(
+      tooltip: 'Save endpoint',
+      icon: const Icon(Icons.check),
+      onPressed: () => widget.onSave(_draft.text.trim()),
+    ),
+  );
+
+  @override
+  void dispose() {
+    _draft.dispose();
+    super.dispose();
+  }
+}
+
+class _XaiKeyField extends ConsumerStatefulWidget {
+  const _XaiKeyField({required this.endpoint, required this.onAdmission});
+
+  final String endpoint;
+  final VoidCallback onAdmission;
+
+  @override
+  ConsumerState<_XaiKeyField> createState() => _XaiKeyFieldState();
+}
+
+class _XaiKeyFieldState extends ConsumerState<_XaiKeyField> {
+  final _draft = TextEditingController();
+  bool _busy = false;
+
+  Future<void> _commit({required bool clear}) async {
+    final input = clear ? '' : _draft.text;
+    if (_busy || (!clear && input.trim().isEmpty)) return;
+    _draft.clear();
+    widget.onAdmission();
+    setState(() => _busy = true);
+    try {
+      await ref
+          .read(imageXaiAuthProvider.notifier)
+          .setApiKey(input, endpoint: widget.endpoint);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _XaiKeyField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.endpoint != widget.endpoint) _draft.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(imageXaiCredentialOwnerProvider, (_, _) => _draft.clear());
+    final auth = ref.watch(imageXaiAuthProvider);
+    final savedEndpoint = ref.watch(
+      imageGenSettingsProvider.select((value) => value.value?.xai.endpoint),
+    );
+    final endpointSaved = savedEndpoint == widget.endpoint;
+    final summary = auth.value;
+    return MenuFieldItem(
+      label: 'imggen_api_key'.tr(),
+      controller: _draft,
+      obscure: true,
+      placeholder: 'Enter a replacement key',
+      helper: !endpointSaved
+          ? 'Save the endpoint before replacing the key'
+          : _busy
+          ? 'Saving protected key…'
+          : auth.isLoading
+          ? 'Reading protected storage…'
+          : summary?.unknownCommit == true
+          ? 'Protected write outcome unknown'
+          : summary?.unavailable == true || auth.hasError
+          ? 'Protected storage unavailable'
+          : summary?.retired == true
+          ? 'Key action retired; check the saved endpoint'
+          : summary?.configured == true
+          ? 'Key configured for this endpoint (not validated)'
+          : 'No key configured for this endpoint',
+      helperIsError: summary?.unavailable == true || summary?.retired == true,
+      suffix: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: 'Replace key',
+            icon: const Icon(Icons.save_outlined),
+            onPressed: !endpointSaved || _busy || auth.isLoading
+                ? null
+                : () => _commit(clear: false),
+          ),
+          IconButton(
+            tooltip: 'Clear protected key',
+            icon: const Icon(Icons.key_off_outlined),
+            onPressed: _busy || auth.isLoading
+                ? null
+                : () => _commit(clear: true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _draft.dispose();
+    super.dispose();
+  }
 }
 
 /// Model-field rows for xAI Imagine. `quality` is only offered for the model

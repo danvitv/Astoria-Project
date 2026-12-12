@@ -59,6 +59,15 @@ abstract final class BackupSecretContainers {
     return jsonEncode(result) == jsonEncode(decoded) ? raw : jsonEncode(result);
   }
 
+  /// Protected xAI image credentials never travel through backup preferences.
+  static Object? withoutXaiImageKey(Object? raw) => transform(raw, (value) {
+    if (value is! Map || value['xai'] is! Map) return value;
+    return {
+      ...value,
+      'xai': Map<dynamic, dynamic>.from(value['xai'] as Map)..remove('apiKey'),
+    };
+  });
+
   /// Even a partial keyless archive can reroute APIs while leaving globals on
   /// the device. These universal overrides have no single proven owner.
   static Object? discardGlobalOverrides(
@@ -123,7 +132,8 @@ abstract final class BackupSecretContainers {
         ? policy(memoryFields)
         : null;
     if (handler != null) {
-      return refill ? handler.refill(backup, local) : handler.strip(backup);
+      final value = refill ? handler.refill(backup, local) : handler.strip(backup);
+      return key == 'gz_imggen_settings' ? withoutXaiImageKey(value) : value;
     }
     if (key != 'pipelineSettings') return backup;
     final l = document(local);

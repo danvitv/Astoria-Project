@@ -49,16 +49,20 @@ class ImageGenProcessor {
     final ownsNovelAi = novelAiOwner.captureGuard();
     final naisteraOwner = _ref.read(imageNaisteraCredentialOwnerProvider);
     final ownsNaistera = naisteraOwner.captureGuard();
+    final xaiOwner = _ref.read(imageXaiCredentialOwnerProvider);
+    final ownsXai = xaiOwner.captureGuard(requireReady: false);
     ImageGenApiType? protectedProvider;
     final errors = ImageGenErrorSanitizer(
       routmyCredentials: imageOwner,
       openrouterCredentials: openRouterOwner,
       novelaiCredentials: novelAiOwner,
       naisteraCredentials: naisteraOwner,
+      xaiCredentials: xaiOwner,
       checkResults: () =>
           protectedProvider == ImageGenApiType.openrouter ||
           protectedProvider == ImageGenApiType.novelai ||
-          protectedProvider == ImageGenApiType.naistera,
+          protectedProvider == ImageGenApiType.naistera ||
+          protectedProvider == ImageGenApiType.xai,
       checkNaisteraResults: () => protectedProvider == ImageGenApiType.naistera,
     );
     final imgGenSettings = await _ref.read(imageGenSettingsProvider.future);
@@ -69,7 +73,8 @@ class ImageGenProcessor {
         (imgGenSettings.apiType != ImageGenApiType.openrouter ||
             ownsOpenRouter()) &&
         (imgGenSettings.apiType != ImageGenApiType.novelai || ownsNovelAi()) &&
-        (imgGenSettings.apiType != ImageGenApiType.naistera || ownsNaistera());
+        (imgGenSettings.apiType != ImageGenApiType.naistera || ownsNaistera()) &&
+        (imgGenSettings.apiType != ImageGenApiType.xai || ownsXai());
     if (!ownsPublication()) return;
 
     final targetIdx = targetMessageId == null

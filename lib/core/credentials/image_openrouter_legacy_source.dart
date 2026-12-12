@@ -165,6 +165,7 @@ final class ImageOpenRouterLegacySource {
       throw const CredentialVaultAdmissionDenied();
     }
     if (admitted.containsKey('novelai') ||
+        admitted.containsKey('xai') ||
         admitted.containsKey('naisteraApiKey') ||
         admitted.containsKey('routmyApiKey') ||
         admitted.containsKey('ruRoutmyApiKey') ||

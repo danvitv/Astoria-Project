@@ -47,6 +47,7 @@ void showImageGenOptions<T>(
         ref.watch(imageOpenRouterCredentialOwnerProvider);
         ref.watch(imageNovelAiCredentialOwnerProvider);
         ref.watch(imageNaisteraCredentialOwnerProvider);
+        ref.watch(imageXaiCredentialOwnerProvider);
         final route = ModalRoute.of(sheetContext);
         final navigator = Navigator.of(sheetContext);
         return BottomSheetCards(

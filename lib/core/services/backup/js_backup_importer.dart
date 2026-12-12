@@ -9,6 +9,7 @@ import '../../db/app_db.dart';
 import '../../state/global_regex_provider.dart';
 import '../image_storage_service.dart';
 import 'backup_helpers.dart';
+import 'backup_xai_image_credentials.dart';
 import 'js_api_config_importer.dart';
 import 'js_character_importer.dart';
 import 'js_chat_importer.dart';
@@ -221,6 +222,7 @@ class JsBackupImporter extends BackupHelpers {
       }
 
       for (final entry in ls.entries) {
+        if (entry.key == BackupXaiImageCredentials.settingsKey) continue;
         if (entry.key.startsWith('gz_imggen_') && entry.value is String) {
           final value = entry.value as String;
           if (value == 'true' || value == 'false') {
@@ -232,7 +234,11 @@ class JsBackupImporter extends BackupHelpers {
           }
         }
       }
-      await prefs.remove('gz_imggen_settings');
+      if (prefs is TrackedSharedPreferences) {
+        await prefs.restoreImageSettings((current) =>
+            current is String && BackupXaiImageCredentials.hasLocalRecovery(current)
+            ? current : null);
+      }
 
       final regexScriptsRaw = ls['regex_scripts'] ?? kv['regex_scripts'];
       if (regexScriptsRaw is String) {

@@ -9,6 +9,7 @@ import '../../../core/credentials/image_routmy_credential_owner.dart';
 import '../../../core/credentials/image_openrouter_credential_owner.dart';
 import '../../../core/credentials/image_novelai_credential_owner.dart';
 import '../../../core/credentials/image_naistera_credential_owner.dart';
+import '../../../core/credentials/image_xai_credential_owner.dart';
 import '../../../core/credentials/secret_redactor.dart';
 import '../../../core/llm/transport/llm_capture_context.dart';
 import '../../../core/models/character.dart';
@@ -35,6 +36,7 @@ class ImageGenService {
     ImageOpenRouterCredentialOwner? openrouterCredentials,
     ImageNovelAiCredentialOwner? novelaiCredentials,
     ImageNaisteraCredentialOwner? naisteraCredentials,
+    ImageXaiCredentialOwner? xaiCredentials,
     // Trusted native transport fixture seam, forwarded to the existing binding.
     NaisteraImageProvider Function(
       String,
@@ -46,11 +48,13 @@ class ImageGenService {
        _openrouter = openrouterCredentials,
        _novelai = novelaiCredentials,
        _naistera = naisteraCredentials,
+       _xai = xaiCredentials,
        _errors = ImageGenErrorSanitizer(
          routmyCredentials: routmyCredentials,
          openrouterCredentials: openrouterCredentials,
          novelaiCredentials: novelaiCredentials,
          naisteraCredentials: naisteraCredentials,
+         xaiCredentials: xaiCredentials,
        ),
        _dispatcher = ImageGenDispatcher(
          routmyCredentials: routmyCredentials,
@@ -58,6 +62,7 @@ class ImageGenService {
          novelaiCredentials: novelaiCredentials,
          naisteraCredentials: naisteraCredentials,
          naisteraClientFactory: naisteraClientFactory,
+         xaiCredentials: xaiCredentials,
        );
 
   final ImageStorageService _imageStorage;
@@ -65,6 +70,7 @@ class ImageGenService {
   final ImageOpenRouterCredentialOwner? _openrouter;
   final ImageNovelAiCredentialOwner? _novelai;
   final ImageNaisteraCredentialOwner? _naistera;
+  final ImageXaiCredentialOwner? _xai;
   final ImageGenErrorSanitizer _errors;
   final ImageReferenceCollector _references = const ImageReferenceCollector();
   final ImageGenDispatcher _dispatcher;
@@ -78,6 +84,8 @@ class ImageGenService {
       ? _novelai?.captureGuard() ?? () => false
       : settings.apiType == ImageGenApiType.naistera
       ? _naisteraPublicationGuard(settings)
+      : settings.apiType == ImageGenApiType.xai
+      ? _xai?.captureGuard(requireReady: false) ?? () => false
       : () => true;
 
   bool Function() _naisteraPublicationGuard(ImageGenSettings settings) {
@@ -122,7 +130,8 @@ class ImageGenService {
       final safe = errors.sanitizeMessageErrors(currentText);
       if ((settings.apiType == ImageGenApiType.openrouter ||
               settings.apiType == ImageGenApiType.novelai ||
-              settings.apiType == ImageGenApiType.naistera) &&
+              settings.apiType == ImageGenApiType.naistera ||
+              settings.apiType == ImageGenApiType.xai) &&
           (!ownsPublication() ||
               !errors.messageErrorsAreCurrent(safe) ||
               settings.apiType == ImageGenApiType.naistera &&
@@ -246,6 +255,8 @@ class ImageGenService {
         ? _novelai?.capturePublicTextGuard(url: true)
         : settings.apiType == ImageGenApiType.naistera
         ? _naistera?.capturePublicTextGuard(url: true)
+        : settings.apiType == ImageGenApiType.xai
+        ? _xai?.capturePublicTextGuard()
         : _openrouter?.capturePublicTextGuard(url: true);
     final rawPrompt = instruction['prompt'] as String? ?? '';
     if (rawPrompt.isEmpty) {
@@ -301,7 +312,8 @@ class ImageGenService {
       }
       if ((settings.apiType == ImageGenApiType.openrouter ||
               settings.apiType == ImageGenApiType.novelai ||
-              settings.apiType == ImageGenApiType.naistera) &&
+              settings.apiType == ImageGenApiType.naistera ||
+              settings.apiType == ImageGenApiType.xai) &&
           publicPath?.call(savedPath) != true) {
         return _ImageOutcome.failure('Image URL unavailable');
       }
@@ -341,6 +353,11 @@ class ImageGenService {
   }) async {
     final ownsPublication = _publicationGuard(settings);
     final isNaistera = settings.apiType == ImageGenApiType.naistera;
+    final isXai = settings.apiType == ImageGenApiType.xai;
+    final publicXai = isXai ? _xai?.capturePublicTextGuard() : null;
+    if (isXai && (!ownsPublication() || publicXai?.call(prompt) != true)) {
+      throw StateError('xAI image operation unavailable');
+    }
     // Captured before collect's first await, not by the later dispatcher/client.
     final publicNaistera = isNaistera
         ? _naistera?.capturePublicTextGuard()
@@ -461,6 +478,7 @@ class ImageGenService {
       cancelToken: cancelToken,
       captureContext: captureContext,
       retainedNaisteraPublicGuard: publicNaistera,
+      retainedXaiPublicGuard: publicXai,
     );
     if (!ownsPublication()) throw StateError('Image credential owner retired');
     checkNaistera(collected);
@@ -536,6 +554,7 @@ class ImageGenErrorSanitizer {
     ImageOpenRouterCredentialOwner? openrouterCredentials,
     ImageNovelAiCredentialOwner? novelaiCredentials,
     ImageNaisteraCredentialOwner? naisteraCredentials,
+    ImageXaiCredentialOwner? xaiCredentials,
     this._checkResults,
     this._checkNaisteraResults,
   }) : _originalSink = activeErrorRedactor ?? _defaultRedactor,
@@ -545,10 +564,12 @@ class ImageGenErrorSanitizer {
        _originalNovelAiCoverage = novelaiCredentials?.capturePublicTextGuard(),
        _originalNaisteraCoverage = naisteraCredentials
            ?.capturePublicTextGuard(),
+       _originalXaiCoverage = xaiCredentials?.capturePublicTextGuard(),
        _publicResults = _captureResults(
          openrouterCredentials,
          novelaiCredentials,
          naisteraCredentials,
+         xaiCredentials,
        );
 
   static final _defaultRedactor = SecretRedactor();
@@ -564,6 +585,7 @@ class ImageGenErrorSanitizer {
   final bool Function(String)? _originalOpenRouterCoverage, _publicResults;
   final bool Function(String)? _originalNovelAiCoverage;
   final bool Function(String)? _originalNaisteraCoverage;
+  final bool Function(String)? _originalXaiCoverage;
   final bool Function()? _checkResults;
   final bool Function()? _checkNaisteraResults;
 
@@ -571,19 +593,23 @@ class ImageGenErrorSanitizer {
     ImageOpenRouterCredentialOwner? openrouter,
     ImageNovelAiCredentialOwner? novelai,
     ImageNaisteraCredentialOwner? naistera,
+    ImageXaiCredentialOwner? xai,
   ) {
     final originalOpenRouter = openrouter?.capturePublicTextGuard(url: true);
     final originalNovelAi = novelai?.capturePublicTextGuard(url: true);
     final originalNaistera = naistera?.capturePublicTextGuard(url: true);
+    final originalXai = xai?.capturePublicTextGuard();
     if (originalOpenRouter == null &&
         originalNovelAi == null &&
-        originalNaistera == null) {
+        originalNaistera == null &&
+        originalXai == null) {
       return null;
     }
     return (value) =>
         (originalOpenRouter?.call(value) ?? true) &&
         (originalNovelAi?.call(value) ?? true) &&
-        (originalNaistera?.call(value) ?? true);
+        (originalNaistera?.call(value) ?? true) &&
+        (originalXai?.call(value) ?? true);
   }
 
   bool get _checksResults =>
@@ -813,7 +839,8 @@ class ImageGenErrorSanitizer {
     if (_originalNovelAiCoverage?.call(safe) == false) {
       return SecretRedactor.removed;
     }
-    if (_originalNaisteraCoverage?.call(safe) == false) {
+    if (_originalNaisteraCoverage?.call(safe) == false ||
+        _originalXaiCoverage?.call(safe) == false) {
       return SecretRedactor.removed;
     }
     return safe.length > 200 ? SecretRedactor.limited : safe;

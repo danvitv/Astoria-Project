@@ -148,6 +148,7 @@ final class ImageRoutmyLegacySource {
     // trusted direct caller cannot bypass it through this older native helper.
     if (admitted.keys.any(credentialFields.contains) ||
         admitted.containsKey('naisteraApiKey') ||
+        admitted.containsKey('xai') ||
         admitted.containsKey('openrouter') ||
         admitted.containsKey('novelai')) {
       throw const CredentialVaultAdmissionDenied();

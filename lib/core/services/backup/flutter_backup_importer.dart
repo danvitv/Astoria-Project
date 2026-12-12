@@ -24,6 +24,7 @@ import 'backup_gallery_paths.dart';
 import 'backup_secrets.dart';
 import 'backup_secret_routes.dart';
 import 'backup_secret_containers.dart';
+import 'backup_xai_image_credentials.dart';
 
 class FlutterBackupImporter extends BackupHelpers {
   static const int _batchSize = 500;
@@ -450,6 +451,7 @@ class FlutterBackupImporter extends BackupHelpers {
     // Consolidation packages and leases are local work state, not backup
     // data. Preserve them unless the complete database/assets/settings restore
     // reaches its success boundary.
+    _cancel.check();
     await _restoreRepo.clearLocalConsolidationJobs();
   }
 
@@ -573,13 +575,24 @@ class FlutterBackupImporter extends BackupHelpers {
           // exports. Ignore them even in an incorrectly labelled archive.
           if (localSecrets != null && BackupSecrets.isSecretPref(key)) continue;
           final value = localSecrets == null
-              ? entry.value
+              ? BackupSecrets.stripXaiImageCredential(key, entry.value)
               : BackupSecrets.refillPref(
                   entry.value,
                   localSecrets[key],
                   key: key,
                 );
           try {
+            if (key == BackupXaiImageCredentials.settingsKey &&
+                value is String &&
+                prefs is TrackedSharedPreferences) {
+              await prefs.restoreImageSettings((current) {
+                _cancel.check();
+                return BackupXaiImageCredentials.restore(value, current)
+                    as String;
+              });
+              continue;
+            }
+            if (key == BackupXaiImageCredentials.settingsKey) continue;
             if (value is bool) {
               await prefs.setBool(key, value);
             } else if (value is int) {
@@ -594,6 +607,8 @@ class FlutterBackupImporter extends BackupHelpers {
                 value.map((e) => e.toString()).toList(),
               );
             }
+          } on ImportCancelledException {
+            rethrow;
           } catch (_) {
             // Skip individual keys that fail (e.g. type mismatch from older schema).
           }
@@ -1177,7 +1192,10 @@ class FlutterBackupImporter extends BackupHelpers {
     }
     for (final e in grouped.entries) {
       try {
-        await _restoreRepo.fillMissingCharacterGallery(e.key, jsonEncode(e.value));
+        await _restoreRepo.fillMissingCharacterGallery(
+          e.key,
+          jsonEncode(e.value),
+        );
       } catch (_) {}
     }
   }

@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../../../core/credentials/image_openrouter_destinations.dart';
+import '../../../core/credentials/image_xai_destinations.dart';
 import '../image_gen_constants.dart';
 import 'image_gen_http.dart';
 
@@ -13,9 +15,12 @@ import 'image_gen_http.dart';
 /// reference travels in `image`, two or three in `images`, each as
 /// `{type: 'image_url', url: <data URL>}`.
 class XaiImageProvider {
-  XaiImageProvider({this.baseUrl = XaiConstants.defaultEndpoint});
+  XaiImageProvider({
+    this.baseUrl = XaiConstants.defaultEndpoint,
+    ImageGenHttp? http,
+  }) : _http = http ?? ImageGenHttp();
 
-  final ImageGenHttp _http = ImageGenHttp();
+  final ImageGenHttp _http;
   final String baseUrl;
 
   Future<Uint8List> generate({
@@ -27,7 +32,16 @@ class XaiImageProvider {
     required String quality,
     List<Map<String, String>>? references,
     CancelToken? cancelToken,
+    void Function()? checkCurrent,
+    bool Function(String)? isPublicValue,
+    void Function(String url, int referenceCount)? onRequest,
   }) async {
+    final destinations = ImageXaiDestinations(baseUrl);
+    void check() {
+      checkCurrent?.call();
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+    }
+
     final refs = XaiConstants.supportsReferences(model)
         ? (references ?? const <Map<String, String>>[])
               .where((ref) => (ref['image'] ?? '').isNotEmpty)
@@ -52,14 +66,39 @@ class XaiImageProvider {
       body['images'] = refs.map(_imageInput).toList();
     }
 
-    final path = refs.isEmpty ? 'generations' : 'edits';
+    final url = refs.isEmpty ? destinations.generations : destinations.edits;
+    check();
+    bool public(String value) => isPublicValue?.call(value) ?? true;
+    if (!refs.every((ref) => _imageInput(ref).values.every(public))) {
+      throw StateError('xAI image reference unavailable');
+    }
+    onRequest?.call(url, refs.length);
+    check();
     final json = await _http.post(
-      url: '${XaiConstants.normalizeEndpoint(baseUrl)}/v1/images/$path',
+      url: url,
       apiKey: apiKey,
       body: body,
       cancelToken: cancelToken,
+      followRedirects: false,
+      checkXaiDispatch: check,
     );
-    return _extractImage(json, cancelToken);
+    check();
+    final bytes = await _extractImage(json, (url) {
+      check();
+      ImageOpenRouterDestinations.validateDownload(url);
+      if (isPublicValue?.call(url) == false) {
+        throw StateError('xAI image download unavailable');
+      }
+      // Use the separate unauthenticated client. Redirects must not turn the
+      // validated response URL into an unchecked outbound destination.
+      return ImageGenHttp.downloadImage(
+        url,
+        cancelToken: cancelToken,
+        followRedirects: false,
+      );
+    });
+    check();
+    return bytes;
   }
 
   /// The collector hands over bare base64 plus the mime it read off the file;
@@ -75,7 +114,7 @@ class XaiImageProvider {
 
   Future<Uint8List> _extractImage(
     Map<String, dynamic> json,
-    CancelToken? cancelToken,
+    Future<Uint8List> Function(String) download,
   ) async {
     final data = json['data'];
     if (data is List) {
@@ -90,13 +129,13 @@ class XaiImageProvider {
         }
         final url = entry['url'] as String?;
         if (url != null && url.isNotEmpty) {
-          return ImageGenHttp.downloadImage(url, cancelToken: cancelToken);
+          return download(url);
         }
       }
     }
     final url = json['url'];
     if (url is String && url.isNotEmpty) {
-      return ImageGenHttp.downloadImage(url, cancelToken: cancelToken);
+      return download(url);
     }
     throw Exception('No b64_json or url in xAI image response');
   }

@@ -459,6 +459,8 @@ class ExtensionPostGenService {
     final ownsNovelAi = originalNovelAi.captureGuard();
     final originalNaistera = _ref.read(imageNaisteraCredentialOwnerProvider);
     final ownsNaistera = originalNaistera.captureGuard();
+    final ownsXai = _ref.read(imageXaiCredentialOwnerProvider)
+        .captureGuard(requireReady: false);
     bool ownsOriginalRerun() =>
         _ref.mounted &&
         identical(_repo, originalRepo) &&
@@ -484,8 +486,9 @@ class ExtensionPostGenService {
             (ownsNaistera() &&
                 identical(
                   _ref.read(imageNaisteraCredentialOwnerProvider),
-                  originalNaistera,
-                )));
+                   originalNaistera,
+                 ))) &&
+        (imageSettings?.apiType != ImageGenApiType.xai || ownsXai());
     if (!ownsOriginalRerun()) return;
     final rows = await originalRepo.getByMessageId(
       sessionId,

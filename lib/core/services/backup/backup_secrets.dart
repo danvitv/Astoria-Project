@@ -182,7 +182,12 @@ abstract final class BackupSecrets {
           local,
           isSecretField,
           refill: true,
-        );
+         );
+
+  static Object? stripXaiImageCredential(String key, Object? value) =>
+      key == 'gz_imggen_settings'
+      ? BackupSecretContainers.withoutXaiImageKey(value)
+      : value;
 
   /// Keep named credential parameters only in local restore snapshots.
   static Object? snapshotParameters(Object? raw) =>

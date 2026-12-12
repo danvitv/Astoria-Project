@@ -8,11 +8,14 @@ import '../../../core/credentials/image_openrouter_destinations.dart';
 import '../../../core/credentials/image_novelai_credential_owner.dart';
 import '../../../core/credentials/image_novelai_destinations.dart';
 import '../../../core/credentials/image_naistera_credential_owner.dart';
+import '../../../core/credentials/image_xai_credential_owner.dart';
+import '../../../core/credentials/image_xai_destinations.dart';
 import '../../../core/llm/transport/endpoint_normalizer.dart';
 import '../image_gen_models.dart';
 import 'comfyui_image_provider.dart';
 import 'image_gen_http.dart';
 import 'naistera_image_provider.dart';
+import 'xai_image_dispatch.dart';
 
 /// Lightweight connectivity and model-discovery requests for the image-gen
 /// settings sheet. Generation itself remains in the provider-specific clients.
@@ -22,6 +25,7 @@ class ImageGenConnectionService {
   final ImageOpenRouterCredentialOwner? _openrouter;
   final ImageNovelAiCredentialOwner? _novelai;
   final ImageNaisteraCredentialOwner? _naistera;
+  final ImageXaiCredentialOwner? _xai;
 
   ImageGenConnectionService({
     Dio? dio,
@@ -29,10 +33,12 @@ class ImageGenConnectionService {
     ImageOpenRouterCredentialOwner? openrouterCredentials,
     ImageNovelAiCredentialOwner? novelaiCredentials,
     ImageNaisteraCredentialOwner? naisteraCredentials,
+    ImageXaiCredentialOwner? xaiCredentials,
   }) : _routmy = routmyCredentials,
        _openrouter = openrouterCredentials,
        _novelai = novelaiCredentials,
        _naistera = naisteraCredentials,
+       _xai = xaiCredentials,
        _dio =
            dio ??
            Dio(
@@ -63,13 +69,7 @@ class ImageGenConnectionService {
         );
         await _get(_geminiModelsUrl(connection.endpoint), connection.apiKey);
       case ImageGenApiType.xai:
-        if (settings.xai.apiKey.trim().isEmpty) {
-          throw StateError('xAI API key not configured');
-        }
-        await _get(
-          '${XaiConstants.normalizeEndpoint(settings.xai.endpoint)}/v1/models',
-          settings.xai.apiKey,
-        );
+        await _xaiModelsRequest(settings);
       case ImageGenApiType.naistera:
         final owner = _naistera;
         if (owner == null) {
@@ -158,17 +158,38 @@ class ImageGenConnectionService {
   /// Image models exposed by xAI. The listing mixes chat and image models, so
   /// only the ones whose id reads as an image model are kept.
   Future<List<String>> fetchXaiModels(ImageGenSettings settings) async {
-    final data = await _get(
-      '${XaiConstants.normalizeEndpoint(settings.xai.endpoint)}/v1/models',
-      settings.xai.apiKey,
-    );
+    final owner = _xaiOwner;
+    final current = owner.captureGuard();
+    final public = owner.capturePublicTextGuard();
+    final data = await _xaiModelsRequest(settings);
+    if (!current()) return const [];
     final models = data is Map ? data['data'] : null;
     if (models is! List) return const [];
     return models
         .whereType<Map<Object?, Object?>>()
-        .map((model) => model['id']?.toString() ?? '')
-        .where((id) => id.isNotEmpty && id.toLowerCase().contains('image'))
+        .map((model) => model['id'])
+        .whereType<String>()
+        .where((id) => id.toLowerCase().contains('image') && public(id))
         .toList();
+  }
+
+  ImageXaiCredentialOwner get _xaiOwner =>
+      _xai ?? (throw StateError('Native xAI image credential owner unavailable'));
+
+  Future<dynamic> _xaiModelsRequest(ImageGenSettings settings) {
+    final destinations = ImageXaiDestinations(settings.xai.endpoint);
+    return _xaiOwner.withApiKey(
+      destinations: destinations,
+      consume: (key, check) {
+        check();
+        return dispatchXaiImageRequest(
+          dio: _dio, url: destinations.models, method: 'GET', key: key,
+          checkCurrent: check,
+          request: (client) => _get(destinations.models, key,
+            client: client, followRedirects: false),
+        );
+      },
+    );
   }
 
   Future<List<NaisteraModelInfo>> fetchNaisteraModels(
@@ -467,8 +488,9 @@ class ImageGenConnectionService {
     Map<String, String> extraHeaders = const {},
     bool followRedirects = true,
     Duration? receiveTimeout,
+    Dio? client,
   }) async {
-    final response = await _dio.get<dynamic>(
+    final response = await (client ?? _dio).get<dynamic>(
       url,
       options: Options(
         headers: {
@@ -478,6 +500,7 @@ class ImageGenConnectionService {
         },
         validateStatus: (_) => true,
         followRedirects: followRedirects,
+        maxRedirects: client == null ? null : 0,
         receiveTimeout: receiveTimeout,
       ),
     );

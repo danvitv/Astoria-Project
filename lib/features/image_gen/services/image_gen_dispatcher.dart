@@ -8,6 +8,8 @@ import '../../../core/credentials/image_openrouter_destinations.dart';
 import '../../../core/credentials/image_novelai_credential_owner.dart';
 import '../../../core/credentials/image_novelai_destinations.dart';
 import '../../../core/credentials/image_naistera_credential_owner.dart';
+import '../../../core/credentials/image_xai_credential_owner.dart';
+import '../../../core/credentials/image_xai_destinations.dart';
 import '../../../core/llm/transport/llm_capture_context.dart';
 import '../../../core/llm/transport/llm_request_capture.dart';
 import '../image_gen_capabilities.dart';
@@ -39,6 +41,7 @@ class ImageGenDispatcher {
     this.novelaiClientFactory,
     this.naisteraCredentials,
     this.naisteraClientFactory,
+    this.xaiCredentials,
   });
 
   final ImageRoutmyCredentialOwner? routmyCredentials;
@@ -61,6 +64,7 @@ class ImageGenDispatcher {
     bool Function(String),
   )?
   naisteraClientFactory;
+  final ImageXaiCredentialOwner? xaiCredentials;
 
   Future<Uint8List> generate({
     required ImageGenSettings settings,
@@ -76,6 +80,7 @@ class ImageGenDispatcher {
     // Retain the service's pre-reference-await coverage; this only strengthens
     // the original/current owner policy and never changes credential custody.
     bool Function(String)? retainedNaisteraPublicGuard,
+    bool Function(String)? retainedXaiPublicGuard,
   }) async {
     // Policy sees the original complete model before diagnostics or transport.
     final currentNaistera = naisteraCredentials?.capturePublicTextGuard();
@@ -137,7 +142,8 @@ class ImageGenDispatcher {
       },
     );
     if (settings.apiType != ImageGenApiType.novelai &&
-        settings.apiType != ImageGenApiType.naistera) {
+        settings.apiType != ImageGenApiType.naistera &&
+        settings.apiType != ImageGenApiType.xai) {
       recordDiagnostic();
     }
     switch (settings.apiType) {
@@ -159,6 +165,8 @@ class ImageGenDispatcher {
           instructionAspectRatio,
           instructionImageSize,
           cancelToken,
+          retainedXaiPublicGuard,
+          captureContext,
         );
       case ImageGenApiType.electronhub:
         return _electronhub(
@@ -354,26 +362,52 @@ class ImageGenDispatcher {
     String? instructionAspectRatio,
     String? instructionImageSize,
     CancelToken? cancelToken,
+    bool Function(String)? retainedPublic,
+    LlmCaptureContext? captureContext,
   ) {
     final config = settings.xai;
-    return XaiImageProvider(baseUrl: config.endpoint).generate(
-      apiKey: config.apiKey,
-      model: config.model,
-      prompt: prompt,
-      aspectRatio: _validOverride(
-        instructionAspectRatio,
-        XaiConstants.aspectRatios,
-        config.aspectRatio,
-      ),
-      // The tag writes `1K` / `2K`; xAI spells them lowercase.
-      resolution: _validOverride(
-        instructionImageSize?.toLowerCase(),
-        XaiConstants.resolutions,
-        config.resolution,
-      ),
-      quality: config.quality,
-      references: references,
-      cancelToken: cancelToken,
+    final owner = xaiCredentials;
+    if (owner == null) throw StateError('Native xAI image credential owner unavailable');
+    final destinations = ImageXaiDestinations(config.endpoint);
+    final publicNow = owner.capturePublicTextGuard();
+    bool public(String value) => publicNow(value) && (retainedPublic?.call(value) ?? true);
+    return owner.withApiKey(
+      destinations: destinations,
+      consume: (key, check) {
+        check();
+        if (![config.endpoint, config.model, prompt].every(public)) {
+          throw StateError('xAI image request unavailable');
+        }
+        return XaiImageProvider(baseUrl: config.endpoint).generate(
+          apiKey: key,
+          model: config.model,
+          prompt: prompt,
+          aspectRatio: _validOverride(
+            instructionAspectRatio,
+            XaiConstants.aspectRatios,
+            config.aspectRatio,
+          ),
+          // The tag writes `1K` / `2K`; xAI spells them lowercase.
+          resolution: _validOverride(
+            instructionImageSize?.toLowerCase(),
+            XaiConstants.resolutions,
+            config.resolution,
+          ),
+          quality: config.quality,
+          references: references,
+          cancelToken: cancelToken,
+          checkCurrent: check,
+          isPublicValue: public,
+          onRequest: (url, referenceCount) => LlmRequestCapture.recordAuxiliary(
+            stage: captureContext?.stage ?? 'image.generate',
+            endpoint: url,
+            model: config.model,
+            context: captureContext,
+            messages: [{'role': 'prompt', 'content': prompt}],
+            params: {'apiType': settings.apiType.name, 'referenceCount': referenceCount},
+          ),
+        );
+      },
     );
   }
 

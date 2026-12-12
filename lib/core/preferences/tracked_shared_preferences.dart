@@ -177,6 +177,30 @@ final class TrackedSharedPreferences implements SharedPreferences {
   @override
   Future<bool> setString(String key, String value) =>
       _write(key, () => delegate.setString(key, value));
+
+  /// Restore's narrow mixed-image mutation: read and write on the same FIFO.
+  /// Returning the current value skips the write; null removes the document.
+  Future<bool> restoreImageSettings(String? Function(Object? current) restore) {
+    const key = 'gz_imggen_settings';
+    return SavedPreferencesWrites.run(
+      [key],
+      () => SavedPreferencesWrites.serializeImageRoutmy(() async {
+        if (!store.current) return false;
+        final current = delegate.get(key);
+        final next = restore(current);
+        if (next == current) return true;
+        var acknowledged = false;
+        try {
+          return acknowledged = await (next == null
+              ? delegate.remove(key)
+              : delegate.setString(key, next));
+        } finally {
+          store.owner.acknowledge(store, key, acknowledged);
+        }
+      }),
+    );
+  }
+
   @override
   Future<bool> setStringList(String key, List<String> value) =>
       _write(key, () => delegate.setStringList(key, value));

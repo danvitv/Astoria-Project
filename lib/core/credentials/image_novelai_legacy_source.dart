@@ -8,6 +8,7 @@ import 'credential_slot.dart';
 import 'credential_vault.dart';
 import 'image_novelai_destinations.dart';
 import 'image_openrouter_legacy_source.dart';
+import 'image_xai_legacy_source.dart';
 import 'secret_redaction_coordinator.dart';
 
 /// Only the original nested image document is a legacy NovelAI key source.
@@ -130,6 +131,7 @@ final class ImageNovelAiLegacySource {
     required bool Function() isCurrent,
     required Future<bool> Function(bool Function()) hasNativeRecord,
     required Future<bool> Function(bool Function()) hasOpenRouterRecord,
+    Future<bool> Function(bool Function())? hasXaiRecord,
   }) {
     late final Map<String, dynamic> admitted;
     try {
@@ -142,7 +144,7 @@ final class ImageNovelAiLegacySource {
         admitted.containsKey('ruRoutmyApiKey')) {
       throw const CredentialVaultAdmissionDenied();
     }
-    for (final family in ['novelai', 'openrouter']) {
+    for (final family in ['novelai', 'openrouter', 'xai']) {
       if (admitted.containsKey(family) &&
           (admitted[family] is! Map<String, dynamic> ||
               (admitted[family] as Map).containsKey('apiKey'))) {
@@ -189,6 +191,12 @@ final class ImageNovelAiLegacySource {
             !await hasOpenRouterRecord(
               () => isCurrent() && admission.current,
             )) {
+          throw const CredentialVaultAdmissionDenied();
+        }
+        final xai = admitted['xai'];
+        if (xai is Map && xai.containsKey('endpoint') &&
+            ImageXaiLegacySource.changesLegacyDestination(root, updated) &&
+            !(await hasXaiRecord?.call(() => isCurrent() && admission.current) ?? false)) {
           throw const CredentialVaultAdmissionDenied();
         }
         final value = jsonEncode(updated);

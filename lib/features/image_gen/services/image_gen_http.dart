@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../../core/utils/error_format.dart';
+import 'xai_image_dispatch.dart';
 
 class ImageGenHttp {
   final Dio _dio;
@@ -26,6 +27,7 @@ class ImageGenHttp {
     Map<String, String>? extraHeaders,
     CancelToken? cancelToken,
     bool? followRedirects,
+    void Function()? checkXaiDispatch,
   }) async {
     final headers = <String, String>{
       'Content-Type': 'application/json',
@@ -34,12 +36,27 @@ class ImageGenHttp {
       ...?extraHeaders,
     };
     try {
-      final response = await _dio.post<Map<String, dynamic>>(
+      Future<Response<Map<String, dynamic>>> send(Dio client) => client.post(
         url,
         data: body,
-        options: Options(headers: headers, followRedirects: followRedirects),
+        options: Options(
+          headers: headers,
+          followRedirects: checkXaiDispatch == null ? followRedirects : false,
+          maxRedirects: checkXaiDispatch == null ? null : 0,
+        ),
         cancelToken: cancelToken,
       );
+      final response = checkXaiDispatch == null
+          ? await send(_dio)
+          : await dispatchXaiImageRequest(
+              dio: _dio,
+              url: url,
+              method: 'POST',
+              key: apiKey!,
+              checkCurrent: checkXaiDispatch,
+              cancelToken: cancelToken,
+              request: send,
+            );
       return response.data ?? {};
     } on DioException {
       rethrow;
@@ -148,6 +165,7 @@ class ImageGenHttp {
   static Future<Uint8List> downloadImage(
     String url, {
     CancelToken? cancelToken,
+    bool followRedirects = true,
   }) async {
     final dio = Dio(
       BaseOptions(
@@ -158,7 +176,10 @@ class ImageGenHttp {
     try {
       final response = await dio.get<Uint8List>(
         url,
-        options: Options(responseType: ResponseType.bytes),
+        options: Options(
+          responseType: ResponseType.bytes,
+          followRedirects: followRedirects,
+        ),
         cancelToken: cancelToken,
       );
       return response.data ?? Uint8List(0);
