@@ -516,6 +516,7 @@ class GenerationPipeline {
       studioTurnConfig: studioTurnConfig,
       studioResponseCommitEvidence: result.studioResponseCommitEvidence,
       isContinuation: true,
+      genId: genId,
     );
     if (durableSession == null) return null;
     if (!ctx.ref.mounted || !ctx.abortHandler.isCurrentGen(genId)) return null;

@@ -235,6 +235,7 @@ class AbortHandler {
             partialStreaming,
             restorationSnapshot,
             stoppedToken,
+            ownsAbort,
           );
         }
         if (!ownsAbort()) return;
@@ -305,6 +306,7 @@ class AbortHandler {
     StreamingState partialStreaming,
     String continuationId,
     CancelToken? stoppedToken,
+    bool Function() ownsAbort,
   ) async {
     final messages = current.session?.messages ?? const <ChatMessage>[];
     final idx = messages.indexWhere((m) => m.id == continuationId);
@@ -330,6 +332,7 @@ class AbortHandler {
     final ChatSession? updated;
     try {
       updated = await _mutateSession(session.id, (latest) {
+        if (!ownsAbort()) return null;
         final latestIdx = latest.messages.indexWhere(
           (m) => m.id == continuationId,
         );
@@ -371,6 +374,7 @@ class AbortHandler {
     StreamingState partialStreaming,
     ChatMessage? restoration,
     CancelToken? stoppedToken,
+    bool Function() ownsAbort,
   ) async {
     final session = current.session;
     if (session == null) return null;
@@ -382,6 +386,7 @@ class AbortHandler {
         partialStreaming,
         continuationId,
         stoppedToken,
+        ownsAbort,
       );
     }
 
