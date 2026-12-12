@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
@@ -85,7 +86,50 @@ enum MemoryConsolidationRetryResult {
   queued,
   queuedSubset,
   noCurrentSources,
+  heldRetryRetired,
   changed,
+}
+
+/// Local-only confirmation snapshot. The Assistant receives counts and status,
+/// while the transaction compares the original and selected durable rows.
+final class MemoryConsolidationRetryPlan {
+  MemoryConsolidationRetryPlan._(
+    this.job,
+    this.packageNumber,
+    List<MemoryConsolidationJobItemRow> items,
+    List<MemoryConsolidationJobItemRow> retryItems,
+    this._replacement, {
+    List<MemoryConsolidationJobItemRow> replacementItems = const [],
+  }) : _items = List.unmodifiable(items),
+       _retryItems = List.unmodifiable(retryItems),
+       _replacementItems = List.unmodifiable(replacementItems);
+
+  final MemoryConsolidationJobRow job;
+  final int packageNumber;
+  final List<MemoryConsolidationJobItemRow> _items,
+      _retryItems,
+      _replacementItems;
+  final MemoryConsolidationJobRow? _replacement;
+
+  static const _sameItems =
+      UnorderedIterableEquality<MemoryConsolidationJobItemRow>();
+
+  int get sourceCount => _items.length;
+  int get retryCount => _retryItems.length;
+  bool get retiresOriginal => retryCount < sourceCount;
+  bool get revivesReplacement => _replacement != null;
+
+  bool _matches(MemoryConsolidationRetryPlan other) =>
+      job == other.job &&
+      packageNumber == other.packageNumber &&
+      _replacement == other._replacement &&
+      _sameItems.equals(_items, other._items) &&
+      _sameItems.equals(_retryItems, other._retryItems) &&
+      _sameItems.equals(_replacementItems, other._replacementItems);
+}
+
+final class _RetryObservationChanged implements Exception {
+  const _RetryObservationChanged();
 }
 
 /// Connects durable consolidation jobs to generation and reviewed acceptance.
@@ -432,10 +476,229 @@ class MemoryConsolidationBatchService {
   /// Never substitute a newer revision or narrow an event rebuild.
   Future<MemoryConsolidationRetryResult> retryPackage(
     MemoryConsolidationJobRow displayed,
-  ) => db.transaction(() async {
-    final job = await (db.select(
-      db.memoryConsolidationJobRows,
-    )..where((row) => row.id.equals(displayed.id))).getSingleOrNull();
+  ) => db.transaction(() => _retryPackage(displayed));
+
+  /// Stages an Assistant-confirmed retry locally. The transaction never
+  /// publishes a dispatchable job, including for a new or revived subset.
+  Future<bool> holdFailedRetry(
+    MemoryConsolidationRetryPlan confirmed, {
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return false;
+    try {
+      return await db.transaction(() async {
+        final displayed = confirmed.job;
+        final latest = await _observeFailedRetry(
+          displayed,
+          confirmed.packageNumber,
+          isCurrent,
+        );
+        if (latest == null || !confirmed._matches(latest) || !isCurrent()) {
+          return false;
+        }
+        final result = await _retryPackage(
+          displayed,
+          isCurrent: isCurrent,
+          confirmed: latest,
+        );
+        final expected = latest.retiresOriginal
+            ? MemoryConsolidationRetryResult.queuedSubset
+            : MemoryConsolidationRetryResult.queued;
+        if (result != expected || !isCurrent()) {
+          throw const _RetryObservationChanged();
+        }
+        final pending = latest.retiresOriginal
+            ? await jobRepo.getByRequestKey(
+                _requestKey(
+                  displayed.sessionId,
+                  displayed.branchId,
+                  latest._retryItems.map(_retryItemInput).toList(),
+                ),
+              )
+            : await jobRepo.getJob(displayed.id);
+        // Roll back the retirement as well if the hold or admission is lost.
+        if (pending == null ||
+            !isCurrent() ||
+            !await jobRepo.holdForNativeDispatch(pending) ||
+            !isCurrent()) {
+          throw const _RetryObservationChanged();
+        }
+        return true;
+      });
+    } on _RetryObservationChanged {
+      return false;
+    }
+  }
+
+  /// The native queue calls this only after a separate dispatch confirmation.
+  /// Revalidate the fixed source set; dispatch can never narrow it again.
+  Future<MemoryConsolidationRetryResult> dispatchHeldRetry(
+    MemoryConsolidationJobRow displayed, {
+    required int packageNumber,
+    required bool Function() isCurrent,
+  }) async {
+    try {
+      return await db.transaction(() async {
+        final job = await jobRepo.getJob(displayed.id);
+        if (!isCurrent() ||
+            job == null ||
+            job != displayed ||
+            !MemoryConsolidationJobRepo.awaitsNativeDispatch(job)) {
+          return MemoryConsolidationRetryResult.changed;
+        }
+        if (await jobRepo.packageNumber(job) != packageNumber || !isCurrent()) {
+          return MemoryConsolidationRetryResult.changed;
+        }
+        final items = await jobRepo.getItems(job.id);
+        final stale =
+            MemoryConsolidationJobRepo.isEventRebuild(job) ||
+            items.isEmpty ||
+            items.any((item) => item.status != 'pending') ||
+            (await _uncoveredRetryItems(job, items)).length != items.length;
+        final exact = stale
+            ? const <MemoryConsolidationJobItemRow>[]
+            : await _verifiedRetryItems(job, items, requireMode: true);
+        if (stale || exact.length != items.length) {
+          // A temporary mode change must not discard a still-valid package.
+          if (!stale &&
+              (await _verifiedRetryItems(job, items)).length == items.length) {
+            return MemoryConsolidationRetryResult.changed;
+          }
+          if (!isCurrent() ||
+              !await jobRepo.cancel(job.id, expectedVersion: job.version)) {
+            return MemoryConsolidationRetryResult.changed;
+          }
+          if (!isCurrent()) throw const _RetryObservationChanged();
+          return MemoryConsolidationRetryResult.heldRetryRetired;
+        }
+        if (!isCurrent() || !await jobRepo.releaseNativeDispatch(job)) {
+          return MemoryConsolidationRetryResult.changed;
+        }
+        if (!isCurrent()) throw const _RetryObservationChanged();
+        return MemoryConsolidationRetryResult.queued;
+      });
+    } on _RetryObservationChanged {
+      return MemoryConsolidationRetryResult.changed;
+    }
+  }
+
+  Future<MemoryConsolidationRetryPlan?> observeFailedRetry(
+    MemoryConsolidationJobRow displayed, {
+    required int packageNumber,
+    required bool Function() isCurrent,
+  }) => db.transaction(
+    () => _observeFailedRetry(displayed, packageNumber, isCurrent),
+  );
+
+  Future<MemoryConsolidationRetryPlan?> _observeFailedRetry(
+    MemoryConsolidationJobRow displayed,
+    int packageNumber,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent() ||
+        displayed.status != 'failed' ||
+        MemoryConsolidationJobRepo.isEventRebuild(displayed) ||
+        MemoryConsolidationJobRepo.awaitsNativeDispatch(displayed)) {
+      return null;
+    }
+    final job = await jobRepo.getJob(displayed.id);
+    if (job == null || job != displayed || !isCurrent()) return null;
+    if (await jobRepo.packageNumber(job) != packageNumber || !isCurrent()) {
+      return null;
+    }
+    final items = await jobRepo.getItems(job.id);
+    if (items.isEmpty ||
+        items.any(
+          (item) => item.status != 'pending' && item.status != 'failed',
+        ) ||
+        !isCurrent()) {
+      return null;
+    }
+    final exact = await _verifiedRetryItems(job, items, requireMode: true);
+    if (exact.isEmpty || !isCurrent()) return null;
+    if (job.lastError != 'package_source_unavailable') {
+      return exact.length == items.length &&
+              (await _uncoveredRetryItems(job, exact)).length == items.length &&
+              isCurrent()
+          ? MemoryConsolidationRetryPlan._(
+              job,
+              packageNumber,
+              items,
+              items,
+              null,
+            )
+          : null;
+    }
+    final available = await _uncoveredRetryItems(job, exact);
+    if (!isCurrent() || available.isEmpty) return null;
+    if (available.length == items.length) {
+      return MemoryConsolidationRetryPlan._(
+        job,
+        packageNumber,
+        items,
+        items,
+        null,
+      );
+    }
+    final reserved = await jobRepo.getReservedSources(
+      sessionId: job.sessionId,
+      branchId: job.branchId,
+      excludingJobId: job.id,
+    );
+    final subset = available
+        .where(
+          (item) => !reserved.contains(_retryItemInput(item).sourceIdentity),
+        )
+        .toList();
+    if (subset.isEmpty || !isCurrent()) return null;
+    final key = _requestKey(
+      job.sessionId,
+      job.branchId,
+      subset.map(_retryItemInput).toList(),
+    );
+    final replacement = await jobRepo.getByRequestKey(key);
+    if (!isCurrent()) return null;
+    if (replacement == null) {
+      return MemoryConsolidationRetryPlan._(
+        job,
+        packageNumber,
+        items,
+        subset,
+        null,
+      );
+    }
+    if (!MemoryConsolidationJobRepo.canRevive(replacement) ||
+        replacement.sessionId != job.sessionId ||
+        replacement.branchId != job.branchId) {
+      return null;
+    }
+    final replacementItems = await jobRepo.getItems(replacement.id);
+    if (!isCurrent() ||
+        replacementItems.any((item) => item.status == 'accepted') ||
+        _requestKey(
+              job.sessionId,
+              job.branchId,
+              replacementItems.map(_retryItemInput).toList(),
+            ) !=
+            key) {
+      return null;
+    }
+    return MemoryConsolidationRetryPlan._(
+      job,
+      packageNumber,
+      items,
+      subset,
+      replacement,
+      replacementItems: replacementItems,
+    );
+  }
+
+  Future<MemoryConsolidationRetryResult> _retryPackage(
+    MemoryConsolidationJobRow displayed, {
+    MemoryConsolidationRetryPlan? confirmed,
+    bool Function()? isCurrent,
+  }) async {
+    final job = confirmed?.job ?? await jobRepo.getJob(displayed.id);
     if (job == null || job.version != displayed.version) {
       return MemoryConsolidationRetryResult.changed;
     }
@@ -445,6 +708,9 @@ class MemoryConsolidationBatchService {
       return MemoryConsolidationRetryResult.changed;
     }
     Future<MemoryConsolidationRetryResult> requeueOriginal() async {
+      if (isCurrent?.call() == false) {
+        return MemoryConsolidationRetryResult.changed;
+      }
       final queued = cancelledByUser
           ? (await jobRepo.revive(job.id)).status == 'pending'
           : await jobRepo.retryFailed(job.id);
@@ -455,36 +721,23 @@ class MemoryConsolidationBatchService {
 
     // A user cancellation replaces lastError, so it cannot tell us whether
     // this package was previously blocked by stale sources.
-    if (MemoryConsolidationJobRepo.isEventRebuild(job) ||
+    if ((confirmed != null && !confirmed.retiresOriginal) ||
+        MemoryConsolidationJobRepo.isEventRebuild(job) ||
         (!cancelledByUser && job.lastError != 'package_source_unavailable')) {
       return requeueOriginal();
     }
-    final items = await jobRepo.getItems(job.id);
-    final verified = await packBuilder.getVerifiedScanSources(
-      sessionId: job.sessionId,
-      branchId: job.branchId,
-      includeInherited: true,
-      memoryEntryIds: items.map((item) => item.memoryEntryId),
-    );
-    final exact = [
-      for (final item in items)
-        MemoryConsolidationJobItemInput(
-          memoryEntryId: item.memoryEntryId,
-          revisionId: item.revisionId,
-          fingerprint: item.fingerprint,
-          proposedEventId: item.proposedEventId,
-        ),
-    ].where((item) => _matchesVerified(item.sourceIdentity, verified)).toList();
-    if (exact.isEmpty) return MemoryConsolidationRetryResult.noCurrentSources;
-    final covered = await coveredEntryIds(
-      sessionId: job.sessionId,
-      branchId: job.branchId,
-    );
-    final available = exact
-        .where((item) => !covered.contains(item.memoryEntryId))
-        .toList();
-    if (available.length == items.length) {
-      return requeueOriginal();
+    final List<MemoryConsolidationJobItemRow> available;
+    if (confirmed != null) {
+      available = confirmed._retryItems;
+    } else {
+      final items = await jobRepo.getItems(job.id);
+      final exact = await _verifiedRetryItems(job, items);
+      if (exact.isEmpty) return MemoryConsolidationRetryResult.noCurrentSources;
+      available = await _uncoveredRetryItems(job, exact);
+      if (available.length == items.length) return requeueOriginal();
+    }
+    if (isCurrent?.call() == false) {
+      return MemoryConsolidationRetryResult.changed;
     }
     if (!cancelledByUser &&
         !await jobRepo.cancel(
@@ -494,17 +747,71 @@ class MemoryConsolidationBatchService {
         )) {
       return MemoryConsolidationRetryResult.changed;
     }
+    if (isCurrent?.call() == false) {
+      return MemoryConsolidationRetryResult.changed;
+    }
+    final retryItems = available.map(_retryItemInput).toList();
     final rows = await jobRepo.createUnreservedPackages(
       sessionId: job.sessionId,
       branchId: job.branchId,
-      packages: [available],
+      packages: [retryItems],
       requestKeyForItems: (items) =>
           _requestKey(job.sessionId, job.branchId, items),
     );
+    final replacement = confirmed?._replacement;
+    if (confirmed != null &&
+        (rows.length != 1 ||
+            rows.single.requestKey !=
+                _requestKey(job.sessionId, job.branchId, retryItems) ||
+            (replacement != null && rows.single.id != replacement.id))) {
+      return MemoryConsolidationRetryResult.changed;
+    }
     return rows.any((row) => row.status == 'pending')
         ? MemoryConsolidationRetryResult.queuedSubset
         : MemoryConsolidationRetryResult.changed;
-  });
+  }
+
+  static MemoryConsolidationJobItemInput _retryItemInput(
+    MemoryConsolidationJobItemRow item,
+  ) => MemoryConsolidationJobItemInput(
+    memoryEntryId: item.memoryEntryId,
+    revisionId: item.revisionId,
+    fingerprint: item.fingerprint,
+    proposedEventId: item.proposedEventId,
+  );
+
+  Future<List<MemoryConsolidationJobItemRow>> _verifiedRetryItems(
+    MemoryConsolidationJobRow job,
+    List<MemoryConsolidationJobItemRow> items, {
+    bool requireMode = false,
+  }) async {
+    final verified = await packBuilder.getVerifiedScanSources(
+      sessionId: job.sessionId,
+      branchId: job.branchId,
+      includeInherited: true,
+      requireConsolidationMode: requireMode,
+      memoryEntryIds: items.map((item) => item.memoryEntryId),
+    );
+    return items
+        .where(
+          (item) =>
+              _matchesVerified(_retryItemInput(item).sourceIdentity, verified),
+        )
+        .toList();
+  }
+
+  Future<List<MemoryConsolidationJobItemRow>> _uncoveredRetryItems(
+    MemoryConsolidationJobRow job,
+    List<MemoryConsolidationJobItemRow> exact,
+  ) async {
+    final covered = await coveredEntryIds(
+      sessionId: job.sessionId,
+      branchId: job.branchId,
+    );
+    return exact
+        .where((item) => !covered.contains(item.memoryEntryId))
+        .toList();
+  }
 
   /// Claims the oldest pending package and runs its whole generation: claims
   /// every source item, builds a bounded pack, runs the bounded read protocol,

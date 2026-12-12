@@ -15,6 +15,7 @@ class MemoryConsolidationQueueItem {
     this.sourceCount = 0,
     this.lastError,
     this.attemptCount = 0,
+    this.awaitsDispatch = false,
   });
 
   final String jobId;
@@ -23,6 +24,7 @@ class MemoryConsolidationQueueItem {
   final int sourceCount;
   final String? lastError;
   final int attemptCount;
+  final bool awaitsDispatch;
 }
 
 /// Compact queue of durable consolidation packages for one session.
@@ -37,6 +39,7 @@ class MemoryConsolidationStatus extends StatelessWidget {
     this.completedCount = 0,
     this.onReview,
     this.onRetry,
+    this.onDispatch,
     this.onRebuild,
     this.onCopyDiagnostics,
     this.onSkip,
@@ -47,6 +50,7 @@ class MemoryConsolidationStatus extends StatelessWidget {
   final int completedCount;
   final void Function(String jobId)? onReview;
   final void Function(String jobId)? onRetry;
+  final void Function(String jobId, int packageNumber)? onDispatch;
   final void Function(String jobId)? onRebuild;
   final void Function(String jobId)? onCopyDiagnostics;
   final void Function(String jobId)? onSkip;
@@ -84,10 +88,31 @@ class MemoryConsolidationStatus extends StatelessWidget {
       'memory_consolidation_reason_generation'.tr(),
     'source_pack_exceeds_context_budget' =>
       'memory_consolidation_reason_budget'.tr(),
+    'native_dispatch_discarded' => 'memory_consolidation_retry_discarded'.tr(),
     _ => null,
   };
 
   Widget _rowAction(MemoryConsolidationQueueItem item) => switch (item.status) {
+    'failed' when item.awaitsDispatch => Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        GlazeActionButton(
+          icon: Icons.play_arrow_rounded,
+          label: 'memory_consolidation_dispatch'.tr(),
+          onTap: onDispatch == null
+              ? null
+              : () => onDispatch!(item.jobId, item.index),
+        ),
+        GlazeActionButton(
+          tone: GlazeActionTone.neutral,
+          icon: Icons.close_rounded,
+          label: 'memory_consolidation_discard_retry'.tr(),
+          onTap: onCancel == null ? null : () => onCancel!(item.jobId),
+        ),
+      ],
+    ),
     'review_pending' => GlazeActionButton(
       key: ValueKey('package-review-${item.jobId}'),
       icon: Icons.fact_check_outlined,
@@ -237,8 +262,12 @@ class MemoryConsolidationStatus extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             [
-              _statusLabel(item.status),
-              if (item.status == 'failed' && item.attemptCount >= 2)
+              item.awaitsDispatch
+                  ? 'memory_consolidation_awaiting_dispatch'.tr()
+                  : _statusLabel(item.status),
+              if (!item.awaitsDispatch &&
+                  item.status == 'failed' &&
+                  item.attemptCount >= 2)
                 'memory_consolidation_queue_attempt'.tr(
                   namedArgs: {'count': '${item.attemptCount}'},
                 ),

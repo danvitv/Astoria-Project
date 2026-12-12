@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../../core/llm/transport/native_tool_types.dart';
 import '../models/support_source_tool_names.dart';
+import 'app_control/native/support_native_memory_retry_adapter.dart';
 
 /// Run-local DCP only: exact duplicate metadata payloads become backward refs.
 /// Correlation, status and effects are never pruned. Every read still executes
@@ -18,6 +19,7 @@ final class SupportModelToolPayloads {
     'astoria_content_handles',
     'astoria_roleplay_inspect',
     'astoria_memory_inspect',
+    SupportNativeMemoryRetryAdapter.discoverAction,
     'astoria_canon_validate',
     'astoria_session_diagnostics',
     'astoria_extension_controls_read',

@@ -563,7 +563,8 @@ const _applicationDatasets = [
                'worker_stopped','item_failed','package_generation_failed',
                'package_response_invalid','package_request_failed',
                'package_api_unavailable','package_source_unavailable',
-              'source_pack_exceeds_context_budget','lease_expired') THEN t.last_error
+               'source_pack_exceeds_context_budget','lease_expired',
+               'awaiting_native_dispatch','native_dispatch_discarded') THEN t.last_error
             ELSE 'unknown' END''',
         },
       ),

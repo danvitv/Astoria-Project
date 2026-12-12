@@ -28,6 +28,7 @@ final class SupportModelScreenController extends ChangeNotifier {
   SupportModelUiBridge? _nativeBridge;
   TextEditingController? _nativeController;
   String? _nativeSession;
+  String? Function()? _currentMemorySession;
   SupportModelToolNativeUi? _nativeUi;
   SupportBackupNativeUi? _backupUi;
   SupportBackupNativeFileHost? _backupHost;
@@ -44,6 +45,7 @@ final class SupportModelScreenController extends ChangeNotifier {
     SupportModelToolUiPorts? toolUi,
     bool Function()? isOriginalRouteCurrent,
     BuildContext? nativeContext,
+    String? Function()? currentMemorySession,
     SupportBackupFileDialog backupFileDialog =
         const SupportBackupPlatformFileDialog(),
   }) {
@@ -51,13 +53,15 @@ final class SupportModelScreenController extends ChangeNotifier {
       if (!identical(nativeContext, _nativeContext) ||
           !identical(bridge, _nativeBridge) ||
           !identical(controller, _nativeController) ||
-          session != _nativeSession) {
+          session != _nativeSession ||
+          !identical(currentMemorySession, _currentMemorySession)) {
         _disposeNativeUi();
         final lifetime = _nativeBinding = Object();
         _nativeContext = nativeContext;
         _nativeBridge = bridge;
         _nativeController = controller;
         _nativeSession = session;
+        _currentMemorySession = currentMemorySession;
         bool originalUi() =>
             _alive &&
             nativeContext.mounted &&
@@ -80,6 +84,7 @@ final class SupportModelScreenController extends ChangeNotifier {
           confirmation: host,
           navigation: native,
           backupFileHost: host,
+          currentMemorySession: currentMemorySession,
         );
       }
       toolUi = _nativePorts;

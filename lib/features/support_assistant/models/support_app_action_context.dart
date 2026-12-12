@@ -21,6 +21,8 @@ final class SupportAppActionContext {
     this.sourceToolAccess,
     this.terminalRoot,
     this.domainRoot,
+    this.memoryRetryNumber,
+    this.currentMemorySession,
     this.readOnlySources = false,
   });
 
@@ -39,6 +41,8 @@ final class SupportAppActionContext {
   final SupportAppSourceAccessPort? sourceToolAccess;
   final SupportAppTerminalRootPort? terminalRoot;
   final SupportAppDomainRootPort? domainRoot;
+  final int? memoryRetryNumber;
+  final String? Function()? currentMemorySession;
   final bool readOnlySources;
   SupportAppDomainCustody? _domainCustody;
   SupportAppDomainSourceLease? _domainSource;

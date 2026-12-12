@@ -68,10 +68,11 @@ Memory + Links can attach reviewed episode evidence for participants, subjects,
 witnesses, language and explicit understanding. The prompt receives historical
 annotations; per-character knowledge filtering and live model validation remain
 open. Follow the [cloud upgrade procedure](CLOUD_SYNC_PAYLOADS.md#compatibility-and-deployment)
-before syncing a registry with structured events or replacement history. Current
-adapters write by path without a provider-side precondition. Safe concurrent
-destructive registry writes need a precondition or enforced single-writer
-coordination and a durable record of the exact clear for retries.
+before syncing a registry with structured events or replacement history. A
+standalone clear now refuses a cloud entry without a matching accepted manifest
+baseline. Current adapters write by path without a provider-side precondition.
+Safe concurrent destructive registry writes need a precondition or enforced
+single-writer coordination and a durable record of the exact clear for retries.
 
 On a custom Memory API connection, Memory + Links consolidation can request one
 additional batch of full Memory Book sources from the current branch per
@@ -114,7 +115,11 @@ canon/rewrite, sync/auth/conflicts, regex/image/gallery and imports/exports.
 Features available elsewhere in the app do not automatically become assistant tools.
 
 Choose one operation with its original owner, precise effects, confirmation and
-fresh conflict-safe Undo where feasible. One-message visibility/Undo still needs
+fresh conflict-safe Undo where feasible. For a numbered failed consolidation
+package, the Assistant can stage a local retry from the originating Memory
+Books session. Starting its processing requires a separate confirmation in
+the native queue. Historical event rebuilds remain a native operation.
+One-message visibility/Undo still needs
 a bounded owner contract: ordinary hiding can remove Collector history and
 reconcile canon, while whole-message serialization can lose unknown raw fields.
 Do not substitute raw flag writes or partial Undo. Preserve the 64-definition

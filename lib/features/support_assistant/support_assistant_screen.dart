@@ -62,12 +62,16 @@ class SupportAssistantScreen extends ConsumerStatefulWidget {
   /// Standalone router entry keeps its existing return-to-library behavior.
   final bool returnToPreviousRoute;
 
+  /// Original Memory Books handoff; absent on the standalone Assistant route.
+  final String? Function()? currentMemorySession;
+
   const SupportAssistantScreen({
     super.key,
     this.initialTopic,
     this.welcomeAvatar,
     this.backupFileDialog = const SupportBackupPlatformFileDialog(),
     this.returnToPreviousRoute = false,
+    this.currentMemorySession,
   });
 
   @override
@@ -419,6 +423,7 @@ class _SupportAssistantScreenState
             _composerCtrl,
             workspace.activeSessionId,
             nativeContext: context,
+            currentMemorySession: widget.currentMemorySession,
             backupFileDialog: widget.backupFileDialog,
             visibleConversation: [
               for (final message in workspace.activeMessages)

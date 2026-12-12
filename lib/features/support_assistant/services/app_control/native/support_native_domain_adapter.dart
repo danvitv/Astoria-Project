@@ -1,4 +1,5 @@
 import '../../../../../core/db/repositories/chat_repo.dart';
+import '../../../../../core/services/memory_consolidation_batch_service.dart';
 import '../../../models/support_app_action.dart';
 import 'support_native_domain_sources.dart';
 import 'support_native_session_title_adapter.dart';
@@ -76,6 +77,8 @@ final class SupportNativeDomainAdapter implements SupportAppActionAdapter {
             arguments,
             context,
           )
+        : operation == SupportAppDomainOperation.memoryPackageRetry
+        ? (prepared.observation as MemoryConsolidationRetryPlan).job.sessionId
         : isMemory
         ? arguments['sessionId'] as String?
         : isRepair

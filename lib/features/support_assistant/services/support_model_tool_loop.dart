@@ -247,6 +247,8 @@ extension _ModelTools on _ModelRun {
             currentUserText: text,
             diagnosticAgent: diagnosticAgent,
             readOnlySources: isReattempt,
+            hasMemorySession:
+                binding.toolUi?.currentMemorySession?.call() != null,
           );
           if (originalDefinitions!.captured.isEmpty ||
               (originalDefinitions!.overflow &&
@@ -472,6 +474,8 @@ extension _ModelTools on _ModelRun {
             ? null
             : _ModelConfigurationTerminalRoot(this),
         domainRoot: isReattempt ? null : domainRoot,
+        memoryRetryNumber: originalDefinitions?.memoryRetryNumber,
+        currentMemorySession: binding.toolUi?.currentMemorySession,
         readOnlySources: isReattempt,
       );
       if (!isReattempt) domainRoot.bindOriginalContext(context);

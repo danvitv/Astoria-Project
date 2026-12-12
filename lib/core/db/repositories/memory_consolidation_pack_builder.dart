@@ -108,9 +108,14 @@ class MemoryConsolidationPackBuilder {
     required String branchId,
     required Iterable<String> memoryEntryIds,
     bool includeInherited = false,
+    bool requireConsolidationMode = false,
   }) async {
     if (branchId != sessionId || memoryEntryIds.isEmpty) return {};
-    final context = await _readSourceContext(sessionId, branchId);
+    final context = await _readSourceContext(
+      sessionId,
+      branchId,
+      requireRebuildMode: requireConsolidationMode,
+    );
     if (context == null) return {};
     final sources = <String, MemoryConsolidationSource>{};
     for (final id in memoryEntryIds.toSet()) {

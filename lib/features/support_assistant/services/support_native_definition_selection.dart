@@ -1,5 +1,6 @@
 import '../../../core/llm/transport/native_tool_types.dart';
 import '../models/support_source_tool_names.dart';
+import 'app_control/native/support_native_memory_retry_adapter.dart';
 import 'diagnostics/support_diagnostic_agent.dart';
 
 /// Pure availability selection, never approval or execution authority. Capture
@@ -12,11 +13,13 @@ final class SupportNativeDefinitionSelection {
     this.definitions, {
     required this.overflow,
     this.sourceOnly = false,
+    this.memoryRetryNumber,
   });
 
   final List<NativeToolDefinition> captured;
   final List<NativeToolDefinition> definitions;
   final bool overflow, sourceOnly;
+  final int? memoryRetryNumber;
   bool get available => definitions.isNotEmpty;
 
   static SupportNativeDefinitionSelection capture({
@@ -24,8 +27,37 @@ final class SupportNativeDefinitionSelection {
     required String currentUserText,
     SupportDiagnosticAgent? diagnosticAgent,
     bool readOnlySources = false,
+    bool hasMemorySession = false,
   }) {
-    final captured = List<NativeToolDefinition>.unmodifiable(connected);
+    final requested = readOnlySources || diagnosticAgent != null
+        ? null
+        : _requestedFamilies(currentUserText);
+    final retryNumber =
+        hasMemorySession &&
+            requested?.length == 1 &&
+            requested!.contains('memoryPackageRetry')
+        ? int.tryParse(
+            _commands['memoryPackageRetry']!
+                    .firstMatch(
+                      currentUserText
+                          .toLowerCase()
+                          .replaceAll('ё', 'е')
+                          .trim()
+                          .replaceFirst(RegExp(r'[.!;]+$'), '')
+                          .trimRight(),
+                    )
+                    ?.group(1) ??
+                '',
+          )
+        : null;
+    final retryRequested = retryNumber != null && retryNumber > 0;
+    final captured = List<NativeToolDefinition>.unmodifiable(
+      connected.where(
+        (definition) =>
+            retryRequested ||
+            !_families['memoryPackageRetry']!.contains(definition.name),
+      ),
+    );
     final overflow = captured.length > NativeToolLimits.definitions;
     List<NativeToolDefinition>? complete(Set<String> names) {
       final selected = captured.where((d) => names.contains(d.name)).toList();
@@ -60,9 +92,9 @@ final class SupportNativeDefinitionSelection {
         captured,
         captured,
         overflow: false,
+        memoryRetryNumber: retryRequested ? retryNumber : null,
       );
     }
-    final requested = _requestedFamilies(currentUserText);
     if (requested != null) {
       final names = <String>{...SupportSourceToolNames.all};
       for (final family in requested) {
@@ -74,6 +106,7 @@ final class SupportNativeDefinitionSelection {
           captured,
           selected,
           overflow: true,
+          memoryRetryNumber: retryRequested ? retryNumber : null,
         );
       }
     }
@@ -169,6 +202,10 @@ final class SupportNativeDefinitionSelection {
       'astoria_memory_draft_delete_receipts',
       'astoria_memory_draft_delete_undo',
     },
+    'memoryPackageRetry': {
+      SupportNativeMemoryRetryAdapter.discoverAction,
+      SupportNativeMemoryRetryAdapter.retryAction,
+    },
     'rewriteDecision': {
       'astoria_rewrite_review_receipts',
       'astoria_rewrite_reject',
@@ -230,6 +267,10 @@ final class SupportNativeDefinitionSelection {
     'memoryDraftRemoval': _command(
       r'(?:delete (?:the )?memory draft|undo (?:the )?memory draft deletion|'
       r'удали черновик memory|отмени удаление черновика memory)',
+    ),
+    'memoryPackageRetry': _command(
+      r'(?:retry (?:the )?(?:failed )?memory consolidation package (?:#|number )?|'
+      r'повтори (?:сбойный )?пакет консолидации (?:памяти|memory) (?:№\s*|#)?)(\d+)',
     ),
     'rewriteDecision': _command(
       r'(?:reject (?:the )?rewrite operation|undo (?:the )?rewrite rejection|'

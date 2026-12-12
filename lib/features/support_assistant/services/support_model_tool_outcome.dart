@@ -1,5 +1,6 @@
 import '../../../core/llm/transport/native_tool_types.dart';
 import '../../../core/llm/transport/private_text_outcome.dart';
+import 'app_control/native/support_native_memory_retry_adapter.dart';
 
 /// Join typed native turns into the existing durable USER/reply lifecycle.
 /// App failures override model prose, so a provider cannot turn a failed effect
@@ -35,6 +36,15 @@ final class SupportModelToolOutcome {
         if (_sourceDescriptions.containsKey(fact) &&
             fact.content['effect'] == 'none')
           _sourceDescriptions[fact]!
+        else if (fact.name == SupportNativeMemoryRetryAdapter.retryAction &&
+            fact.content['effect'] == 'persisted')
+          switch (fact.content['data']) {
+            {'status': 'held_subset'} =>
+              'Исходный пакет отменён. Доступная часть сохранена локально '
+                  'и ждёт ручного запуска в очереди Книг памяти.',
+            _ =>
+              'Повтор сохранён локально и ждёт ручного запуска в очереди Книг памяти.',
+          }
         else if (fact.name == 'astoria_database_restore_prepare' &&
             fact.content['code'] == 'unavailable' &&
             fact.content['effect'] == 'none' &&

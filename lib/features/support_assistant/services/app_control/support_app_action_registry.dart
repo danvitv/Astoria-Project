@@ -2,6 +2,7 @@ import '../../../../core/llm/transport/native_tool_types.dart';
 import '../../models/support_app_action.dart';
 import 'backup/support_backup_file_host.dart';
 import 'backup/support_database_backup_adapter.dart';
+import 'native/support_native_memory_retry_adapter.dart';
 
 /// Strict typed gateway. No model-supplied routes, callbacks or general commands.
 final class SupportAppActionRegistry {
@@ -274,6 +275,20 @@ final class SupportAppActionRegistry {
       // A known durable effect is not erased by Stop; no data/continuation is
       // published to a replacement run. Unknown completion is never retried.
       if (!current()) {
+        if (call.name == SupportNativeMemoryRetryAdapter.retryAction &&
+            effect == SupportAppActionEffect.persisted &&
+            const {'held', 'held_subset'}.contains(outcome.data['status'])) {
+          // Deliberate terminal retirement loses model continuation. Keep only
+          // the fixed durable queue fact for native result presentation.
+          return result(
+            call,
+            SupportAppActionOutcome(
+              interrupted().code,
+              effect: effect,
+              data: {'status': outcome.data['status']},
+            ),
+          );
+        }
         return result(
           call,
           interrupted(

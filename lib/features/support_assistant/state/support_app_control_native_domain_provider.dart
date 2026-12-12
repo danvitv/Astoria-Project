@@ -28,6 +28,7 @@ import 'support_app_control_session_memory_provider.dart';
 import 'support_app_control_secondary_provider.dart';
 import 'support_app_control_repair_provider.dart';
 import 'support_app_control_native_repair_provider.dart';
+import 'support_app_control_memory_retry_provider.dart';
 
 /// Actual original native graph, captured once by the existing model factory.
 /// No default database, vault hydration, preference startup or replacement chat.
@@ -190,6 +191,7 @@ final supportAppNativeDomainAdaptersProvider =
           memoryEntries,
           memoryDrafts,
           draftRemovals,
+          supportNativeMemoryRetry(ref, sources),
           rewriteReject,
           selections,
           regex,

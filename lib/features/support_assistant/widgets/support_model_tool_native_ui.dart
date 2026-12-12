@@ -127,7 +127,12 @@ final class SupportModelToolNativeUi
       dismiss();
     }
 
-    final regex = _globalRegexConfirmation(request);
+    final specific =
+        _memoryRetryConfirmation(request) ?? _globalRegexConfirmation(request);
+    if (request.action == SupportAppDomainOperation.memoryPackageRetry.action &&
+        specific == null) {
+      return (null, null);
+    }
     try {
       route = ModalBottomSheetRoute<void>(
         capturedThemes: InheritedTheme.capture(
@@ -155,7 +160,7 @@ final class SupportModelToolNativeUi
               final connection = request.action.startsWith(
                 'astoria_connection_',
               );
-              final fullConsentLabel = sourceRead || regex != null;
+              final fullConsentLabel = sourceRead || specific != null;
               final cancel = GlazeActionButton(
                 key: const ValueKey('support_tool_confirmation_cancel'),
                 label: 'Отмена',
@@ -171,7 +176,7 @@ final class SupportModelToolNativeUi
                 maxLabelLines: fullConsentLabel ? null : 1,
                 label: sourceRead
                     ? 'Прочитать и передать модели'
-                    : regex?.acceptLabel ?? 'Применить',
+                    : specific?.acceptLabel ?? 'Применить',
                 icon: Icons.check_rounded,
                 onTap: () {
                   if (!open || decided || !original() || !request.current) {
@@ -219,7 +224,7 @@ final class SupportModelToolNativeUi
                               ? 'Выбери локальный источник'
                               : sourceRead
                               ? 'Чтение источника для выбранной модели'
-                              : regex?.title ??
+                              : specific?.title ??
                                     (connection
                                         ? 'Изменение подключения'
                                         : 'Изменение данных Astoria'),
@@ -261,7 +266,7 @@ final class SupportModelToolNativeUi
                                 child: Text(
                                   sourceRead
                                       ? _sourceReadPreview(request)
-                                      : regex?.preview ??
+                                      : specific?.preview ??
                                             'Действие: ${request.action}\nЦель: ${request.target}\n'
                                                 'Аргументы: ${jsonEncode(request.arguments)}\n'
                                                 'Последствия: ${jsonEncode(request.preview)}\n'
@@ -338,6 +343,42 @@ final class SupportModelToolNativeUi
     }
     _pending.clear();
   }
+}
+
+({String title, String acceptLabel, String preview})? _memoryRetryConfirmation(
+  SupportAppConfirmationRequest request,
+) {
+  if (request.action != SupportAppDomainOperation.memoryPackageRetry.action) {
+    return null;
+  }
+  if (request.preview case {
+    'sessionId': final String sessionId,
+    'packageNumber': final int number,
+    'version': final int version,
+    'sourceCount': final int total,
+    'retryCount': final int count,
+    'retiresOriginal': final bool retires,
+    'revivesReplacement': final bool revives,
+  }) {
+    final scope = retires
+        ? 'Исходный пакет будет отменён и останется в истории. '
+              '${revives ? 'Будет подготовлен существующий пакет' : 'Будет создан пакет'} '
+              'для $count из $total исходных записей, которые ещё доступны '
+              'в тех же версиях и не заняты другой работой.'
+        : 'Тот же пакет будет подготовлен к повтору. '
+              'Исходных записей: $total.';
+    return (
+      title: 'Повтор консолидации памяти',
+      acceptLabel: 'Сохранить локально',
+      preview:
+          'Пакет №$number · версия $version\nСеанс: $sessionId\n\n'
+          '$scope\n\n'
+          'Пакет останется в очереди Книг памяти до ручного запуска. '
+          'Это подтверждение не запускает обработку и не отправляет '
+          'контекст памяти провайдеру.',
+    );
+  }
+  return null;
 }
 
 /// Present only the original adapter's exact before/after facts. This summary

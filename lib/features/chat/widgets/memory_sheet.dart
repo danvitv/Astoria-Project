@@ -70,16 +70,26 @@ class _MemorySheetState extends ConsumerState<MemorySheet> {
   /// Keep this ORIGINAL modal/tab/controller mounted beneath Astoria. Replacing
   /// the router location would discard it and make its finite native port stale.
   /// Navigation grants no read consent, edit authority or automatic book load.
-  Future<void> _openAssistant() async {
+  Future<void> _openAssistant(String? sessionId) async {
     if (!mounted || _assistantOpen || widget.isOwnerCurrent?.call() == false) {
       return;
     }
     _assistantOpen = true;
+    bool memorySessionCurrent() =>
+        mounted &&
+        _assistantOpen &&
+        _tab == MemoryTab.books &&
+        widget.isOwnerCurrent?.call() != false &&
+        sessionId != null &&
+        ref.read(chatProvider(widget.charId)).value?.session?.id == sessionId;
+    String? currentMemorySession() => memorySessionCurrent() ? sessionId : null;
     try {
       await Navigator.of(context, rootNavigator: true).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) =>
-              const SupportAssistantScreen(returnToPreviousRoute: true),
+          builder: (_) => SupportAssistantScreen(
+            returnToPreviousRoute: true,
+            currentMemorySession: currentMemorySession,
+          ),
         ),
       );
     } finally {
@@ -158,10 +168,10 @@ class _MemorySheetState extends ConsumerState<MemorySheet> {
               key: const ValueKey('memory_open_astoria'),
               icon: Icons.support_agent_rounded,
               label: 'Astoria',
-              onTap: () => unawaited(_openAssistant()),
+              onTap: () => unawaited(_openAssistant(session?.id)),
             ),
             tooltip: 'Astoria',
-            onPressed: () => unawaited(_openAssistant()),
+            onPressed: () => unawaited(_openAssistant(session?.id)),
           ),
         if (tab == MemoryTab.summary && session != null)
           _summarySettingsAction(session.id),
@@ -217,6 +227,11 @@ class _MemorySheetState extends ConsumerState<MemorySheet> {
                         sessionId: session.id,
                         charId: widget.charId,
                         messages: session.messages,
+                        isOwnerCurrent: () =>
+                            mounted &&
+                            _tab == MemoryTab.books &&
+                            !_assistantOpen &&
+                            widget.isOwnerCurrent?.call() != false,
                         onActions: (actions) {
                           if (!mounted) return;
                           setState(() => _booksActions = actions);

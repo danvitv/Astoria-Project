@@ -22,6 +22,7 @@ enum SupportAppDomainOperation {
   memoryDraftTextUndo('astoria_memory_draft_text_undo'),
   memoryDraftDelete('astoria_memory_draft_delete'),
   memoryDraftDeleteUndo('astoria_memory_draft_delete_undo'),
+  memoryPackageRetry('astoria_memory_package_retry'),
   rewriteReject('astoria_rewrite_reject'),
   rewriteRejectUndo('astoria_rewrite_reject_undo'),
   extensionDisable('astoria_extension_block_disable'),

@@ -7,6 +7,7 @@ final class SupportModelToolUiPorts {
     this.navigation,
     this.backupFileHost,
     this.sourceTargetSelection,
+    this.currentMemorySession,
   });
   final SupportAppConfirmationPort? confirmation;
   final SupportAppNavigationPort? navigation;
@@ -15,6 +16,7 @@ final class SupportModelToolUiPorts {
   /// The model layer retains a native port, not a service/source or JSON handle.
   final SupportAppConfirmationPort? backupFileHost;
   final SupportSourceTargetSelectionPort? sourceTargetSelection;
+  final String? Function()? currentMemorySession;
 }
 
 /// LOCAL discovery only. Candidate and observation identities are opaque native

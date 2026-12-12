@@ -65,6 +65,8 @@ final class MemoryConsolidationWorker {
   }
 
   void _watchSessionJobs(String sessionId, _SessionDrain session) {
+    var runnable = const <MemoryConsolidationJobRow>[];
+    const sameJobs = ListEquality<MemoryConsolidationJobRow>();
     session.jobsSubscription = _ref
         .read(memoryConsolidationJobRepoProvider)
         .watchSessionJobs(sessionId)
@@ -76,7 +78,16 @@ final class MemoryConsolidationWorker {
               )) {
             session.token?.cancel('Durable consolidation job was cancelled');
           }
-          if (jobs.any((job) => job.status == 'pending')) {
+          final nextRunnable = jobs
+              .where(
+                (job) => job.status == 'pending' || job.status == 'running',
+              )
+              .toList();
+          final changed = !sameJobs.equals(runnable, nextRunnable);
+          runnable = nextRunnable;
+          // Local Assistant holds and their source-row retirement do not
+          // authorize waking a drain for other, already-pending jobs.
+          if (changed && runnable.any((job) => job.status == 'pending')) {
             notifyPending(sessionId);
           }
         });

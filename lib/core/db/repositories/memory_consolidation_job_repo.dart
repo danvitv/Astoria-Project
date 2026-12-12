@@ -49,6 +49,14 @@ class MemoryConsolidationJobRepo {
   int get _now => _clock?.call() ?? currentTimestampSeconds();
 
   static const _eventRebuildPrefix = 'event-rebuild-v1-';
+  static const _awaitingNativeDispatch = 'awaiting_native_dispatch';
+  static const _nativeDispatchDiscarded = 'native_dispatch_discarded';
+
+  static bool awaitsNativeDispatch(MemoryConsolidationJobRow job) =>
+      job.status == 'failed' && job.lastError == _awaitingNativeDispatch;
+
+  static bool canRevive(MemoryConsolidationJobRow job) =>
+      job.status == 'cancelled' && job.lastError != _nativeDispatchDiscarded;
 
   static bool isEventRebuild(MemoryConsolidationJobRow job) =>
       job.requestKey.startsWith(_eventRebuildPrefix);
@@ -229,7 +237,8 @@ class MemoryConsolidationJobRepo {
       items: items,
       rebuildOriginalEventId: eventId,
     );
-    return job.status == 'cancelled' ? revive(job.id) : job;
+    if (job.status != 'cancelled') return job;
+    return canRevive(job) ? revive(job.id) : null;
   });
 
   /// A registry ID is immutable, even when its acceptance is now historical.
@@ -253,6 +262,7 @@ class MemoryConsolidationJobRepo {
     required String sessionId,
     required String branchId,
     bool includeCancelled = false,
+    String? excludingJobId,
   }) async {
     final jobs = db.memoryConsolidationJobRows;
     final items = db.memoryConsolidationJobItemRows;
@@ -262,6 +272,9 @@ class MemoryConsolidationJobRepo {
       ..where(
         jobs.sessionId.equals(sessionId) &
             jobs.branchId.equals(branchId) &
+            (excludingJobId == null
+                ? const Constant(true)
+                : jobs.id.equals(excludingJobId).not()) &
             jobs.status.isIn([
               'pending',
               'running',
@@ -329,7 +342,10 @@ class MemoryConsolidationJobRepo {
           requestKey: requestKeyForItems(available),
           items: available,
         );
-        if (job.status == 'cancelled' && !reviveCancelled) continue;
+        if (job.status == 'cancelled' &&
+            (!reviveCancelled || !canRevive(job))) {
+          continue;
+        }
         final active = job.status == 'cancelled' ? await revive(job.id) : job;
         rows.add(active);
         reserved.addAll(available.map((item) => item.sourceIdentity));
@@ -527,6 +543,31 @@ class MemoryConsolidationJobRepo {
       )..where((row) => row.id.equals(selected.id))).getSingle();
     });
   }
+
+  Future<MemoryConsolidationJobRow?> getJob(String id) => (db.select(
+    db.memoryConsolidationJobRows,
+  )..where((row) => row.id.equals(id))).getSingleOrNull();
+
+  /// Queue display counts every row in ascending creation time and ID order.
+  Future<int> packageNumber(MemoryConsolidationJobRow job) async {
+    final table = db.memoryConsolidationJobRows;
+    final count = table.id.count();
+    final preceding =
+        await (db.selectOnly(table)
+              ..addColumns([count])
+              ..where(
+                table.sessionId.equals(job.sessionId) &
+                    (table.createdAt.isSmallerThanValue(job.createdAt) |
+                        (table.createdAt.equals(job.createdAt) &
+                            table.id.isSmallerThanValue(job.id))),
+              ))
+            .getSingle();
+    return preceding.read(count)! + 1;
+  }
+
+  Future<MemoryConsolidationJobRow?> getByRequestKey(String key) => (db.select(
+    db.memoryConsolidationJobRows,
+  )..where((row) => row.requestKey.equals(key))).getSingleOrNull();
 
   Future<List<MemoryConsolidationJobItemRow>> getItems(String jobId) =>
       (db.select(db.memoryConsolidationJobItemRows)
@@ -1203,7 +1244,11 @@ class MemoryConsolidationJobRepo {
       }
       final nextStatus = completedRemotely ? 'completed' : 'cancelled';
       final nextItemStatus = completedRemotely ? 'accepted' : 'cancelled';
-      final reason = completedRemotely ? null : 'source_context_changed';
+      final reason = completedRemotely
+          ? null
+          : awaitsNativeDispatch(job)
+          ? _nativeDispatchDiscarded
+          : 'source_context_changed';
       final changed =
           await (db.update(db.memoryConsolidationJobRows)..where(
                 (row) =>
@@ -1273,7 +1318,9 @@ class MemoryConsolidationJobRepo {
     final job = await (db.select(
       jobTable,
     )..where((row) => row.id.equals(jobId))).getSingleOrNull();
-    if (job == null || job.status != 'failed') return false;
+    if (job == null || job.status != 'failed' || awaitsNativeDispatch(job)) {
+      return false;
+    }
     final jobChanged =
         await (db.update(jobTable)..where(
               (row) =>
@@ -1306,6 +1353,43 @@ class MemoryConsolidationJobRepo {
     return true;
   });
 
+  /// Within the retry transaction, park the exact job before its pending
+  /// state can become visible to a worker. The existing failed-state storage
+  /// keeps this job reserved but outside claims and lease recovery.
+  Future<bool> holdForNativeDispatch(MemoryConsolidationJobRow pending) {
+    if (pending.status != 'pending') return Future.value(false);
+    return _setDispatchState(pending, waiting: true);
+  }
+
+  /// Only the explicit native queue action releases a held retry. Use the
+  /// exact observed version so a stale confirmation cannot release it.
+  Future<bool> releaseNativeDispatch(MemoryConsolidationJobRow held) {
+    if (!awaitsNativeDispatch(held)) return Future.value(false);
+    return _setDispatchState(held, waiting: false);
+  }
+
+  Future<bool> _setDispatchState(
+    MemoryConsolidationJobRow job, {
+    required bool waiting,
+  }) async {
+    final changed =
+        await (db.update(db.memoryConsolidationJobRows)..where(
+              (row) =>
+                  row.id.equals(job.id) &
+                  row.version.equals(job.version) &
+                  row.status.equals(job.status),
+            ))
+            .write(
+              MemoryConsolidationJobRowsCompanion(
+                status: Value(waiting ? 'failed' : 'pending'),
+                lastError: Value(waiting ? _awaitingNativeDispatch : null),
+                version: Value(job.version + 1),
+                updatedAt: Value(_now),
+              ),
+            );
+    return changed == 1;
+  }
+
   /// Cancels a job and its open items. [reason] is a machine-readable durable
   /// cause ('cancelled_by_user', 'source_context_changed', 'mode_disabled',
   /// 'rejected_by_user', ...); the UI localizes it, it never invents state.
@@ -1323,6 +1407,9 @@ class MemoryConsolidationJobRepo {
         (expectedVersion != null && job.version != expectedVersion)) {
       return false;
     }
+    final durableReason = awaitsNativeDispatch(job)
+        ? _nativeDispatchDiscarded
+        : reason;
     final changed =
         await (db.update(db.memoryConsolidationJobRows)..where(
               (row) =>
@@ -1341,7 +1428,7 @@ class MemoryConsolidationJobRepo {
                 leaseOwnerId: const Value(null),
                 leaseExpiresAt: const Value(null),
                 version: Value(job.version + 1),
-                lastError: Value(reason),
+                lastError: Value(durableReason),
                 updatedAt: Value(now),
               ),
             );
@@ -1359,7 +1446,7 @@ class MemoryConsolidationJobRepo {
           .write(
             MemoryConsolidationJobItemRowsCompanion(
               status: const Value('cancelled'),
-              lastError: Value(reason),
+              lastError: Value(durableReason),
               updatedAt: Value(now),
             ),
           );
@@ -1377,7 +1464,7 @@ class MemoryConsolidationJobRepo {
         final job = await (db.select(
           db.memoryConsolidationJobRows,
         )..where((row) => row.id.equals(jobId))).getSingle();
-        if (job.status != 'cancelled') return job;
+        if (!canRevive(job)) return job;
         final changed =
             await (db.update(db.memoryConsolidationJobRows)..where(
                   (row) =>
