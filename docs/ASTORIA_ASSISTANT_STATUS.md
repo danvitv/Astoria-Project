@@ -101,6 +101,16 @@ through the native confirmation flow with test transport.
   Replacement history is branch-local and travels in registry sync schema 4
   and portable ZIP v17. Update all clients before syncing a registry with
   replacements. ZIPs without replacements retain their previous format.
+- **Assistant — local retry staging (`e8d08f8f`).** From the originating
+  Memory Books session, confirm a numbered failed consolidation package or
+  its verified subset. The staged retry survives restart and stays outside
+  automatic processing until separately confirmed in the native queue.
+  The queue rechecks the chat and sources before release. This is separate
+  from historical event rebuilds. Runtime verification is pending.
+- **Cloud sync — registry clear preflight (`da4c24f6`).** A standalone local
+  clear will not delete a live cloud registry whose downloaded manifest entry
+  differs from the last accepted baseline or has no usable baseline. This
+  cannot protect against a simultaneous write after the manifest download.
 - **Committed — Cloud sync local status.** The `applicationData` →
   **Cloud sync local status (no remote verification)** read samples an already
   initialized owner. It returns the selected provider, local connection, operation
