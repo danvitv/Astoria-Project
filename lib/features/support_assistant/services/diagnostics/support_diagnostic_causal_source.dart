@@ -60,6 +60,7 @@ abstract final class SupportDiagnosticCausalSource {
             assessment: assessment,
             eventReference: reference,
             studioEvidence: _studioEvidence(payload),
+            studioRunReference: _studioRunReference(payload),
             phaseReference:
                 payload['phaseLink'] == 'exact_session_run_parent_call'
                 ? _reference(payload['phaseReference'])
@@ -75,6 +76,18 @@ abstract final class SupportDiagnosticCausalSource {
 
   static int? _reference(Object? value) =>
       value is int && value >= 1 && value <= 1000000000 ? value : null;
+
+  static final _runReferencePattern = RegExp(r'^[a-f0-9]{32}$');
+
+  static String? _studioRunReference(Map<String, Object?> payload) {
+    final reference = payload['studioRunReference'];
+    return payload['finding'] == 'recorded_studio_runtime_outcome' &&
+            reference is String &&
+            reference.length == 32 &&
+            _runReferencePattern.hasMatch(reference)
+        ? reference
+        : null;
+  }
 
   static SupportStudioEvidence? _studioEvidence(Map<String, Object?> payload) {
     if (payload['finding'] != 'recorded_studio_runtime_outcome') return null;
@@ -109,12 +122,136 @@ abstract final class SupportDiagnosticCausalSource {
         1,
       ) =>
         SupportStudioEvidence.phaseBlocked,
+      (
+        'studio.pre_generation.phase',
+        'pre_generation_phase_decision',
+        'blocking_failure',
+        'missing_preset' ||
+            'think_writer_missing' ||
+            'pre_generation_exception' ||
+            'pre_generation_timeout',
+        1,
+      ) =>
+        SupportStudioEvidence.phaseFailed,
+      (
+        'studio.pre_generation.phase',
+        'pre_generation_phase_decision',
+        'skipped',
+        _,
+        1,
+      ) =>
+        SupportStudioEvidence.phaseSkipped,
+      (
+        'studio.final',
+        'transport_completion_outcome',
+        'executed',
+        'transport_completed',
+        _,
+      ) =>
+        SupportStudioEvidence.writerCompleted,
+      (
+        'studio.final',
+        'transport_completion_outcome',
+        'failed',
+        'transport_failed',
+        _,
+      ) =>
+        SupportStudioEvidence.writerFailed,
+      (
+        'studio.final',
+        'transport_completion_outcome',
+        'fallback',
+        'idle_timeout_partial' || 'cancelled_child_partial',
+        _,
+      ) =>
+        SupportStudioEvidence.writerPartial,
+      (
+        'studio.final',
+        'transport_completion_outcome',
+        'cancelled',
+        'cancelled',
+        _,
+      ) =>
+        SupportStudioEvidence.writerCancelled,
+      (
+        'studio.final',
+        'chat_response_commit_outcome',
+        'executed',
+        'chat_response_committed',
+        1,
+      ) =>
+        SupportStudioEvidence.saved,
+      (
+        'studio.final',
+        'chat_response_commit_outcome',
+        'skipped',
+        'chat_response_commit_rejected',
+        1,
+      ) =>
+        SupportStudioEvidence.saveRejected,
+      (
+        'studio.final',
+        'chat_response_commit_outcome',
+        'failed',
+        'chat_response_commit_failed',
+        1,
+      ) =>
+        SupportStudioEvidence.saveFailed,
+      (
+        'studio.final',
+        'chat_continuation_outcome',
+        'executed',
+        'chat_continuation_committed',
+        1,
+      ) =>
+        SupportStudioEvidence.appended,
+      (
+        'studio.final',
+        'chat_continuation_outcome',
+        'skipped',
+        'chat_continuation_commit_rejected',
+        1,
+      ) =>
+        SupportStudioEvidence.appendRejected,
+      (
+        'studio.final',
+        'chat_continuation_outcome',
+        'skipped',
+        'chat_continuation_no_usable_text',
+        1,
+      ) =>
+        SupportStudioEvidence.appendEmpty,
+      (
+        'studio.final',
+        'chat_continuation_outcome',
+        'failed',
+        'chat_continuation_commit_failed',
+        1,
+      ) =>
+        SupportStudioEvidence.appendFailed,
       _ => null,
     };
   }
 }
 
-enum SupportStudioEvidence { retry, phaseCompleted, phaseBlocked }
+enum SupportStudioEvidence {
+  retry,
+  phaseCompleted,
+  phaseBlocked,
+  phaseFailed,
+  phaseSkipped,
+  writerCompleted,
+  writerFailed,
+  writerPartial,
+  writerCancelled,
+  saved,
+  saveRejected,
+  saveFailed,
+  appended,
+  appendRejected,
+  appendEmpty,
+  appendFailed,
+}
 
 final class SupportDiagnosticCausalObservation {
   const SupportDiagnosticCausalObservation({
@@ -123,6 +260,7 @@ final class SupportDiagnosticCausalObservation {
     required this.eventReference,
     required this.studioEvidence,
     required this.phaseReference,
+    this.studioRunReference,
   });
 
   final String evidenceId;
@@ -130,4 +268,5 @@ final class SupportDiagnosticCausalObservation {
   final int eventReference;
   final SupportStudioEvidence? studioEvidence;
   final int? phaseReference;
+  final String? studioRunReference;
 }

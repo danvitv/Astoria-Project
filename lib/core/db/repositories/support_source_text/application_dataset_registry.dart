@@ -387,6 +387,9 @@ const _applicationDatasets = [
           '_diagnosticRequestRow': _diagnosticRequestRow,
           '_diagnosticIdentityValid': _diagnosticIdentityValid,
           '_diagnosticPhaseRow': _diagnosticPhaseRow,
+          '_studioRunId': "CASE WHEN t.parser_name='studio_runtime_v1' "
+              "AND octet_length(t.pipeline_run_id) BETWEEN 1 AND 256 "
+              "THEN t.pipeline_run_id END",
         },
       ),
       _ApplicationTable(

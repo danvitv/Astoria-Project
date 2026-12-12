@@ -15,6 +15,7 @@ final class SupportDiagnosticPresentation {
   final _receipts = <_DiagnosticReceipt>[];
   final _causal = <SupportDiagnosticCausalObservation>[];
   var _received = 0, _evicted = 0;
+  var _causalOmitted = 0;
   var _persisted = 0, _uncertain = 0, _navigation = 0, _unknownEffect = 0;
   bool _started = false, _failed = false;
 
@@ -73,7 +74,15 @@ final class SupportDiagnosticPresentation {
         call,
         data,
       )) {
-        if (_causal.length == retainedReceipts) break;
+        if (_causal.any(
+          (event) => event.eventReference == observation.eventReference,
+        )) {
+          continue;
+        }
+        if (_causal.length == retainedReceipts) {
+          _causalOmitted++;
+          continue;
+        }
         _causal.add(observation);
       }
     }
@@ -142,9 +151,10 @@ final class SupportDiagnosticPresentation {
         visibleEvidence.add(observation);
       }
     }
-    final studioLinks = _studioLinks(
-      visibleEvidence,
-    ).where((line) => redactor.redactText(line) == line);
+    final studioLinks = [
+      ..._studioRuns(visibleEvidence),
+      ..._studioLinks(visibleEvidence),
+    ].where((line) => redactor.redactText(line) == line);
     final heading = providerNarrative
         ? '### Ответ модели — гипотезы и предложения (UNCONFIRMED)'
         : '### Нативное фактическое завершение запроса';
@@ -176,6 +186,8 @@ final class SupportDiagnosticPresentation {
       if (hidden > 0)
         '- Не показано квитанций: $hidden (лимит или текущая редакция секретов); '
             'их ссылки и подробности unavailable.',
+      if (_causalOmitted > 0)
+        '- Наблюдений runtime сверх лимита: $_causalOmitted.',
       if (omittedNarrative)
         '- Ответ модели целиком опущен из-за лимита размера; частичные строки не публикуются.',
       '### Предложенные и применённые исправления',
@@ -213,6 +225,91 @@ final class SupportDiagnosticPresentation {
 
   // Source4 positions belong to the one navigation repo for this Send. Use
   // native identity links only, never neighboring positions or attempt alone.
+  static Iterable<String> _studioRuns(
+    List<SupportDiagnosticCausalObservation> evidence,
+  ) sync* {
+    final runs = <String, Map<int, SupportDiagnosticCausalObservation>>{};
+    for (final event in evidence) {
+      final reference = event.studioRunReference;
+      if (reference == null || event.studioEvidence == null) continue;
+      (runs[reference] ??= {}).putIfAbsent(event.eventReference, () => event);
+    }
+    for (final run in runs.values.where((run) => run.length >= 2).take(2)) {
+      final stages = <String, List<String>>{};
+      for (final event in run.values) {
+        final (stage, description) = switch (event.studioEvidence!) {
+          SupportStudioEvidence.phaseCompleted => (
+            'Предгенерация',
+            'завершена',
+          ),
+          SupportStudioEvidence.phaseBlocked => (
+            'Предгенерация',
+            'заблокирована обязательным трекером',
+          ),
+          SupportStudioEvidence.phaseFailed => (
+            'Предгенерация',
+            'записан сбой',
+          ),
+          SupportStudioEvidence.phaseSkipped => (
+            'Предгенерация',
+            'записан пропуск',
+          ),
+          SupportStudioEvidence.retry => (
+            'Повтор контроллеров',
+            'назначен повтор всего пакета',
+          ),
+          SupportStudioEvidence.writerCompleted => (
+            'Writer',
+            'вызов завершился',
+          ),
+          SupportStudioEvidence.writerFailed => (
+            'Writer',
+            'записан сбой вызова',
+          ),
+          SupportStudioEvidence.writerPartial => (
+            'Writer',
+            'получен частичный текст',
+          ),
+          SupportStudioEvidence.writerCancelled => ('Writer', 'вызов отменён'),
+          SupportStudioEvidence.saved => (
+            'Сохранение',
+            'ответ записан в локальный чат',
+          ),
+          SupportStudioEvidence.saveRejected => (
+            'Сохранение',
+            'запись отклонена',
+          ),
+          SupportStudioEvidence.saveFailed => (
+            'Сохранение',
+            'записан сбой записи',
+          ),
+          SupportStudioEvidence.appended => (
+            'Сохранение',
+            'продолжение дописано локально',
+          ),
+          SupportStudioEvidence.appendRejected => (
+            'Сохранение',
+            'запись продолжения отклонена',
+          ),
+          SupportStudioEvidence.appendEmpty => (
+            'Сохранение',
+            'нет текста для дописывания',
+          ),
+          SupportStudioEvidence.appendFailed => (
+            'Сохранение',
+            'сбой записи продолжения',
+          ),
+        };
+        (stages[stage] ??= []).add('$description (`${event.evidenceId}`)');
+      }
+      yield '- Один записанный прогон Studio: '
+          '${[
+            for (final stage in const ['Предгенерация', 'Повтор контроллеров', 'Writer', 'Сохранение']) '$stage — ${stages[stage]?.join(', ') ?? 'нет подтверждения'}',
+          ].join('; ')}. '
+          'Связь по прогону не доказывает причинность, показ ответа или синхронизацию.';
+    }
+  }
+
   static List<String> _studioLinks(
     List<SupportDiagnosticCausalObservation> evidence,
   ) {

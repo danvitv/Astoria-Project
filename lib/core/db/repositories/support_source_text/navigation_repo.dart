@@ -61,6 +61,25 @@ final class SupportSourceNavigationRepo
   final Map<nav.SourceKey, _NavSource> _sources = {};
   final Map<String, _NavCapture> _captures = {};
   final Map<String, int> _applicationPositions = {};
+  late final Hmac _studioRunReferences = Hmac(
+    sha256,
+    List<int>.generate(32, (_) => _studioRunRandom.nextInt(256)),
+  );
+  late final Random _studioRunRandom = Random.secure();
+
+  String? _studioRunReference(Object? session, Object? run) {
+    if (session is! String ||
+        session.isEmpty ||
+        run is! String ||
+        run.isEmpty) {
+      return null;
+    }
+    return _studioRunReferences
+        .convert(utf8.encode(jsonEncode([session, run])))
+        .toString()
+        .substring(0, 32);
+  }
+
   int _captureBytes = 0;
   SupportSourceReadFailure? _failure;
   _NavRootRevalidation? _rootValidation;

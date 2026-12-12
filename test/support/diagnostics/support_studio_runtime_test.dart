@@ -1692,6 +1692,7 @@ void main() {
       };
       late int retryReference;
       late int phaseReference;
+      String? studioRunReference;
       final events = <String>[];
       var readRound = 0;
       Object? scriptError;
@@ -1740,6 +1741,10 @@ void main() {
               'native_exact_session_run_call_attempt',
             );
             expect(payload['runCompleteness'], 'not_proven_by_retained_events');
+            final runReference = payload['studioRunReference'] as String;
+            expect(runReference, matches(RegExp(r'^[a-f0-9]{32}$')));
+            studioRunReference ??= runReference;
+            expect(runReference, studioRunReference);
             if (id == 'retry') {
               retryReference = payload['eventReference'] as int;
               expect(payload['phaseLink'], 'exact_session_run_parent_call');
@@ -1815,6 +1820,16 @@ void main() {
       );
       expect(retry, contains('Studio решил повторить весь пакет'));
       expect(retry, contains('Запись не объясняет'));
+      final run = evidenceLines.singleWhere(
+        (line) => line.contains('Один записанный прогон Studio'),
+      );
+      expect(run, contains('Предгенерация — заблокирована'));
+      expect(
+        run,
+        contains('Повтор контроллеров — назначен повтор всего пакета'),
+      );
+      expect(run, contains('Сохранение — нет подтверждения'));
+      expect(run, isNot(contains(studioRunReference!)));
       expect(
         evidenceLines.singleWhere(
           (line) => line.contains(

@@ -48,6 +48,9 @@ for the committed baseline, working-tree work and dated evidence.
   When both records are read, the native report uses the exact phase reference
   to link the retry with the recorded pre-generation outcome. The phase link
   cannot identify which batch or attempt determined that outcome.
+  The run summary groups independently read Studio events under a
+  per-Send reference. It distinguishes recorded pre-generation, batch retry,
+  Writer and local save outcomes; absent stages stay unconfirmed.
   Broader pipeline/controller coverage and live provider/device validation remain open.
 - Maintain the native ordinary/Studio macro and insertion catalog as runtime
   syntax, prerequisites and routing change. Verify changed advice through the
@@ -87,8 +90,8 @@ timestamp units, source-currentness and existing secret exclusions intact.
 Memory fork chronology and sync ownership are covered in
 [Memory temporal context](MEMORY_TEMPORAL_CONTEXT.md#forks-and-generated-memory-book-text)
 and [cloud sync payloads](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals).
-Participant and witness semantics, bounded additional source reads, and accepted
-event revision history remain separate consolidation slices.
+Accepted-event replacement history is implemented. Per-character knowledge
+filtering remains separate consolidation work.
 
 Ordinary preset-based Send records bounded ranking and packing decisions. Ranking
 details cover a prefix of prepared candidates, with ordinal positions and reasons

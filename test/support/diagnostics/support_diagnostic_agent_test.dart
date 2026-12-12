@@ -114,8 +114,10 @@ void main() {
       String id,
       int event, {
       int? phaseReference,
+      String? runReference,
       bool retry = false,
       bool complete = true,
+      bool committed = false,
     }) {
       final c = NativeToolCall(
         id: id,
@@ -137,12 +139,18 @@ void main() {
                   'outcome': retry ? 'failed' : 'executed',
                   'reason': retry
                       ? 'batch_results_rejected_retry'
+                      : committed
+                      ? 'chat_response_committed'
                       : 'pre_generation_completed',
                   'stage': retry
                       ? 'studio.controller'
+                      : committed
+                      ? 'studio.final'
                       : 'studio.pre_generation.phase',
                   'eventUnit': retry
                       ? 'controller_batch_retry_decision'
+                      : committed
+                      ? 'chat_response_commit_outcome'
                       : 'pre_generation_phase_decision',
                   'attempt': retry ? 2 : 1,
                   'factConfidence': 'confirmed_by_check',
@@ -158,6 +166,7 @@ void main() {
                     'phaseReference': phaseReference,
                   },
                   'eventReference': event,
+                  'studioRunReference': ?runReference,
                 },
               },
             ],
@@ -171,18 +180,22 @@ void main() {
     }
 
     const linked = 'фаза завершилась';
-    record('retry', 1, phaseReference: 6, retry: true);
+    const sameRun = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const otherRun = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    record('retry', 1, phaseReference: 6, retry: true, runReference: sameRun);
     record('unlinked-retry', 2, retry: true);
     record('partial-read', 6, complete: false);
-    record('other-event', 4);
+    record('other-event', 4, runReference: otherRun);
     expect(presentation(p), isNot(contains(linked)));
+    expect(presentation(p), isNot(contains('Один записанный прогон Studio')));
 
-    record('matching-phase', 6);
+    record('matching-phase', 6, runReference: sameRun);
     expect(
       presentation(p),
       contains('`retry:event-1` + `matching-phase:event-6`'),
     );
     expect(presentation(p), contains(linked));
+    expect(presentation(p), contains('Один записанный прогон Studio'));
     expect(
       presentation(
         p,
@@ -193,6 +206,14 @@ void main() {
 
     record('repeat-read', 6);
     expect(presentation(p), contains(linked));
+    expect(presentation(p), contains('Сохранение — нет подтверждения'));
+    record('local-save', 9, runReference: sameRun, committed: true);
+    expect(
+      presentation(p),
+      contains(
+        'Сохранение — ответ записан в локальный чат (`local-save:event-9`)',
+      ),
+    );
   });
   test('explicit error repair or rename keeps the ordinary confirmed path', () {
     for (final question in [

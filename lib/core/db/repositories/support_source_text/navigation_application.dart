@@ -779,6 +779,9 @@ extension _NavApplication on SupportSourceNavigationRepo {
         );
         final requestRow = row['_diagnosticRequestRow'];
         final phaseRow = row['_diagnosticPhaseRow'];
+        final runReference = sourceRuntime == null
+            ? null
+            : _studioRunReference(row['_session'], row['_studioRunId']);
         final summary = sourceRuntime == null
             ? null
             : <String, Object?>{
@@ -798,6 +801,7 @@ extension _NavApplication on SupportSourceNavigationRepo {
                     : 'missing_or_ambiguous',
                 if (phaseRow is int)
                   'phaseReference': _applicationPosition(table.table, phaseRow),
+                'studioRunReference': ?runReference,
               };
         final encoded = summary == null ? null : jsonEncode(summary);
         if (encoded != null &&
