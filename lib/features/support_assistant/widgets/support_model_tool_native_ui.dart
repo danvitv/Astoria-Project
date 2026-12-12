@@ -127,6 +127,7 @@ final class SupportModelToolNativeUi
       dismiss();
     }
 
+    final regex = _globalRegexConfirmation(request);
     try {
       route = ModalBottomSheetRoute<void>(
         capturedThemes: InheritedTheme.capture(
@@ -151,6 +152,10 @@ final class SupportModelToolNativeUi
               final sourceRead = SupportSourceToolNames.body.contains(
                 request.action,
               );
+              final connection = request.action.startsWith(
+                'astoria_connection_',
+              );
+              final fullConsentLabel = sourceRead || regex != null;
               final cancel = GlazeActionButton(
                 key: const ValueKey('support_tool_confirmation_cancel'),
                 label: 'Отмена',
@@ -163,8 +168,10 @@ final class SupportModelToolNativeUi
               );
               final accept = GlazeActionButton(
                 key: const ValueKey('support_tool_confirmation_accept'),
-                maxLabelLines: sourceRead ? null : 1,
-                label: sourceRead ? 'Прочитать и передать модели' : 'Применить',
+                maxLabelLines: fullConsentLabel ? null : 1,
+                label: sourceRead
+                    ? 'Прочитать и передать модели'
+                    : regex?.acceptLabel ?? 'Применить',
                 icon: Icons.check_rounded,
                 onTap: () {
                   if (!open || decided || !original() || !request.current) {
@@ -179,11 +186,11 @@ final class SupportModelToolNativeUi
                   close();
                 },
               );
-              // Keep the disclosure verb visible on phone-sized screens instead
+              // Keep the consent verb visible on phone-sized screens instead
               // of ellipsizing it beside Cancel.
               final footer = selection != null
                   ? cancel
-                  : sourceRead && constraints.maxWidth < 600
+                  : fullConsentLabel && constraints.maxWidth < 600
                   ? Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [accept, const SizedBox(height: 12), cancel],
@@ -212,9 +219,10 @@ final class SupportModelToolNativeUi
                               ? 'Выбери локальный источник'
                               : sourceRead
                               ? 'Чтение источника для выбранной модели'
-                              : request.action.startsWith('astoria_connection_')
-                              ? 'Изменение подключения'
-                              : 'Изменение данных Astoria',
+                              : regex?.title ??
+                                    (connection
+                                        ? 'Изменение подключения'
+                                        : 'Изменение данных Astoria'),
                           style: Theme.of(ctx).textTheme.titleMedium,
                         ),
                       ),
@@ -253,10 +261,11 @@ final class SupportModelToolNativeUi
                                 child: Text(
                                   sourceRead
                                       ? _sourceReadPreview(request)
-                                      : 'Действие: ${request.action}\nЦель: ${request.target}\n'
-                                            'Аргументы: ${jsonEncode(request.arguments)}\n'
-                                            'Последствия: ${jsonEncode(request.preview)}\n'
-                                            '${request.action.startsWith('astoria_connection_') ? 'Ключ не вводится, активное подключение не выбирается, сеть не проверяется.' : 'Применяется только показанная операция и её последствия. Доступ к существующему приватному содержимому не выдаётся.'}',
+                                      : regex?.preview ??
+                                            'Действие: ${request.action}\nЦель: ${request.target}\n'
+                                                'Аргументы: ${jsonEncode(request.arguments)}\n'
+                                                'Последствия: ${jsonEncode(request.preview)}\n'
+                                                '${connection ? 'Ключ не вводится, активное подключение не выбирается, сеть не проверяется.' : 'Применяется только показанная операция и её последствия. Доступ к существующему приватному содержимому не выдаётся.'}',
                                 ),
                               ),
                       ),
@@ -329,6 +338,55 @@ final class SupportModelToolNativeUi
     }
     _pending.clear();
   }
+}
+
+/// Present only the original adapter's exact before/after facts. This summary
+/// does not inspect the script or participate in confirmation lease admission.
+({String title, String acceptLabel, String preview})? _globalRegexConfirmation(
+  SupportAppConfirmationRequest request,
+) {
+  final operation = SupportAppDomainOperation.forAction(request.action);
+  final undo = operation == SupportAppDomainOperation.globalRegexUndo;
+  if (!undo && operation != SupportAppDomainOperation.globalRegexDisable) {
+    return null;
+  }
+  if (request.preview case {
+    'regexDomain': 'global',
+    'id': final String id,
+    'before': {'disabled': final bool before},
+    'after': {'disabled': final bool after},
+    'sourceSessionsFenced': final int sessions,
+  }) {
+    if (undo ? !before || after : !after) return null;
+    final unchanged = before == after;
+    final effect = unchanged
+        ? 'Скрипт уже выключен. Настройки не изменятся.'
+        : 'Изменится состояние только этого скрипта.';
+    final condition = undo
+        ? '\n\nИсходное состояние будет восстановлено только если '
+              'сохранённые данные и исходная область действия не менялись.'
+        : '';
+    String state(bool disabled) => disabled ? 'выключен' : 'включён';
+    return (
+      title: undo ? 'Откат отключения скрипта' : 'Отключение скрипта',
+      acceptLabel: undo
+          ? 'Восстановить'
+          : unchanged
+          ? 'Продолжить'
+          : 'Отключить',
+      preview:
+          'Глобальный скрипт регулярных выражений\n'
+          'ID: $id\n\n'
+          'Сейчас: ${state(before)}\n'
+          'Запрошенное состояние: ${state(after)}\n\n'
+          '$effect\n'
+          'Доступ ассистента к источникам в текущем запросе будет закрыт. '
+          'Сеансов в проверяемой области: $sessions.\n'
+          'Подтверждение не запускает скрипт и не меняет скрипты Studio. '
+          'Доступ к содержимому скрипта не выдаётся.$condition',
+    );
+  }
+  return null;
 }
 
 String _sourceReadPreview(SupportAppConfirmationRequest request) {

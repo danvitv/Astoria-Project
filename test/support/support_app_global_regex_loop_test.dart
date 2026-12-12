@@ -36,6 +36,17 @@ final class _CaptureProducerObserver extends ProviderObserver {
   }
 }
 
+Finder _regexPreview(String text) => find.descendant(
+  of: find.byKey(const ValueKey('support_tool_confirmation_preview')),
+  matching: find.textContaining(text, findRichText: true),
+);
+
+String _acceptLabel(WidgetTester tester) => tester
+    .widget<GlazeActionButton>(
+      find.byKey(const ValueKey('support_tool_confirmation_accept')),
+    )
+    .label;
+
 void main() {
   domainLoopTest(
     'MODEL discovers exact GLOBAL IDs then confirms disable and fresh genuine Undo',
@@ -106,28 +117,20 @@ void main() {
         ),
         isEmpty,
       );
-      final preview = find.byKey(
-        const ValueKey('support_tool_confirmation_preview'),
-      );
-      for (final text in ['disabled', 'false', 'true', 'global']) {
-        expect(
-          find.descendant(
-            of: preview,
-            matching: find.textContaining(text, findRichText: true),
-          ),
-          findsWidgets,
-        );
+      expect(find.text('Отключение скрипта'), findsOneWidget);
+      expect(_acceptLabel(tester), 'Отключить');
+      for (final text in [
+        'Глобальный скрипт регулярных выражений',
+        'ID: $syntheticGlobalRegexId',
+        'Сейчас: включён',
+        'Запрошенное состояние: выключен',
+        'Доступ ассистента к источникам в текущем запросе будет закрыт',
+        'Подтверждение не запускает скрипт и не меняет скрипты Studio',
+      ]) {
+        expect(_regexPreview(text), findsOneWidget);
       }
-      expect(
-        find.descendant(
-          of: preview,
-          matching: find.textContaining(
-            DomainLoopFixture.private,
-            findRichText: true,
-          ),
-        ),
-        findsNothing,
-      );
+      expect(_regexPreview(DomainLoopFixture.private), findsNothing);
+      expect(_regexPreview('"disabled":'), findsNothing);
       await f.apply(tester);
       final applied = await f.finish(tester);
       expect(original.prefs.getString(NativeGlobalRegexPort.key), after);
@@ -165,6 +168,15 @@ void main() {
         },
       );
       await f.start(tester);
+      expect(find.text('Откат отключения скрипта'), findsOneWidget);
+      expect(_acceptLabel(tester), 'Восстановить');
+      expect(_regexPreview('ID: $syntheticGlobalRegexId'), findsOneWidget);
+      expect(_regexPreview('Сейчас: выключен'), findsOneWidget);
+      expect(_regexPreview('Запрошенное состояние: включён'), findsOneWidget);
+      expect(_regexPreview('только если сохранённые данные'), findsOneWidget);
+      expect(_regexPreview(DomainLoopFixture.private), findsNothing);
+      expect(_regexPreview('repair-'), findsNothing);
+      expect(original.prefs.getString(NativeGlobalRegexPort.key), after);
       await f.apply(tester);
       final undone = await f.finish(tester);
       expect(original.prefs.getString(NativeGlobalRegexPort.key), original.raw);
@@ -345,8 +357,16 @@ void main() {
         );
         await f.start(tester);
         if (decision == 'cancel') {
+          expect(_acceptLabel(tester), 'Отключить');
           await f.cancel(tester);
         } else {
+          expect(_acceptLabel(tester), 'Продолжить');
+          expect(_regexPreview('Сейчас: выключен'), findsOneWidget);
+          expect(
+            _regexPreview('Запрошенное состояние: выключен'),
+            findsOneWidget,
+          );
+          expect(_regexPreview('Настройки не изменятся.'), findsOneWidget);
           await f.apply(tester);
         }
         final reply = await f.finish(tester);

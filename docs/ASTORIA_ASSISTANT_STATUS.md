@@ -46,6 +46,18 @@ required-tracker batch retry to its exact pre-generation phase (`5c9a4165`).
 The evidence keeps batch retries, transport failures and phase exhaustion
 separate. Verified against retained Studio runtime rows with a fake model transport.
 
+A diagnostic answer can group independently read records from one
+Studio run under a per-Send, opaque reference. The summary distinguishes the
+pre-generation decision, a batch retry, Writer completion or failure, and local
+save/append outcomes. Missing records stay unconfirmed. The ordinary Send
+fixture verifies the blocked phase and retry path; real provider/device behavior
+has not been verified for this change.
+
+The existing single-script global regex Disable and Undo
+confirmations show the target and its current/requested state in plain language.
+The existing confirmation and conditional write owners are unchanged. Verified
+through the native confirmation flow with test transport.
+
 ## Memory and sync evidence
 
 - **Committed — consolidation queue (`7e2bbe2c`).** In `applicationData` →
