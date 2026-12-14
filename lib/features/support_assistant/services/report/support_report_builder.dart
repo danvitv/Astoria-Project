@@ -82,7 +82,7 @@ final class SupportReportBuilder {
     );
     add(
       'events',
-      'Observed transport and parser facts',
+      'Observed transport, parser and Studio outcomes',
       false,
       diagnostic.events,
     );

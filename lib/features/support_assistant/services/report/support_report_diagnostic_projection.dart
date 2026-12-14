@@ -13,12 +13,14 @@ final class SupportReportDiagnosticProjection {
     final causalAssessments = <Map<String, Object?>>[];
     for (var i = 0; i < rows.length && i < 64; i++) {
       final row = rows[i], evidenceId = 'event-${i + 1}';
+      final studio = row['_studioOutcome'];
       evidence.add({
         'evidenceId': evidenceId,
         'kind': row['kind'],
         'status_code': row['status_code'],
         'truncated': row['truncated'],
         'attempt': row['attempt'],
+        if (studio is Map<String, Object?>) 'studioOutcome': studio,
       });
       final assessment = row['_causalAssessment'];
       if (assessment is Map<String, Object?> && causalAssessments.length < 16) {
@@ -30,11 +32,16 @@ final class SupportReportDiagnosticProjection {
     }
     final failures = evidence
         .where(
-          (item) => const {
-            'transport_failed',
-            'parser_rejected',
-            'pipeline_failed',
-          }.contains(item['kind']),
+          (item) =>
+              const {
+                'transport_failed',
+                'parser_rejected',
+                'pipeline_failed',
+              }.contains(item['kind']) ||
+              switch (item['studioOutcome']) {
+                {'outcome': 'failed' || 'blocking_failure'} => true,
+                _ => false,
+              },
         )
         .toList(growable: false);
     return SupportReportDiagnosticProjection._(

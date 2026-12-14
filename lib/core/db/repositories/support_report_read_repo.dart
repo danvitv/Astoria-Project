@@ -208,15 +208,22 @@ final class SupportReportReadRepo {
   }
 
   Map<String, Object?> _projectEvent(Map<String, Object?> row) {
-    final runtime =
-        RecordedGenerationRuntime.fromColumns(row) ??
-        RecordedStudioRuntime.fromColumns(row);
+    final studio = RecordedStudioRuntime.fromColumns(row);
+    final runtime = RecordedGenerationRuntime.fromColumns(row) ?? studio;
     final assessment = RecordedDiagnosticCausalAssessment.fromRuntime(runtime);
     return Map.unmodifiable({
       'kind': row['kind'],
       'status_code': row['status_code'],
       'truncated': row['truncated'],
       'attempt': row['attempt'],
+      if (studio != null)
+        '_studioOutcome': Map<String, Object?>.unmodifiable({
+          'stage': studio['stage'],
+          'eventUnit': studio['eventUnit'],
+          'outcome': studio['outcome'],
+          'reason': studio['reason'],
+          'scope': 'this_saved_runtime_event_only',
+        }),
       if (assessment != null) '_causalAssessment': assessment.toJson(),
     });
   }

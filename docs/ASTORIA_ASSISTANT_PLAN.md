@@ -52,6 +52,8 @@ for the committed baseline, working-tree work and dated evidence.
   per-Send reference. It distinguishes recorded pre-generation, batch retry,
   Writer, post-processing selection and local save outcomes; absent stages
   stay unconfirmed. Post-processing selection does not imply a local save.
+  The separately approved support report includes finite Studio outcomes under
+  report-local event numbers, without linking runs or including request bodies.
   Stop during Studio Continue records its separate local partial-save outcome
   when the original Writer call can be identified. Verification is deferred.
   Broader pipeline/controller coverage and live provider/device validation remain open.
@@ -120,10 +122,11 @@ fresh conflict-safe Undo where feasible. For a numbered failed consolidation
 package, the Assistant can stage a local retry from the originating Memory
 Books session. Starting its processing requires a separate confirmation in
 the native queue. Historical event rebuilds remain a native operation.
-One-message visibility/Undo still needs
-a bounded owner contract: ordinary hiding can remove Collector history and
-reconcile canon, while whole-message serialization can lose unknown raw fields.
-Do not substitute raw flag writes or partial Undo. Preserve the 64-definition
+The bounded one-message visibility action uses the loaded chat owner, exact
+native confirmation and conditional Undo. It refuses ambiguous or legacy rows
+and sessions with reconciliation history, rewrite proposals or canon checkpoints.
+Broader hiding stays native until its Collector and canon effects can be
+rolled back together. Do not substitute raw flag writes or partial Undo. Preserve the 64-definition
 ceiling with complete task-family selection or complete Source4 fallback when
 necessary; never truncate a required family or spend a slot for a read already
 covered by Source4.
