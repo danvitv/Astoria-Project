@@ -163,6 +163,14 @@ void main() {
     expect(messages.first['content'], contains('proposedEventAllocations'));
     expect(
       messages.first['content'],
+      contains('single proposedEventAllocations row'),
+    );
+    expect(
+      messages.first['content'],
+      contains('exact substring of that quote'),
+    );
+    expect(
+      messages.first['content'],
       contains('Create a request-local unique linkId label'),
     );
     expect(messages.first['content'], contains('promise|agreement|action'));
