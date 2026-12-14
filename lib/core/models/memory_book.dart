@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'memory_mode.dart';
 import 'memory_source_manifest.dart';
@@ -111,7 +112,7 @@ abstract class MemoryEntry with _$MemoryEntry {
   }) = _MemoryEntry;
 
   factory MemoryEntry.fromJson(Map<String, dynamic> json) =>
-      _$MemoryEntryFromJson(_migrateEntryInPlace(json));
+      _decodeMemoryEntry(json);
 }
 
 @freezed
@@ -209,6 +210,59 @@ Map<String, dynamic> _migrateInjectionTargetInPlace(Map<String, dynamic> json) {
     result = {...result, 'memoryMode': 'deep'};
   }
   return result;
+}
+
+/// Some fork saves dropped the top-level generated text hash while preserving
+/// the original revision. Copy its proof only if that is the sole difference.
+MemoryEntry _decodeMemoryEntry(Map<String, dynamic> json) {
+  final entry = _$MemoryEntryFromJson(_migrateEntryInPlace(json));
+  final rawManifest = json['sourceManifest'];
+  final manifest = entry.sourceManifest;
+  if (rawManifest is! Map ||
+      rawManifest.containsKey('generatedTextHash') ||
+      manifest == null ||
+      manifest.invalidated ||
+      manifest.version != 1 ||
+      manifest.originSessionId.isEmpty ||
+      entry.revisions.length != 1) {
+    return entry;
+  }
+  final revision = entry.revisions.single;
+  final proof = revision.sourceManifest;
+  const sameList = ListEquality<String>();
+  if (revision.id.isEmpty ||
+      revision.id != entry.activeRevisionId ||
+      revision.version != 1 ||
+      revision.reason != 'approved_generation' ||
+      proof == null ||
+      !manifest.sameSourceIdentity(proof) ||
+      entry.messageIds.isEmpty ||
+      entry.messageIds.toSet().length != entry.messageIds.length ||
+      !sameList.equals(entry.messageIds, revision.messageIds) ||
+      !sameList.equals(
+        entry.messageIds,
+        manifest.messages.map((stamp) => stamp.messageId).toList(),
+      ) ||
+      entry.title != revision.title ||
+      entry.content != revision.content ||
+      entry.ledgerRange != revision.ledgerRange ||
+      !sameList.equals(entry.keys, revision.keys) ||
+      !const DeepCollectionEquality().equals(
+        entry.keyParagraphs,
+        revision.keyParagraphs,
+      )) {
+    return entry;
+  }
+  // The text hash covers the fields already matched exactly to the revision.
+  if (!proof.verifiesGeneratedText(
+    title: entry.title,
+    content: entry.content,
+    ledgerRange: entry.ledgerRange,
+    keys: entry.keys,
+  )) {
+    return entry;
+  }
+  return entry.copyWith(sourceManifest: proof);
 }
 
 /// Coerces new optional fields into safe defaults when reading older JSON

@@ -169,6 +169,56 @@ void main() {
   }
 
   test(
+    'a fork entry missing only its top-level proof can be scanned and accepted',
+    () async {
+      final fork = entry('original@session-1');
+      final manifest = fork.sourceManifest!;
+      final original = fork.revisions.single;
+      final revision = original.copyWith(
+        id: 'original:r1',
+        reason: 'approved_generation',
+        sourceManifest:
+            MemorySourceManifest.fromJson({
+              ...manifest.toSourceIdentityJson(),
+              'originSessionId': 'parent-session',
+            }).bindGeneratedText(
+              title: original.title,
+              content: original.content,
+              ledgerRange: original.ledgerRange,
+              keys: original.keys,
+            ),
+      );
+      final persisted = fork.copyWith(
+        activeRevisionId: revision.id,
+        revisions: [revision],
+        sourceManifest: MemorySourceManifest.fromJson(
+          revision.sourceManifest!.toSourceIdentityJson(),
+        ),
+      );
+      await seedBook([persisted]);
+
+      final pack = await builder.build(
+        sessionId: 'session-1',
+        branchId: 'session-1',
+        proposedEventId: 'event-fork',
+        memoryEntryIds: [persisted.id],
+      );
+      expect(pack, isNotNull);
+      final source = pack!.sources.single;
+      expect(source.revisionId, revision.id);
+      expect(source.sourceManifest, revision.sourceManifest);
+      expect(source.sourceSwipeId, 2);
+      expect(source.sourceAgentSwipeId, 3);
+      expect(source.messageIds, revision.messageIds);
+      await acceptOpenEvent(persisted, 'event-fork');
+      expect(
+        (await db.select(db.memoryBookRows).getSingle()).entriesJson,
+        jsonEncode([persisted.toJson()]),
+      );
+    },
+  );
+
+  test(
     'builds a pack from requested memory and verified open obligations',
     () async {
       final requested = entry('requested');

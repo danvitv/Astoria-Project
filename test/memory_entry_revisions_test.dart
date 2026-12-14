@@ -69,6 +69,136 @@ void main() {
     },
   );
 
+  group('read-time generated proof recovery', () {
+    final source = const ChatMessage(id: 'm1', role: 'user', content: 'Camp.');
+    final reply = const ChatMessage(
+      id: 'm2',
+      role: 'assistant',
+      content: 'Dawn.',
+      swipeId: 2,
+      agentSwipeId: 1,
+    );
+    final manifest = MemorySourceManifest.capture(
+      'parent',
+      [source, reply],
+      ['m1', 'm2'],
+    );
+    final proof = manifest.bindGeneratedText(
+      title: legacy.title,
+      content: legacy.content,
+      ledgerRange: 'day 1',
+      keys: legacy.keys,
+    );
+    final entry = MemoryEntryRevisions.initialize(
+      legacy.copyWith(
+        id: 'memory_1@fork',
+        ledgerRange: 'day 1',
+        keyParagraphs: const {
+          'Mara': [0],
+        },
+        messageIds: const ['m1', 'm2'],
+        sourceManifest: proof,
+      ),
+      reason: 'approved_generation',
+    );
+    final revision = entry.revisions.single;
+    final missing = entry.copyWith(sourceManifest: manifest);
+
+    Map<String, dynamic> encode(MemoryEntry value) =>
+        jsonDecode(jsonEncode(value.toJson())) as Map<String, dynamic>;
+
+    test('recovers exactly the missing proof without mutating input', () {
+      final json = encode(missing);
+      expect(MemoryEntry.fromJson(json), entry);
+      expect(json, encode(missing));
+    });
+
+    for (final (label, value) in [
+      ('absent manifest', missing.copyWith(sourceManifest: null)),
+      (
+        'invalidated live manifest',
+        missing.copyWith(sourceManifest: manifest.invalidate()),
+      ),
+      (
+        'changed swipe',
+        missing.copyWith(
+          sourceManifest: manifest.removeVariation('m2', 0, null),
+        ),
+      ),
+      (
+        'changed agent swipe',
+        missing.copyWith(sourceManifest: manifest.removeVariation('m2', 2, 0)),
+      ),
+      (
+        'changed origin',
+        missing.copyWith(
+          sourceManifest: MemorySourceManifest(
+            originSessionId: 'other',
+            messages: manifest.messages,
+          ),
+        ),
+      ),
+      ('changed message order', missing.copyWith(messageIds: ['m2', 'm1'])),
+      ('changed paragraph mapping', missing.copyWith(keyParagraphs: {})),
+      ('changed text', missing.copyWith(content: 'Edited.')),
+      ('no active revision', missing.copyWith(activeRevisionId: null)),
+      ('ambiguous revision', missing.copyWith(revisions: [revision, revision])),
+      (
+        'non-active approval',
+        missing.copyWith(
+          activeRevisionId: 'manual:r2',
+          revisions: [
+            revision,
+            revision.copyWith(
+              id: 'manual:r2',
+              version: 2,
+              reason: 'manual_edit',
+            ),
+          ],
+        ),
+      ),
+      (
+        'non-generation revision',
+        missing.copyWith(revisions: [revision.copyWith(reason: 'manual_edit')]),
+      ),
+      (
+        'missing revision proof',
+        missing.copyWith(
+          revisions: [revision.copyWith(sourceManifest: manifest)],
+        ),
+      ),
+      (
+        'invalidated revision proof',
+        missing.copyWith(
+          revisions: [revision.copyWith(sourceManifest: proof.invalidate())],
+        ),
+      ),
+      (
+        'stale proof with equal text',
+        missing.copyWith(
+          content: 'Edited.',
+          revisions: [revision.copyWith(content: 'Edited.')],
+        ),
+      ),
+    ]) {
+      test('leaves $label unchanged', () {
+        expect(MemoryEntry.fromJson(encode(value)), value);
+      });
+    }
+
+    test('does not replace a present malformed or incorrect hash', () {
+      for (final value in [null, 42, 'incorrect']) {
+        final json = encode(missing);
+        final top = json['sourceManifest'] as Map<String, dynamic>;
+        top['generatedTextHash'] = value;
+        expect(
+          MemoryEntry.fromJson(json).sourceManifest,
+          MemorySourceManifest.fromJson(top),
+        );
+      }
+    });
+  });
+
   group('durable editor operation', () {
     late AppDatabase db;
     late ProviderContainer container;
