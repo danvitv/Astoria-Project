@@ -11,10 +11,10 @@ import '../models/pipeline_settings.dart';
 import '../models/studio_config.dart';
 import '../utils/error_format.dart';
 import 'agent_stream_runner.dart';
+import 'idle_timeout_guard.dart';
 import 'studio/agent_config_resolver.dart';
 import 'studio_turn_config_snapshot.dart';
 import 'transport/transport_factory.dart';
-import 'studio_controller_ontology.dart';
 import 'transport/llm_capture_context.dart';
 import 'diagnostics/studio_runtime_diagnostics.dart';
 import 'studio/studio_history_limiter.dart';
@@ -342,24 +342,13 @@ class AgentRunner {
     );
   }
 
-  /// Per-agent idle timeout. The idle timer fires only if the model emits
-  /// NO chunks (text or reasoning) within the window — once any chunk
-  /// arrives the timer is cancelled entirely (see AgentStreamRunner). So
-  /// this is effectively a "first-byte" timeout, not a total-generation
-  /// timeout.
-  ///
-  /// Resolution order:
-  /// 1. The agent spec's `timeoutMs` (>4000ms, minimum 1000ms) —
-  ///    per-agent override set at Studio build time.
-  /// 2. [PipelineSettings.studioAgent.studioTimeoutMs] (>0, minimum 1000ms)
-  ///    — global user setting from the Post-Building menu.
-  /// 3. hardcoded fallback: final generator 90s, trackers 60s.
+  /// Wait for the first output: slot override, then global Studio override,
+  /// then the shared generation default.
   int effectiveTimeoutMs(
     StudioAgent agent,
     bool isFinalResponse, [
     StudioTurnConfigSnapshot? turnConfig,
   ]) {
-    final fallback = isFinalResponse ? 90000 : 60000;
     final pipeline = turnConfig?.pipelineSettings ?? _readPipelineSettings();
     final slot = isFinalResponse
         ? pipeline.studioAgent.studioFinalTimeoutMs
@@ -369,16 +358,11 @@ class AgentRunner {
     if (slot > 0) {
       return slot < 1000 ? 1000 : slot;
     }
-    final specTimeout =
-        StudioControllerOntology.specForAgent(agent)?.timeoutMs ?? 4000;
-    if (specTimeout > 4000) {
-      return specTimeout < 1000 ? 1000 : specTimeout;
-    }
     final global = pipeline.studioAgent.studioTimeoutMs;
     if (global > 0) {
       return global < 1000 ? 1000 : global;
     }
-    return fallback;
+    return defaultGenerationTimeoutMs;
   }
 
   /// Max tokens override. Two tiers:

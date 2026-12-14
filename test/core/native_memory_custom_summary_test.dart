@@ -218,6 +218,7 @@ Future<String> _generateCore(
     apiKey: '',
     model: api.generationModel,
     protocol: 'custom_chat_completion',
+    firstChunkTimeoutMs: kSummaryDefaultTimeoutMs,
     maxTokens: api.generationMaxTokens ?? 0,
   );
   return h.fixture.own(

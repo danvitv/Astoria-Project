@@ -55,12 +55,14 @@ final class NativeTransportWire {
       method = options.method,
       headers = Map<String, dynamic>.from(options.headers),
       body = jsonDecode(utf8.decode(upload)) as Map<String, dynamic>,
-      cancelToken = options.cancelToken;
+      cancelToken = options.cancelToken,
+      receiveTimeout = options.receiveTimeout;
   final Uri uri;
   final String method;
   final Map<String, dynamic> headers;
   final Map<String, dynamic> body;
   final CancelToken? cancelToken;
+  final Duration? receiveTimeout;
 }
 
 /// Synthetic wire only. No Dio default adapter, plugin, app graph or socket.
@@ -190,6 +192,7 @@ final class NativeTransportHarness {
     String? model,
     String? endpoint,
     bool? stream,
+    int? receiveTimeoutMs,
     NativeProviderPurpose purpose = NativeProviderPurpose.roleplay,
     Map<String, dynamic>? schema,
     List<Map<String, dynamic>>? tools,
@@ -212,6 +215,7 @@ final class NativeTransportHarness {
     temperature: 0,
     topP: 1,
     stream: stream ?? core.row.stream,
+    receiveTimeoutMs: receiveTimeoutMs,
     useResponsesApi: core.row.useResponsesApi,
     requestReasoning: true,
     showNativeReasoning: true,

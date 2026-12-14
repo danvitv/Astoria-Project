@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../db/app_db.dart';
+import '../../llm/idle_timeout_guard.dart';
 import '../../llm/transport/endpoint_normalizer.dart';
 import '../../llm/transport/llm_protocol.dart';
 import '../image_storage_service.dart';
@@ -357,78 +358,76 @@ class JsApiConfigImporter extends BackupHelpers {
     final endpoint = preset['endpoint'] as String?;
     final model = preset['model'] as String? ?? '';
     final stream = preset['stream'] as bool? ?? true;
+    final config = ApiConfigsCompanion.insert(
+      configId: preset['id'] as String? ?? '',
+      name: preset['name'] as String? ?? '',
+      providerId: const Value('custom_chat_completion'),
+      protocol: const Value(LlmProtocol.customChatCompletion),
+      useResponsesApi: Value(useResponsesApi),
+      endpoint: endpoint != null
+          ? Value(
+              EndpointNormalizer.persistedLlmEndpoint(
+                raw: endpoint,
+                protocol: LlmProtocol.customChatCompletion,
+                model: model,
+                stream: stream,
+                useResponsesApi: useResponsesApi,
+              ),
+            )
+          : const Value.absent(),
+      apiKey: Value(preset['apiKey'] as String? ?? preset['key'] as String?),
+      model: Value(model),
+      mode: Value(mode),
+      maxTokens: Value(toInt(preset['max_tokens']) ?? 8000),
+      contextSize: Value(toInt(preset['context']) ?? 32000),
+      temperature: Value(toDouble(preset['temp']) ?? 0.7),
+      topP: Value(toDouble(preset['topp']) ?? 0.9),
+      topK: Value(toInt(preset['top_k']) ?? 0),
+      frequencyPenalty: Value(toDouble(preset['frequency_penalty']) ?? 0.0),
+      presencePenalty: Value(toDouble(preset['presence_penalty']) ?? 0.0),
+      stream: Value(stream),
+      reasoningEffort: Value(
+        preset['reasoningEffort'] as String? ??
+            preset['reasoning_effort'] as String? ??
+            extractReasoningEffort(preset),
+      ),
+      requestReasoning: Value(
+        preset['requestReasoning'] as bool? ??
+            preset['reasoning_enabled'] as bool? ??
+            false,
+      ),
+      reasoningTagStart: Value(
+        preset['reasoningTagStart'] as String? ??
+            (preset['reasoningTags'] as Map<String, dynamic>?)?['start']
+                as String?,
+      ),
+      reasoningTagEnd: Value(
+        preset['reasoningTagEnd'] as String? ??
+            (preset['reasoningTags'] as Map<String, dynamic>?)?['end']
+                as String?,
+      ),
+      omitTemperature: Value(preset['omit_temperature'] as bool? ?? false),
+      omitTopP: Value(preset['omit_top_p'] as bool? ?? false),
+      omitReasoning: Value(preset['omit_reasoning'] as bool? ?? false),
+      omitReasoningEffort: Value(
+        preset['omit_reasoning_effort'] as bool? ?? false,
+      ),
+      embeddingUseSame: Value(embeddingUseSame),
+      embeddingEnabled: Value(embeddingEnabled),
+      embeddingEndpoint: Value(
+        EndpointNormalizer.persistedEmbeddingEndpoint(embeddingEndpoint),
+      ),
+      embeddingApiKey: Value(embeddingApiKey),
+      embeddingModel: Value(embeddingModel),
+      embeddingMaxChunkTokens: Value(embeddingMaxChunkTokens),
+    );
     await db
         .into(db.apiConfigs)
-        .insertOnConflictUpdate(
-          ApiConfigsCompanion.insert(
-            configId: preset['id'] as String? ?? '',
-            name: preset['name'] as String? ?? '',
-            providerId: const Value('custom_chat_completion'),
-            protocol: const Value(LlmProtocol.customChatCompletion),
-            useResponsesApi: Value(useResponsesApi),
-            endpoint: endpoint != null
-                ? Value(
-                    EndpointNormalizer.persistedLlmEndpoint(
-                      raw: endpoint,
-                      protocol: LlmProtocol.customChatCompletion,
-                      model: model,
-                      stream: stream,
-                      useResponsesApi: useResponsesApi,
-                    ),
-                  )
-                : const Value.absent(),
-            apiKey: Value(
-              preset['apiKey'] as String? ?? preset['key'] as String?,
-            ),
-            model: Value(model),
-            mode: Value(mode),
-            maxTokens: Value(toInt(preset['max_tokens']) ?? 8000),
-            contextSize: Value(toInt(preset['context']) ?? 32000),
-            temperature: Value(toDouble(preset['temp']) ?? 0.7),
-            topP: Value(toDouble(preset['topp']) ?? 0.9),
-            topK: Value(toInt(preset['top_k']) ?? 0),
-            frequencyPenalty: Value(
-              toDouble(preset['frequency_penalty']) ?? 0.0,
-            ),
-            presencePenalty: Value(toDouble(preset['presence_penalty']) ?? 0.0),
-            stream: Value(stream),
-            reasoningEffort: Value(
-              preset['reasoningEffort'] as String? ??
-                  preset['reasoning_effort'] as String? ??
-                  extractReasoningEffort(preset),
-            ),
-            requestReasoning: Value(
-              preset['requestReasoning'] as bool? ??
-                  preset['reasoning_enabled'] as bool? ??
-                  false,
-            ),
-            reasoningTagStart: Value(
-              preset['reasoningTagStart'] as String? ??
-                  (preset['reasoningTags'] as Map<String, dynamic>?)?['start']
-                      as String?,
-            ),
-            reasoningTagEnd: Value(
-              preset['reasoningTagEnd'] as String? ??
-                  (preset['reasoningTags'] as Map<String, dynamic>?)?['end']
-                      as String?,
-            ),
-            omitTemperature: Value(
-              preset['omit_temperature'] as bool? ?? false,
-            ),
-            omitTopP: Value(preset['omit_top_p'] as bool? ?? false),
-            omitReasoning: Value(preset['omit_reasoning'] as bool? ?? false),
-            omitReasoningEffort: Value(
-              preset['omit_reasoning_effort'] as bool? ?? false,
-            ),
-            embeddingUseSame: Value(embeddingUseSame),
-            embeddingEnabled: Value(embeddingEnabled),
-            embeddingEndpoint: Value(
-              EndpointNormalizer.persistedEmbeddingEndpoint(embeddingEndpoint),
-            ),
-            embeddingApiKey: Value(embeddingApiKey),
-            embeddingModel: Value(embeddingModel),
-            embeddingMaxChunkTokens: Value(embeddingMaxChunkTokens),
+        .insert(
+          config.copyWith(
+            firstChunkTimeoutMs: const Value(defaultGenerationTimeoutMs),
           ),
+          onConflict: DoUpdate((_) => config),
         );
   }
 }

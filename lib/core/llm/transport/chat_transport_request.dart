@@ -55,7 +55,8 @@ class ChatTransportRequest {
   final bool? showNativeReasoning;
 
   /// Optional per-call HTTP receive timeout. `0` disables the transport-level
-  /// timeout so a caller such as Studio can own first-chunk timeout semantics.
+  /// timeout so the caller can own the first-output deadline. For native chat
+  /// and Studio calls, `0` also disables the transport's whole-call deadline.
   final int? receiveTimeoutMs;
 
   /// Optional session ID — forwarded as `session_id` in body when prompt

@@ -79,8 +79,25 @@ void main() {
       expect(c.model, equals('gpt-4'));
       expect(c.maxTokens, equals(4096));
       expect(c.contextSize, equals(16000));
+      expect(c.firstChunkTimeoutMs, 120000);
       expect(c.temperature, closeTo(0.8, 0.01));
       expect(c.topP, closeTo(0.95, 0.01));
+    });
+
+    test('reimport leaves an existing response timeout intact', () async {
+      final importer = JsApiConfigImporter(db, imageStorage);
+      final preset = {'id': 'same', 'name': 'First'};
+      await importer.insertApiConfig(preset, 'chat');
+      await db
+          .update(db.apiConfigs)
+          .write(
+            const ApiConfigsCompanion(firstChunkTimeoutMs: drift.Value(500000)),
+          );
+      await importer.insertApiConfig({...preset, 'name': 'Updated'}, 'chat');
+
+      final row = await db.select(db.apiConfigs).getSingle();
+      expect(row.name, 'Updated');
+      expect(row.firstChunkTimeoutMs, 500000);
     });
 
     test('imports provider profiles with service profile map', () async {

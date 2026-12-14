@@ -40,6 +40,14 @@ final class _NativeWireJob {
 
   void start() {
     factory.mutations.addFenceListener(_ownerChanged);
+    final purpose = request.savedConnectionAuth?.purpose;
+    if (request.receiveTimeoutMs == 0 &&
+        (purpose == NativeProviderPurpose.roleplay ||
+            purpose == NativeProviderPurpose.studio)) {
+      // These callers own the first-output deadline and can keep streaming
+      // beyond it. Keep the mutation fence and the bounded wire/drain limits.
+      return;
+    }
     _timer = factory.scheduleDeadline(
       NativeProviderTransportLimits.deadline,
       () {

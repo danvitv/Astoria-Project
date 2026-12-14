@@ -1,5 +1,6 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import '../llm/idle_timeout_guard.dart';
 import '../llm/transport/llm_protocol.dart';
 import 'extra_request_parameter.dart';
 
@@ -71,7 +72,7 @@ abstract class ApiConfig with _$ApiConfig {
     /// message array before the protocol converter runs. See
     /// `lib/core/llm/converters/prompt_post_processing.dart` for the modes.
     @Default('none') String promptPostProcessing,
-    @Default(60000) int firstChunkTimeoutMs,
+    @Default(defaultGenerationTimeoutMs) int firstChunkTimeoutMs,
 
     /// Send the leading run of system blocks in the provider's own field —
     /// Gemini's `system_instruction`, Anthropic's `system`. When off it stays

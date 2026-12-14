@@ -83,16 +83,16 @@ class AuxApiConfig {
 ///
 /// Provides transport (`callOnce`, `callOnceWithLog`, `callStreamWithLog`) and
 /// timeout resolution. API config resolution is handled by callers:
-/// - Studio services (cleaner, fact-checker, Ledger) use [StudioSlotResolver]
-///   to resolve the Studio cleaner slot.
+/// - Pipeline services (cleaner, fact-checker, Ledger) use `StudioSlotResolver`
+///   to resolve their configured slots.
 /// - MemoryBook services (drafts, dedup) resolve `MemoryBookApiSettings`
 ///   inline.
 ///
 /// Usage:
 /// ```dart
 /// const client = AuxLlmClient();
-/// final resolver = StudioSlotResolver();
-/// final config = await resolver.resolve(
+/// final config = StudioSlotResolver.resolve(
+///   apiConfigs: apiConfigs,
 ///   apiConfigId: studioPreset.cleanerApiConfigId,
 ///   modelOverride: pipeline.cleaner.postCleanerModel,
 /// );
@@ -103,6 +103,7 @@ class AuxApiConfig {
 ///   temperature: 0.2,
 ///   timeoutMs: client.resolveCleanerTimeout(pipeline),
 ///   cancelToken: cancelToken,
+///   captureContext: const LlmCaptureContext(stage: 'cleaner.rewrite'),
 /// );
 /// ```
 class AuxLlmClient {
@@ -120,31 +121,20 @@ class AuxLlmClient {
     this.memoryCustomAdapterFactory,
   });
 
-  /// Resolves the post-cleaner timeout from settings.
-  ///
-  /// Uses the user-configured `postCleanerTimeoutMs` when set (> 0); otherwise
-  /// falls back to an explicit 60000 ms default. The old silent fallback to
-  /// `memoryPipeline.auxTimeoutMs` (a hidden field with no UI) was removed so
-  /// the actual timeout is always visible and predictable.
+  /// Resolves the post-cleaner's first-output timeout from settings.
   int resolveCleanerTimeout(PipelineSettings settings) {
-    return settings.cleaner.postCleanerTimeoutMs > 0
-        ? settings.cleaner.postCleanerTimeoutMs
-        : 60000;
+    final configured = settings.cleaner.postCleanerTimeoutMs;
+    if (configured > 0) return configured;
+    return defaultGenerationTimeoutMs;
   }
 
-  /// Resolves the ledger LLM timeout from settings.
+  /// Resolves the Ledger's first-output timeout from settings.
   ///
   /// Resolution order:
   /// 1. `studioLedgerTimeoutMs` (> 0, with seconds→ms normalization for legacy
   ///    values < 1000).
-  /// 2. `postCleanerTimeoutMs` (> 0) — the ledger shares the cleaner slot's
-  ///    model/endpoint, so the user's cleaner-timeout setting also protects the
-  ///    ledger call. The ledger has no dedicated UI timeout field.
-  /// 3. Explicit 60000 ms default (same as the cleaner).
-  ///
-  /// The old silent fallback to `memoryPipeline.auxTimeoutMs` (a hidden field
-  /// with no UI) was removed so the timeout the user sets for the cleaner also
-  /// applies to the ledger.
+  /// 2. `postCleanerTimeoutMs` (> 0), for compatibility with the shared slot.
+  /// 3. [defaultGenerationTimeoutMs].
   int resolveLedgerTimeout(PipelineSettings settings) {
     final configured = settings.ledger.studioLedgerTimeoutMs;
     if (configured > 0) {
@@ -154,8 +144,7 @@ class AuxLlmClient {
       return configured < 1000 ? configured * 1000 : configured;
     }
     final cleanerTimeout = settings.cleaner.postCleanerTimeoutMs;
-    if (cleanerTimeout > 0) return cleanerTimeout;
-    return 60000;
+    return cleanerTimeout > 0 ? cleanerTimeout : defaultGenerationTimeoutMs;
   }
 
   /// Makes a single non-streaming LLM call and returns the raw text response.
@@ -249,6 +238,9 @@ class AuxLlmClient {
         config.savedConnectionAuth == null && config.memoryCustomApi == null
         ? _identifiedContext(captureContext)
         : null;
+    final appOwnsReceiveDeadline =
+        config.memoryCustomApi == null &&
+        _usesPipelineFirstOutputDeadline(captureContext);
     return runner.run(
       cancelToken: cancelToken,
       captureContext: identifiedContext,
@@ -283,6 +275,9 @@ class AuxLlmClient {
         maxTokens: maxTokens,
         temperature: temperature,
         timeoutMs: timeoutMs,
+        receiveTimeoutMs: appOwnsReceiveDeadline || timeoutMs <= 0
+            ? 0
+            : timeoutMs,
         cancelToken: attemptCancelToken,
         omitReasoning: omitReasoning,
         omitReasoningEffort: omitReasoningEffort,
@@ -313,8 +308,7 @@ class AuxLlmClient {
   /// accumulated text (which starts at `''` on a fresh attempt).
   ///
   /// Used by the POST-cleaner to stream its rewrite into the chat bubble
-  /// instead of replacing the text in one shot. Reranker and auditor keep
-  /// using [callOnceWithLog] (non-streaming) because they need the full
+  /// and by Ledger reconciliation. The cleaner auditor uses [callOnceWithLog].
   Future<AuxCallOutcome> callStreamWithLog({
     required AuxApiConfig config,
     required String prompt,
@@ -358,6 +352,9 @@ class AuxLlmClient {
         maxTokens: maxTokens,
         temperature: temperature,
         timeoutMs: timeoutMs,
+        receiveTimeoutMs: _usesPipelineFirstOutputDeadline(captureContext)
+            ? 0
+            : timeoutMs,
         cancelToken: attemptCancelToken,
         onChunk: onChunk,
         omitReasoning: omitReasoning,
@@ -441,6 +438,21 @@ class AuxLlmClient {
     );
   }
 
+  // Only these pipeline calls disable Dio's receive timeout so the app guard
+  // owns the receive deadline.
+  // Classify from the caller's context before stripping native diagnostics:
+  // the policy is the same on native and legacy connections.
+  static bool _usesPipelineFirstOutputDeadline(LlmCaptureContext? context) =>
+      switch (context?.stage) {
+        'cleaner.rewrite' ||
+        'cleaner.audit' ||
+        'ledger.turn' ||
+        'ledger.turn_repair' ||
+        'ledger.reconciliation' ||
+        'ledger.reconciliation_repair' => true,
+        _ => false,
+      };
+
   /// Builds a descriptive exception from a non-ok [AuxCallOutcome] so the
   /// caller's `catch` block can fall back to the original text with a useful
   /// error message.
@@ -521,6 +533,7 @@ class AuxLlmClient {
     required int maxTokens,
     required double temperature,
     required int timeoutMs,
+    required int receiveTimeoutMs,
     CancelToken? cancelToken,
     bool omitReasoning = false,
     bool omitReasoningEffort = true,
@@ -590,10 +603,7 @@ class AuxLlmClient {
           reasoningEffort: reasoningEffort,
           omitReasoning: omitReasoning,
           omitReasoningEffort: omitReasoningEffort,
-          // 0 also disables the transport-level HTTP receive timeout, so a
-          // caller that opted out of the idle guard is not cut off by Dio
-          // instead.
-          receiveTimeoutMs: timeoutMs > 0 ? timeoutMs : 0,
+          receiveTimeoutMs: receiveTimeoutMs,
           captureContext: captureContext,
           completionMetadataSink: requireVisibleText
               ? (metadata) => completion = metadata
@@ -668,6 +678,7 @@ class AuxLlmClient {
     required int maxTokens,
     required double temperature,
     required int timeoutMs,
+    required int receiveTimeoutMs,
     CancelToken? cancelToken,
     void Function(String accumulatedText)? onChunk,
     bool omitReasoning = false,
@@ -719,7 +730,7 @@ class AuxLlmClient {
           reasoningEffort: reasoningEffort,
           omitReasoning: omitReasoning,
           omitReasoningEffort: omitReasoningEffort,
-          receiveTimeoutMs: timeoutMs,
+          receiveTimeoutMs: receiveTimeoutMs,
           captureContext: captureContext,
         ),
         cancelToken: cancelToken,

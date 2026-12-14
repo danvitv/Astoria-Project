@@ -2,10 +2,15 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/llm/aux_llm_client.dart';
 import 'package:glaze_flutter/core/llm/aux_retry_runner.dart';
+import 'package:glaze_flutter/core/llm/idle_timeout_guard.dart';
 import 'package:glaze_flutter/core/llm/transport/chat_transport.dart';
 import 'package:glaze_flutter/core/llm/transport/chat_transport_request.dart';
-import 'package:glaze_flutter/core/llm/transport/llm_capture_context.dart';
 import 'package:glaze_flutter/core/llm/transport/llm_call_event.dart';
+import 'package:glaze_flutter/core/llm/transport/llm_capture_context.dart';
+import 'package:glaze_flutter/core/models/cleaner_settings.dart';
+import 'package:glaze_flutter/core/models/ledger_settings.dart';
+import 'package:glaze_flutter/core/models/memory_pipeline_settings.dart';
+import 'package:glaze_flutter/core/models/pipeline_settings.dart';
 
 const _config = AuxApiConfig(
   endpoint: 'https://example.test',
@@ -21,6 +26,16 @@ typedef _StreamHandler =
       required ChatTransportOnUpdate? onUpdate,
       required ChatTransportOnComplete? onComplete,
       required ChatTransportOnError? onError,
+    });
+
+typedef _AuxCall =
+    Future<AuxCallOutcome> Function({
+      required AuxApiConfig config,
+      required String prompt,
+      required int maxTokens,
+      required double temperature,
+      required int timeoutMs,
+      LlmCaptureContext? captureContext,
     });
 
 class _FakeTransport implements ChatTransport {
@@ -60,6 +75,44 @@ class _CallEventSink implements LlmCallEventSink {
 void main() {
   tearDown(() => LlmCallEventCapture.sink = null);
 
+  test('Cleaner and Ledger use the shared default for unset timeouts', () {
+    const client = AuxLlmClient();
+    const settings = PipelineSettings(
+      cleaner: CleanerSettings(postCleanerTimeoutMs: -1),
+      memoryPipeline: MemoryPipelineSettings(auxTimeoutMs: 2000),
+    );
+
+    expect(defaultGenerationTimeoutMs, 120000);
+    expect(client.resolveCleanerTimeout(settings), defaultGenerationTimeoutMs);
+    expect(client.resolveLedgerTimeout(settings), defaultGenerationTimeoutMs);
+  });
+
+  test('Cleaner and Ledger preserve timeout overrides and legacy seconds', () {
+    const client = AuxLlmClient();
+    const settings = PipelineSettings(
+      cleaner: CleanerSettings(postCleanerTimeoutMs: 45000),
+    );
+
+    expect(client.resolveCleanerTimeout(settings), 45000);
+    expect(client.resolveLedgerTimeout(settings), 45000);
+    expect(
+      client.resolveLedgerTimeout(
+        settings.copyWith(
+          ledger: const LedgerSettings(studioLedgerTimeoutMs: 180),
+        ),
+      ),
+      180000,
+    );
+    expect(
+      client.resolveLedgerTimeout(
+        settings.copyWith(
+          ledger: const LedgerSettings(studioLedgerTimeoutMs: 90000),
+        ),
+      ),
+      90000,
+    );
+  });
+
   group('AuxLlmClient attempt transport lifetime', () {
     test(
       'idle timeout cancels and drains before retry; late completion ignored',
@@ -76,6 +129,7 @@ void main() {
           required onComplete,
           required onError,
         }) async {
+          expect(request.receiveTimeoutMs, 0);
           starts++;
           active++;
           if (active > maxActive) maxActive = active;
@@ -109,6 +163,7 @@ void main() {
           maxTokens: 10,
           temperature: 0.2,
           timeoutMs: 5,
+          captureContext: const LlmCaptureContext(stage: 'ledger.turn'),
         );
 
         expect(outcome.text, 'fresh');
@@ -176,6 +231,7 @@ void main() {
           timeoutMs: 1234,
           omitTopP: false,
           requireVisibleText: true,
+          captureContext: const LlmCaptureContext(stage: 'summary'),
         );
         await client.callStreamWithLog(
           config: _config,
@@ -200,6 +256,61 @@ void main() {
       },
     );
 
+    for (final (stage, stream, reasoningFirst) in const [
+      ('cleaner.rewrite', true, true),
+      ('cleaner.rewrite', false, false),
+      ('cleaner.audit', false, true),
+      ('ledger.turn', false, false),
+      ('ledger.turn_repair', false, false),
+      ('ledger.reconciliation', true, false),
+      ('ledger.reconciliation_repair', true, false),
+    ]) {
+      test(
+        '$stage (stream: $stream) has no receive deadline after output',
+        () async {
+          const timeoutMs = 5;
+          final transport = _FakeTransport(({
+            required request,
+            required cancelToken,
+            required onUpdate,
+            required onComplete,
+            required onError,
+          }) async {
+            expect(request.receiveTimeoutMs, 0);
+            expect(request.stream, stream);
+            if (reasoningFirst) {
+              onUpdate?.call('', 'thinking');
+            } else {
+              onUpdate?.call('first text', null);
+            }
+            await Future<void>.delayed(
+              const Duration(milliseconds: 2 * timeoutMs),
+            );
+            expect(cancelToken!.isCancelled, isFalse);
+            onComplete?.call('ok', null);
+          });
+          final client = AuxLlmClient(
+            transportPicker: (_) => transport,
+            retryPolicy: const AuxRetryPolicy(maxAttempts: 1),
+          );
+          final _AuxCall call = stream
+              ? client.callStreamWithLog
+              : client.callOnceWithLog;
+          final outcome = await call(
+            config: _config,
+            prompt: 'hello',
+            maxTokens: 10,
+            temperature: 0.2,
+            timeoutMs: timeoutMs,
+            captureContext: LlmCaptureContext(stage: stage),
+          );
+
+          expect(outcome.text, 'ok');
+          expect(outcome.attempts.single.status, 'ok');
+        },
+      );
+    }
+
     test('stream timeout blocks late chunks before retry', () async {
       var starts = 0;
       final chunks = <String>[];
@@ -210,8 +321,10 @@ void main() {
         required onComplete,
         required onError,
       }) async {
+        expect(request.receiveTimeoutMs, 0);
         starts++;
         if (starts == 1) {
+          onUpdate?.call('', '');
           await cancelToken!.whenCancel;
           onUpdate?.call('stale', null);
           return;
@@ -234,6 +347,7 @@ void main() {
         temperature: 0.2,
         timeoutMs: 5,
         onChunk: chunks.add,
+        captureContext: const LlmCaptureContext(stage: 'cleaner.rewrite'),
       );
 
       expect(outcome.text, 'new');

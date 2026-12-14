@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/llm/agent_runner.dart';
+import 'package:glaze_flutter/core/llm/studio_controller_ontology.dart';
 import 'package:glaze_flutter/core/llm/studio_slot_resolver.dart';
 import 'package:glaze_flutter/core/llm/studio/agent_config_resolver.dart';
 import 'package:glaze_flutter/core/llm/studio_api_config_resolver.dart';
@@ -329,6 +330,40 @@ void main() {
       );
     });
 
+    test('all Studio slots default to 120s and can use a Studio override', () {
+      var settings = const PipelineSettings();
+      final runner = AgentRunner(
+        configResolver: AgentConfigResolver(
+          loadApiConfigs: () async => const [],
+          readActiveApiConfig: () => null,
+          readPipelineSettings: () => settings,
+        ),
+        readPipelineSettings: () => settings,
+      );
+
+      void expectTimeout(int expected) {
+        for (final spec in StudioControllerOntology.specs) {
+          final agent = StudioAgent(
+            id: spec.id,
+            name: spec.name,
+            phase: spec.phase,
+          );
+          expect(
+            runner.effectiveTimeoutMs(agent, spec.isFinal),
+            expected,
+            reason: spec.id,
+          );
+        }
+      }
+
+      expect(const ApiConfig(id: 'chat').firstChunkTimeoutMs, 120000);
+      expectTimeout(120000);
+      settings = const PipelineSettings(
+        studioAgent: StudioAgentSettings(studioTimeoutMs: 500000),
+      );
+      expectTimeout(500000);
+    });
+
     test('final timeout is not capped at 120 seconds', () {
       const settings = PipelineSettings(
         studioAgent: StudioAgentSettings(studioFinalTimeoutMs: 180000),
@@ -360,7 +395,9 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             appDbProvider.overrideWithValue(db),
-            credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
+            credentialStorageProvider.overrideWithValue(
+              FakeCredentialStorage(),
+            ),
           ],
         );
         addTearDown(container.dispose);
@@ -425,7 +462,9 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             appDbProvider.overrideWithValue(db),
-            credentialStorageProvider.overrideWithValue(FakeCredentialStorage()),
+            credentialStorageProvider.overrideWithValue(
+              FakeCredentialStorage(),
+            ),
           ],
         );
         addTearDown(container.dispose);

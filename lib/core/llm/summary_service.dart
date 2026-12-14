@@ -40,7 +40,7 @@ const summaryPreviousHeader =
 const _fallbackMaxTokens = 1024;
 
 /// Fallback idle timeout when the API config carries no `firstChunkTimeoutMs`.
-const _fallbackTimeoutMs = 60000;
+const kSummaryDefaultTimeoutMs = 60000;
 
 /// Temperature a summary runs at unless the connection's slot pins one.
 /// Summarizing is extraction, not prose — a hot summariser invents facts.
@@ -168,7 +168,7 @@ class SummaryService {
           apiConfig.protocol != LlmProtocol.customChatCompletion ||
           apiConfig.useResponsesApi ||
           apiConfig.omitTemperature ||
-          apiConfig.firstChunkTimeoutMs != _fallbackTimeoutMs ||
+          apiConfig.firstChunkTimeoutMs != kSummaryDefaultTimeoutMs ||
           apiConfig.extraRequestParameters.isNotEmpty ||
           apiConfig.endpoint != slot.generationEndpoint ||
           apiConfig.model != slot.generationModel ||
@@ -240,7 +240,7 @@ class SummaryService {
       temperature: temperature ?? kSummaryDefaultTemperature,
       timeoutMs: apiConfig.firstChunkTimeoutMs > 0
           ? apiConfig.firstChunkTimeoutMs
-          : _fallbackTimeoutMs,
+          : kSummaryDefaultTimeoutMs,
       cancelToken: cancelToken,
       captureContext: LlmCaptureContext(
         stage: 'summary',

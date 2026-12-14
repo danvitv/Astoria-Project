@@ -2,6 +2,7 @@ import '../../core/llm/converters/prompt_post_processing.dart';
 import '../../core/llm/converters/reasoning_effort.dart';
 import '../../core/llm/history_trim.dart';
 import '../../core/llm/context_budget_guard.dart';
+import '../../core/llm/idle_timeout_guard.dart';
 import '../../core/llm/transport/llm_protocol.dart';
 import '../../core/models/api_config.dart';
 
@@ -169,7 +170,9 @@ class ApiConfigDraft {
       ),
       contextSize: parsedContextSize,
       firstChunkTimeoutMs:
-          (int.tryParse(firstChunkTimeoutSeconds) ?? 60) * 1000,
+          (int.tryParse(firstChunkTimeoutSeconds) ??
+              defaultGenerationTimeoutMs ~/ 1000) *
+          1000,
       temperature: normalized.temperature,
       topP: normalized.topP,
       topK: normalized.topK,

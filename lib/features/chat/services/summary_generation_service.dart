@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/llm/game_time.dart';
 import '../../../core/llm/macro_engine.dart';
 import '../../../core/llm/memory_book_api_config_resolver.dart';
+import '../../../core/llm/summary_service.dart' show kSummaryDefaultTimeoutMs;
 import '../../../core/llm/transport/llm_protocol.dart';
 import '../../../core/models/api_config.dart';
 import '../../../core/models/chat_message.dart';
@@ -110,6 +111,7 @@ class SummaryGenerationService {
         apiKey: '',
         model: slot.generationModel,
         protocol: LlmProtocol.customChatCompletion,
+        firstChunkTimeoutMs: kSummaryDefaultTimeoutMs,
         maxTokens: slot.generationMaxTokens ?? 0,
       );
     }

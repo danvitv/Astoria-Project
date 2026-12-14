@@ -109,7 +109,7 @@ extension _KeylessRowShape on ApiConfigRepo {
     cacheControlTtl: 'off',
     cacheBreakpointMode: 'depth',
     sessionIdMode: 'off',
-    firstChunkTimeoutMs: 60000,
+    firstChunkTimeoutMs: defaultGenerationTimeoutMs,
     promptPostProcessing: 'none',
     useSystemInstruction: true,
     extraRequestParametersJson: '[]',

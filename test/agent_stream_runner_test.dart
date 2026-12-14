@@ -17,6 +17,7 @@ class _FakeTransport implements ChatTransport {
     this.completedReasoning,
     this.chunks = const [],
     this.chunkDelay = Duration.zero,
+    this.completionDelay = Duration.zero,
   });
 
   final Duration? delay;
@@ -25,6 +26,7 @@ class _FakeTransport implements ChatTransport {
   final String? completedReasoning;
   final List<(String, String?)> chunks;
   final Duration chunkDelay;
+  final Duration completionDelay;
   final ready = Completer<void>();
   final returnedAfterCancellation = Completer<void>();
   ChatTransportOnUpdate? savedOnUpdate;
@@ -58,6 +60,9 @@ class _FakeTransport implements ChatTransport {
       cancelled = true;
       returnedAfterCancellation.complete();
       return;
+    }
+    if (completionDelay != Duration.zero) {
+      await Future<void>.delayed(completionDelay);
     }
     onComplete?.call(completedText, completedReasoning);
   }
@@ -104,6 +109,31 @@ _FakeCallEventSink _captureEvents() {
 }
 
 void main() {
+  testWidgets('500s allows first reasoning at 200s and a long stream', (
+    tester,
+  ) async {
+    final transport = _FakeTransport(
+      chunks: const [('', 'thinking')],
+      delay: const Duration(seconds: 200),
+      completionDelay: const Duration(seconds: 400),
+    );
+    final pending = AgentStreamRunner((_) => transport).run(
+      agent: _agent,
+      resolved: _streamingResolved,
+      messages: const [],
+      sessionId: 'session',
+      cancelToken: CancelToken(),
+      isFinalResponse: true,
+      timeoutMs: 500000,
+    );
+    final result = expectLater(pending, completion(isA<AgentRunResult>()));
+    expect(transport.request?.receiveTimeoutMs, 0);
+    await tester.pump(const Duration(seconds: 200));
+    expect(transport.ready.isCompleted, isTrue);
+    await tester.pump(const Duration(seconds: 400));
+    await result;
+  });
+
   for (final partialText in ['', 'partial reply']) {
     test('silent transport cancellation settles with "$partialText"', () async {
       final sink = _captureEvents();

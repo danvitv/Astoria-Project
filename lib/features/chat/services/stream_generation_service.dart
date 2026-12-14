@@ -1061,7 +1061,7 @@ class StreamGenerationService {
       // AgentStreamRunner and AuxLlmClient patterns.
       final idleTimeoutMs = apiConfig.firstChunkTimeoutMs > 0
           ? apiConfig.firstChunkTimeoutMs
-          : 60000;
+          : defaultGenerationTimeoutMs;
       bool idleTimedOut = false;
       final idleGuard = IdleTimeoutGuard(idleTimeoutMs, () {
         idleTimedOut = true;
@@ -1082,6 +1082,7 @@ class StreamGenerationService {
       ChatTransportCompletionMetadata? transportCompletion;
       final request = ChatTransportRequest.fromApiConfig(
         apiConfig,
+        receiveTimeoutMs: 0,
         savedConnectionAuth: nativeSource?.savedConnectionAuth,
         nativeSourceIsCurrent: nativeSource?.bindNativeCurrent(
           isCurrent: () =>
@@ -1206,6 +1207,32 @@ class StreamGenerationService {
             ),
           ),
         );
+      }
+
+      void finishFirstChunkTimeout() {
+        final msg = 'error_first_chunk_timeout'.tr(
+          namedArgs: {'seconds': '${idleTimeoutMs ~/ 1000}'},
+        );
+        recordOutcome(
+          error: TimeoutException(msg, Duration(milliseconds: idleTimeoutMs)),
+          completionReason: 'timeout',
+        );
+        if (continueTargetId != null) {
+          finalState = _continueFailure(msg, session, vsi);
+        } else if (regenTargetId != null && saveSession != null) {
+          finalState = _writer.writeRegenError(
+            errorText: msg,
+            saveSession: saveSession,
+            regenTargetId: regenTargetId,
+            visibleStartIndex: vsi,
+          );
+        } else {
+          finalState = _writer.writeError(
+            errorText: msg,
+            currentSession: session,
+            visibleStartIndex: vsi,
+          );
+        }
       }
 
       _phase(GenerationPhase.waiting);
@@ -1395,35 +1422,7 @@ class StreamGenerationService {
               idleGuard.dispose();
               if (_isAborted()) return;
               if (idleTimedOut) {
-                final msg = 'error_first_chunk_timeout'.tr(
-                  namedArgs: {'seconds': '${idleTimeoutMs ~/ 1000}'},
-                );
-                // A first-chunk timeout reaches here as the cancel it was
-                // implemented as. Record it as the timeout the reader saw, so the
-                // inspector does not file it under "you stopped it".
-                recordOutcome(
-                  error: TimeoutException(
-                    msg,
-                    Duration(milliseconds: idleTimeoutMs),
-                  ),
-                  completionReason: 'timeout',
-                );
-                if (continueTargetId != null) {
-                  finalState = _continueFailure(msg, session, vsi);
-                } else if (regenTargetId != null && saveSession != null) {
-                  finalState = _writer.writeRegenError(
-                    errorText: msg,
-                    saveSession: saveSession,
-                    regenTargetId: regenTargetId,
-                    visibleStartIndex: vsi,
-                  );
-                } else {
-                  finalState = _writer.writeError(
-                    errorText: msg,
-                    currentSession: session,
-                    visibleStartIndex: vsi,
-                  );
-                }
+                finishFirstChunkTimeout();
                 return;
               }
               recordOutcome(
@@ -1465,10 +1464,15 @@ class StreamGenerationService {
           )
           .whenComplete(() {
             nativeRequestOpen = false;
+            idleGuard.dispose();
           });
       // Neither callback is guaranteed on every transport path; the window
       // must be shut before the pipeline clears the streaming state.
       closeStreamPublishing();
+      // Native transports can drain a cancelled request without onError.
+      if (idleTimedOut && finalState == null && !_isAborted()) {
+        finishFirstChunkTimeout();
+      }
 
       return finalState ??
           ChatState(

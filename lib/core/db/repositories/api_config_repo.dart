@@ -7,6 +7,7 @@ import '../../models/api_config.dart';
 import '../../application/sync_repo_interfaces.dart';
 import '../../models/extra_request_parameter.dart';
 import '../../llm/history_trim.dart';
+import '../../llm/idle_timeout_guard.dart';
 import '../../llm/transport/endpoint_normalizer.dart';
 import '../../models/keyless_api_config.dart';
 import '../../models/support_models.dart';

@@ -372,7 +372,7 @@
   "label_max_tokens": "Max Output Tokens",
   "label_context_size": "Context Size",
   "label_first_chunk_timeout": "Model response timeout",
-  "desc_first_chunk_timeout": "How long Astoria waits for the provider to reply before dropping the connection",
+  "desc_first_chunk_timeout": "How many seconds Astoria waits for the first text or reasoning chunk, or the full reply when streaming is off. Default: 120 s.",
   "section_advanced": "Advanced",
   "section_sampling": "Sampling",
   "section_cache": "Cache",

@@ -278,7 +278,6 @@ class StudioBriefCache {
         'role': agent.role,
         'order': agent.order,
         'enabled': agent.enabled,
-        'timeoutMs': spec?.timeoutMs ?? 4000,
         'temperature': spec?.temperature ?? 0.3,
         'maxTokens': spec?.maxTokens ?? 8000,
         'refreshPolicy': agent.refreshPolicy,

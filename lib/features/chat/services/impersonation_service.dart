@@ -200,7 +200,7 @@ class ImpersonationService {
 
     final idleTimeoutMs = apiConfig.firstChunkTimeoutMs > 0
         ? apiConfig.firstChunkTimeoutMs
-        : 60000;
+        : defaultGenerationTimeoutMs;
     var idleTimedOut = false;
     final idleGuard = IdleTimeoutGuard(idleTimeoutMs, () {
       idleTimedOut = true;
@@ -213,6 +213,7 @@ class ImpersonationService {
         .stream(
           request: ChatTransportRequest.fromApiConfig(
             apiConfig,
+            receiveTimeoutMs: 0,
             savedConnectionAuth: nativeSource?.savedConnectionAuth,
             nativeSourceIsCurrent: nativeSource?.bindNativeCurrent(
               isCurrent: () =>
@@ -268,9 +269,10 @@ class ImpersonationService {
         )
         .whenComplete(() {
           nativeRequestOpen = false;
+          idleGuard.dispose();
         });
 
     if (_isAborted()) return ImpersonationOutcome.aborted;
-    return outcome;
+    return idleTimedOut ? ImpersonationOutcome.failed : outcome;
   }
 }

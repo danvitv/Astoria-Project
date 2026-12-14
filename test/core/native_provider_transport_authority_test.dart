@@ -232,6 +232,17 @@ void main() {
     expect(h.adapters.single.closed, isTrue);
   });
 
+  test('app-owned chat timeout disables both native receive deadlines', () async {
+    final h = NativeTransportHarness('openai');
+    await h.store();
+    await h.run(input: h.request(receiveTimeoutMs: 0));
+
+    expect(h.wires.single.receiveTimeout, isNull);
+    expect(h.deadlineCallback, isNull);
+    expect(h.completions, hasLength(1));
+    expect(h.errors, isEmpty);
+  });
+
   test(
     'owned deadline cancels held actual fetch, returns fixed diagnostic once',
     () async {

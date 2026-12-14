@@ -11,7 +11,6 @@ class StudioControllerSpec {
   final String refreshPolicy;
   final double temperature;
   final int maxTokens;
-  final int timeoutMs;
   final bool isFinal;
   final String phase;
   final int contextSize;
@@ -28,7 +27,6 @@ class StudioControllerSpec {
     required this.refreshPolicy,
     required this.temperature,
     required this.maxTokens,
-    required this.timeoutMs,
     this.isFinal = false,
     this.phase = 'pre_generation',
     this.contextSize = 0,
@@ -60,7 +58,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.3,
       maxTokens: 1600,
-      timeoutMs: 60000,
       requiresSpecId: 'ledger',
     ),
     StudioControllerSpec(
@@ -77,7 +74,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.3,
       maxTokens: 1400,
-      timeoutMs: 60000,
     ),
     StudioControllerSpec(
       id: 'dialogue',
@@ -93,7 +89,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.3,
       maxTokens: 1200,
-      timeoutMs: 60000,
     ),
     StudioControllerSpec(
       id: 'guard_ru',
@@ -109,7 +104,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.2,
       maxTokens: 1400,
-      timeoutMs: 60000,
     ),
     StudioControllerSpec(
       id: 'guard_en',
@@ -125,7 +119,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.2,
       maxTokens: 1400,
-      timeoutMs: 60000,
     ),
     StudioControllerSpec(
       id: 'world',
@@ -141,7 +134,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.3,
       maxTokens: 1200,
-      timeoutMs: 60000,
     ),
     StudioControllerSpec(
       id: 'meta',
@@ -158,7 +150,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.2,
       maxTokens: 1200,
-      timeoutMs: 60000,
     ),
     StudioControllerSpec(
       id: 'think',
@@ -182,7 +173,6 @@ class StudioControllerOntology {
       refreshPolicy: 'turn',
       temperature: 0.3,
       maxTokens: 6000,
-      timeoutMs: 90000,
     ),
     StudioControllerSpec(
       id: 'final',
@@ -191,39 +181,46 @@ class StudioControllerOntology {
           'Write the final visible RP response using the full prompt and the prior controller briefs.',
       outputContract:
           'At chat time, output only the final visible RP response. Obey all controller briefs and final formatting/content constraints.',
-      laneOwns: 'the final response prose — all scene writing, dialogue, narration, and action.',
-      laneSkip: 'analysis, tracking, constraint checking — those belong to the pre-generation agents.',
+      laneOwns:
+          'the final response prose — all scene writing, dialogue, narration, and action.',
+      laneSkip:
+          'analysis, tracking, constraint checking — those belong to the pre-generation agents.',
       refreshPolicy: 'turn',
       temperature: 0.8,
       maxTokens: 8000,
-      timeoutMs: 90000,
       isFinal: true,
       lockedOn: true,
     ),
     StudioControllerSpec(
       id: 'post_clean',
       name: 'Post Clean',
-      purpose: 'Audit the final response for factual errors and cliches, then rewrite it cleanly. Applies styling state from the current beauty state.',
-      outputContract: 'Output the cleaned/rewritten assistant message. Append a <glaze_beauty_state> JSON marker if styling state changed.',
-      laneOwns: 'factual accuracy, cliche/echo removal, prose cleanup, and styling application.',
-      laneSkip: 'scene content, character decisions, dialogue substance — the Main Writer already wrote those.',
+      purpose:
+          'Audit the final response for factual errors and cliches, then rewrite it cleanly. Applies styling state from the current beauty state.',
+      outputContract:
+          'Output the cleaned/rewritten assistant message. Append a <glaze_beauty_state> JSON marker if styling state changed.',
+      laneOwns:
+          'factual accuracy, cliche/echo removal, prose cleanup, and styling application.',
+      laneSkip:
+          'scene content, character decisions, dialogue substance — the Main Writer already wrote those.',
       refreshPolicy: 'turn',
       temperature: 0.3,
       maxTokens: 8000,
-      timeoutMs: 90000,
       phase: 'post_processing',
     ),
     StudioControllerSpec(
       id: 'ledger',
       name: 'Studio Ledger',
-      purpose: 'Track session-level state: present characters, location, time, unresolved threads, and key facts — a canonical source of truth for continuity.',
-      outputContract: 'Output a compact session-state delta (present now, location, time, facts, threads). Used by Continuity and available as {{studio_session_state}}.',
-      laneOwns: 'session-level canonical state: who is present, where, when, what facts are established, and which threads are open.',
-      laneSkip: 'scene prose, dialogue, character psychology, pacing — those belong to the other agents.',
+      purpose:
+          'Track session-level state: present characters, location, time, unresolved threads, and key facts — a canonical source of truth for continuity.',
+      outputContract:
+          'Output a compact session-state delta (present now, location, time, facts, threads). Used by Continuity and available as {{studio_session_state}}.',
+      laneOwns:
+          'session-level canonical state: who is present, where, when, what facts are established, and which threads are open.',
+      laneSkip:
+          'scene prose, dialogue, character psychology, pacing — those belong to the other agents.',
       refreshPolicy: 'turn',
       temperature: 0.2,
       maxTokens: 1600,
-      timeoutMs: 60000,
       phase: 'post_processing',
     ),
   ];

@@ -8,6 +8,7 @@ import '../models/studio_config.dart';
 import '../credentials/native_provider_credentials.dart';
 import '../utils/id_generator.dart';
 import 'agent_runner.dart' show AgentRunResult, ResolvedAgentConfig;
+import 'idle_timeout_guard.dart';
 import 'reasoning_stripper.dart';
 import 'stream_accumulator.dart';
 import 'transport/call_attempt_outcome.dart';
@@ -30,7 +31,7 @@ import 'diagnostics/studio_recall_routing.dart';
 /// from `AgentRunner._runAgentInner` (plan §7.1). Given an already-resolved
 /// [ResolvedAgentConfig] + the agent's `messages`, it builds a
 /// [ChatTransportRequest], drives the LLM transport stream, accumulates
-/// the output + reasoning, enforces the per-agent idle/total timeout, and
+/// the output + reasoning, enforces the per-agent first-output timeout, and
 /// forwards incremental updates to the caller's callbacks.
 ///
 /// Pure aside from the injected [AgentTransportPicker] (so the transport
@@ -203,8 +204,6 @@ class AgentStreamRunner {
           };
     final startedAt = DateTime.now();
     final startedAtMs = startedAt.millisecondsSinceEpoch;
-    Timer? idleTimer;
-    var streamStarted = false;
     var chunkCount = 0;
     int? firstChunkMs;
     int? lastChunkAtMs;
@@ -344,30 +343,27 @@ class AgentStreamRunner {
       );
     }
 
-    void resetAgentTimer() {
-      idleTimer?.cancel();
-      idleTimer = Timer(Duration(milliseconds: timeoutMs), () {
-        if (completer.isCompleted) return;
-        if (shouldStream &&
-            (accumulator.text.isNotEmpty || accumulator.reasoning.isNotEmpty)) {
-          completeWithAccumulated('idle_timeout');
-          agentCancelToken?.cancel('Studio agent idle timeout');
-        } else if (!completer.isCompleted) {
-          final timeoutError = TimeoutException(
-            'Studio agent "${agent.name}" timed out after ${timeoutMs}ms',
-          );
-          recordOutcome(error: timeoutError, completionReason: 'timeout');
-          completer.completeError(timeoutError);
-          agentCancelToken?.cancel('Studio agent timeout');
-        }
-      });
-    }
+    final idleGuard = IdleTimeoutGuard(timeoutMs, () {
+      if (completer.isCompleted) return;
+      if (shouldStream &&
+          (accumulator.text.isNotEmpty || accumulator.reasoning.isNotEmpty)) {
+        completeWithAccumulated('idle_timeout');
+        agentCancelToken?.cancel('Studio agent idle timeout');
+      } else if (!completer.isCompleted) {
+        final timeoutError = TimeoutException(
+          'Studio agent "${agent.name}" timed out after ${timeoutMs}ms',
+        );
+        recordOutcome(error: timeoutError, completionReason: 'timeout');
+        completer.completeError(timeoutError);
+        agentCancelToken?.cancel('Studio agent timeout');
+      }
+    });
 
     agentCancelToken = CancelToken();
     unawaited(
       cancelToken.whenCancel.then((_) {
         if (!completer.isCompleted) {
-          idleTimer?.cancel();
+          idleGuard.dispose();
           final error = cancelToken.cancelError!;
           recordOutcome(
             responseText: accumulator.text,
@@ -382,7 +378,6 @@ class AgentStreamRunner {
         }
       }),
     );
-    resetAgentTimer();
 
     if (isFinalResponse) runtime?.noteWriterCallStarted(captureContext);
     unawaited(
@@ -439,10 +434,7 @@ class AgentStreamRunner {
                 reportIntermediateUpdate();
               }
               if (delta.isNotEmpty || reasoningDelta?.isNotEmpty == true) {
-                if (!streamStarted) {
-                  streamStarted = true;
-                  idleTimer?.cancel();
-                }
+                idleGuard.cancel();
               }
             },
             onComplete: (text, finalReasoning, {rawResponseJson}) {
@@ -470,7 +462,7 @@ class AgentStreamRunner {
                   // Other transports can return a different raw payload shape.
                 }
               }
-              idleTimer?.cancel();
+              idleGuard.dispose();
               if (accumulator.text.isEmpty && text.isNotEmpty) {
                 accumulator.consumeDelta(text, reasoningDelta: finalReasoning);
               }
@@ -535,7 +527,7 @@ class AgentStreamRunner {
               if (completer.isCompleted) return;
               if (resolved.nativeSource?.isCurrent == false ||
                   cancelToken.isCancelled) {
-                idleTimer?.cancel();
+                idleGuard.dispose();
                 completer.completeError(
                   const NativeProviderException(NativeProviderFailure.stale),
                 );
@@ -544,7 +536,7 @@ class AgentStreamRunner {
               final elapsed = DateTime.now()
                   .difference(startedAt)
                   .inMilliseconds;
-              idleTimer?.cancel();
+              idleGuard.dispose();
               if (shouldStream &&
                   (agentCancelToken?.isCancelled ?? false) &&
                   accumulator.text.isNotEmpty) {
@@ -576,7 +568,7 @@ class AgentStreamRunner {
             // reclassify it or publish an old partial as a successful new result.
             if (resolved.savedConnectionAuth != null &&
                 !completer.isCompleted) {
-              idleTimer?.cancel();
+              idleGuard.dispose();
               final stale =
                   resolved.nativeSource?.isCurrent == false ||
                   cancelToken.isCancelled;
@@ -603,7 +595,7 @@ class AgentStreamRunner {
 
     return completer.future.whenComplete(() {
       nativeRequestOpen = false;
-      idleTimer?.cancel();
+      idleGuard.dispose();
     });
   }
 

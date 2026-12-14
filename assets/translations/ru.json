@@ -372,7 +372,7 @@
   "label_max_tokens": "Max Output Tokens",
   "label_context_size": "Context Size",
   "label_first_chunk_timeout": "Время ожидания ответа модели",
-  "desc_first_chunk_timeout": "Сколько Astoria будет ждать ответ от провайдера прежде чем разорвать соединение",
+  "desc_first_chunk_timeout": "Сколько секунд Astoria ждёт первый фрагмент текста или рассуждения, либо готовый ответ без стриминга. По умолчанию: 120 с.",
   "section_advanced": "Дополнительно",
   "section_sampling": "Сэмплирование",
   "section_cache": "Кэш",

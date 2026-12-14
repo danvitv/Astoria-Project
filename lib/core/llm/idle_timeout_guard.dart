@@ -2,12 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-/// Idle-timeout helper for LLM streaming calls.
+/// Default wait for the first output from a chat or Studio model call.
+const defaultGenerationTimeoutMs = 120000;
+
+/// A first-output deadline for LLM calls.
 ///
-/// Mirrors [AgentStreamRunner]'s idle timeout pattern: the timer fires only
-/// if the model emits NO output (text OR reasoning) within [timeoutMs]. Once
-/// any chunk arrives, the timer is cancelled for good so a long (but
-/// progressing) generation is never cut off mid-stream.
+/// The caller cancels the timer on the first text or reasoning chunk in a
+/// stream, or disposes it when the complete non-streamed response arrives.
 ///
 /// Usage:
 /// ```dart
@@ -52,9 +53,5 @@ class IdleTimeoutGuard {
   }
 
   /// Dispose any pending timer — call on completion, error, or dispose.
-  void dispose() {
-    _cancelled = true;
-    _timer?.cancel();
-    _timer = null;
-  }
+  void dispose() => cancel();
 }
