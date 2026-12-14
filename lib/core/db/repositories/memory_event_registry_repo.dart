@@ -93,6 +93,46 @@ class MemoryEventRegistryRepo {
 
   const MemoryEventRegistryRepo(this.db);
 
+  /// Clears accepted history and old package requests together so a fresh scan
+  /// can enqueue the same sources. Remote application uses the sync repo's
+  /// narrower deletion instead.
+  Future<void> clearForRebuild(String sessionId) => db.transaction(() async {
+    final session = await (db.select(
+      db.chatSessions,
+    )..where((row) => row.sessionId.equals(sessionId))).getSingleOrNull();
+    if (session == null) throw StateError('Chat session no longer exists');
+
+    final jobs = db.selectOnly(db.memoryConsolidationJobRows)
+      ..addColumns([db.memoryConsolidationJobRows.id])
+      ..where(db.memoryConsolidationJobRows.sessionId.equals(sessionId));
+    await (db.delete(
+      db.memoryConsolidationJobItemRows,
+    )..where((row) => row.jobId.isInQuery(jobs))).go();
+    await (db.delete(
+      db.memoryConsolidationJobRows,
+    )..where((row) => row.sessionId.equals(sessionId))).go();
+    await deleteAcceptedHistory(sessionId);
+  });
+
+  Future<void> deleteAcceptedHistory(String sessionId) =>
+      db.transaction(() async {
+        await (db.delete(
+          db.memoryEventReplacementRows,
+        )..where((row) => row.sessionId.equals(sessionId))).go();
+        await (db.delete(
+          db.memoryEventInvalidationRows,
+        )..where((row) => row.sessionId.equals(sessionId))).go();
+        await (db.delete(
+          db.memoryEventLinkRows,
+        )..where((row) => row.sessionId.equals(sessionId))).go();
+        await (db.delete(
+          db.memoryEventSourceRows,
+        )..where((row) => row.sessionId.equals(sessionId))).go();
+        await (db.delete(
+          db.memoryEventRows,
+        )..where((row) => row.sessionId.equals(sessionId))).go();
+      });
+
   static const eventKinds = {
     'promise',
     'agreement',

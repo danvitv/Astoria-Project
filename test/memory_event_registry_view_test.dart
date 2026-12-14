@@ -4,6 +4,7 @@ import 'package:drift/native.dart';
 import 'package:drift/src/runtime/data_class.dart' show Value;
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -170,15 +171,17 @@ Future<void> _pump(WidgetTester tester, Widget child) async {
       path: 'assets/translations',
       fallbackLocale: const Locale('en'),
       startLocale: const Locale('en'),
-      child: Builder(
-        builder: (context) => MaterialApp(
-          locale: context.locale,
-          localizationsDelegates: context.localizationDelegates,
-          supportedLocales: context.supportedLocales,
-          theme: AppTheme.dark(
-            const ThemePreset(id: 'default', name: 'Default'),
+      child: ProviderScope(
+        child: Builder(
+          builder: (context) => MaterialApp(
+            locale: context.locale,
+            localizationsDelegates: context.localizationDelegates,
+            supportedLocales: context.supportedLocales,
+            theme: AppTheme.dark(
+              const ThemePreset(id: 'default', name: 'Default'),
+            ),
+            home: Scaffold(body: child),
           ),
-          home: Scaffold(body: child),
         ),
       ),
     ),
@@ -207,6 +210,7 @@ void main() {
     await _seed(db);
     await _seedChat(db);
     final rebuilt = <String>[];
+    var clears = 0;
 
     await _pump(
       tester,
@@ -216,6 +220,11 @@ void main() {
         repo: MemoryEventRegistryRepo(db),
         onRebuild: (id) async {
           rebuilt.add(id);
+        },
+        onClear: () async {
+          clears++;
+          await MemoryEventRegistryRepo(db).clearForRebuild(_sessionId);
+          return true;
         },
         messages: [
           ChatMessage(
@@ -292,6 +301,7 @@ void main() {
       lessThan(tester.getTopLeft(find.text('Result · Completed')).dy),
     );
 
+    await tester.ensureVisible(find.text('Promise · Open'));
     await tester.tap(find.text('Promise · Open'));
     await tester.pumpAndSettle();
     expect(
@@ -326,5 +336,21 @@ void main() {
     await tester.tap(rebuild);
     await tester.pumpAndSettle();
     expect(rebuilt, ['event-stale']);
+
+    final clear = find.text('Clear all registry events');
+    await tester.ensureVisible(clear);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(clears, 0);
+    await tester.tap(find.text('Cancel').hitTestable());
+    await tester.pumpAndSettle();
+    expect(clears, 0);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear this registry'));
+    await tester.pumpAndSettle();
+    expect(clears, 1);
+    expect(find.text('Invalidated events'), findsNothing);
+    expect(find.text('2 events · 1 links'), findsNothing);
   });
 }

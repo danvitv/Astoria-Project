@@ -3,6 +3,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_consolidation_job_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/memory_event_registry_repo.dart';
 
 void main() {
   late AppDatabase db;
@@ -38,6 +39,59 @@ void main() {
     requestKey: 'package-sha256',
     items: sourceItems(),
   );
+
+  test('registry clear allows the same package to be queued again', () async {
+    final old = await createJob();
+    await (db.update(
+      db.memoryConsolidationJobRows,
+    )..where((row) => row.id.equals(old.id))).write(
+      const MemoryConsolidationJobRowsCompanion(status: Value('completed')),
+    );
+    final other = await repo.createOrGet(
+      sessionId: 'session-2',
+      branchId: 'session-2',
+      requestKey: 'other-package',
+      items: sourceItems(),
+    );
+    await db
+        .into(db.chatSessions)
+        .insert(
+          ChatSessionsCompanion.insert(
+            sessionId: 'session-1',
+            characterId: 'char',
+            sessionIndex: 0,
+            messagesJson: '[]',
+          ),
+        );
+    await db
+        .into(db.memoryBookRows)
+        .insert(MemoryBookRowsCompanion.insert(sessionId: 'session-1'));
+    await db
+        .into(db.memoryEventRows)
+        .insert(
+          MemoryEventRowsCompanion.insert(
+            id: 'event-1',
+            sessionId: 'session-1',
+            branchId: 'session-1',
+            kind: 'action',
+            description: 'fixture',
+            state: 'open',
+            acceptedAt: 1,
+            createdAt: 1,
+          ),
+        );
+
+    await MemoryEventRegistryRepo(db).clearForRebuild('session-1');
+
+    expect(await db.select(db.memoryEventRows).get(), isEmpty);
+    expect(await db.select(db.memoryBookRows).get(), hasLength(1));
+    expect(await db.select(db.chatSessions).get(), hasLength(1));
+    expect(await repo.getItems(old.id), isEmpty);
+    expect(await repo.getItems(other.id), hasLength(2));
+    final fresh = await createJob();
+    expect(fresh.id, isNot(old.id));
+    expect(fresh.status, 'pending');
+  });
 
   test('cancel records its durable reason on the job and its items', () async {
     final job = await createJob();

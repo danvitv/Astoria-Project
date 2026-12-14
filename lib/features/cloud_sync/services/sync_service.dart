@@ -949,6 +949,10 @@ class SyncService {
     }
   }
 
+  /// Keep local registry deletion and its sync marker out of an active sync.
+  Future<void> runRegistryClear(Future<void> Function() clear) =>
+      _withAdapterOperation(clear);
+
   void _rejectDuringDiagnosis() {
     if (_isDiagnosingConflicts) {
       throw StateError('Sync diagnostic operation already in progress');

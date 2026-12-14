@@ -385,23 +385,8 @@ class MemoryEventRegistrySyncRepo implements SyncMemoryEventRegistryStore {
   }
 
   @override
-  Future<void> deleteBySessionId(String sessionId) => db.transaction(() async {
-    await (db.delete(
-      db.memoryEventReplacementRows,
-    )..where((row) => row.sessionId.equals(sessionId))).go();
-    await (db.delete(
-      db.memoryEventInvalidationRows,
-    )..where((row) => row.sessionId.equals(sessionId))).go();
-    await (db.delete(
-      db.memoryEventLinkRows,
-    )..where((row) => row.sessionId.equals(sessionId))).go();
-    await (db.delete(
-      db.memoryEventSourceRows,
-    )..where((row) => row.sessionId.equals(sessionId))).go();
-    await (db.delete(
-      db.memoryEventRows,
-    )..where((row) => row.sessionId.equals(sessionId))).go();
-  });
+  Future<void> deleteBySessionId(String sessionId) =>
+      MemoryEventRegistryRepo(db).deleteAcceptedHistory(sessionId);
 
   Future<
     ({

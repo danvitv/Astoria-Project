@@ -6,8 +6,12 @@ import 'package:flutter/material.dart';
 import '../../../../core/db/app_db.dart';
 import '../../../../core/db/repositories/memory_event_registry_repo.dart';
 import '../../../../core/models/chat_message.dart';
+import '../../../../core/utils/error_format.dart';
 import '../../../../shared/theme/app_colors.dart';
+import '../../../../shared/widgets/glaze_action_button.dart';
+import '../../../../shared/widgets/glaze_bottom_sheet.dart';
 import '../../../../shared/widgets/glaze_expansion_tile.dart';
+import '../../../../shared/widgets/glaze_toast.dart';
 
 String _formatAcceptedDate(int acceptedAtSeconds) {
   final date = DateTime.fromMillisecondsSinceEpoch(acceptedAtSeconds * 1000);
@@ -55,12 +59,14 @@ class MemoryEventRegistryView extends StatefulWidget {
     required this.repo,
     required this.messages,
     this.onRebuild,
+    this.onClear,
   });
 
   final String sessionId;
   final String branchId;
   final MemoryEventRegistryRepo repo;
   final Future<void> Function(String eventId)? onRebuild;
+  final Future<bool> Function()? onClear;
 
   /// The session's chat messages in story order. Event sources reference
   /// messages by opaque id; the story position lives only in this order, so
@@ -90,6 +96,45 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
   >
   _history = const [];
   bool _rebuilding = false;
+  bool _clearing = false;
+
+  Future<void> _confirmClear() async {
+    final clear = widget.onClear;
+    if (clear == null || _clearing || _rebuilding) return;
+    setState(() => _clearing = true);
+    try {
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final confirmed = await GlazeBottomSheet.show<bool>(
+        context,
+        title: 'memory_consolidation_registry_clear'.tr(),
+        bigInfo: BottomSheetBigInfo(
+          icon: Icons.delete_outline,
+          description: 'memory_consolidation_registry_clear_description'.tr(),
+        ),
+        items: [
+          BottomSheetItem(
+            label: 'memory_consolidation_registry_clear_confirm'.tr(),
+            isDestructive: true,
+            onTap: () => navigator.pop(true),
+          ),
+          BottomSheetItem(
+            label: 'common_cancel'.tr(),
+            onTap: () => navigator.pop(false),
+          ),
+        ],
+      );
+      if (confirmed != true || !mounted) return;
+      if (!await clear() || !mounted) return;
+      await _load();
+      if (mounted) {
+        GlazeToast.show(context, 'memory_consolidation_registry_cleared'.tr());
+      }
+    } catch (error) {
+      if (mounted) GlazeToast.show(context, formatError(error));
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
 
   @override
   void initState() {
@@ -298,9 +343,20 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
     if (_events.isEmpty && _history.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 24),
-        child: Text(
-          'memory_consolidation_registry_empty'.tr(),
-          style: TextStyle(fontSize: 13, color: context.cs.onSurfaceVariant),
+        child: Column(
+          children: [
+            Text(
+              'memory_consolidation_registry_empty'.tr(),
+              style: TextStyle(
+                fontSize: 13,
+                color: context.cs.onSurfaceVariant,
+              ),
+            ),
+            if (widget.onClear != null) ...[
+              const SizedBox(height: 8),
+              _clearButton(),
+            ],
+          ],
         ),
       );
     }
@@ -319,6 +375,10 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
             ),
             style: TextStyle(fontSize: 12, color: context.cs.onSurfaceVariant),
           ),
+          if (widget.onClear != null) ...[
+            const SizedBox(height: 8),
+            _clearButton(),
+          ],
           const SizedBox(height: 16),
           if (_events.isNotEmpty)
             _sectionTitle(context, 'memory_consolidation_registry_events'.tr()),
@@ -480,7 +540,7 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
                   ],
                   if (widget.onRebuild != null)
                     TextButton(
-                      onPressed: _rebuilding
+                      onPressed: _rebuilding || _clearing
                           ? null
                           : () => _rebuild(record.event.id),
                       child: Text('memory_consolidation_registry_rebuild'.tr()),
@@ -492,6 +552,13 @@ class _MemoryEventRegistryViewState extends State<MemoryEventRegistryView> {
       ),
     );
   }
+
+  Widget _clearButton() => GlazeActionButton(
+    label: 'memory_consolidation_registry_clear'.tr(),
+    icon: Icons.delete_outline,
+    tone: GlazeActionTone.destructive,
+    onTap: _clearing || _rebuilding ? null : _confirmClear,
+  );
 
   Future<void> _rebuild(String eventId) async {
     if (_rebuilding) return;

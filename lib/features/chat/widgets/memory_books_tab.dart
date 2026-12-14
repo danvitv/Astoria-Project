@@ -21,6 +21,7 @@ import '../../../core/services/memory_consolidation_batch_service.dart';
 import '../../../core/services/memory_consolidation_coordinator.dart';
 import '../../../core/services/generation_notification_service.dart';
 import '../../../core/utils/error_format.dart';
+import '../../../core/utils/sync_deletion_tracker.dart';
 import '../../../core/state/db_provider.dart';
 import '../../../core/state/lorebook_embedding_provider.dart';
 import '../../../core/state/memory_settings_provider.dart';
@@ -40,6 +41,7 @@ import '../../../shared/widgets/glaze_toast.dart';
 import '../../../shared/widgets/swipe_tab_switcher.dart';
 import '../../../shared/widgets/tab_slide_switcher.dart';
 import '../../memory/controllers/memory_book_controller.dart';
+import '../../cloud_sync/sync_provider.dart';
 import '../../memory/state/memory_book_revision_provider.dart';
 import '../../memory/state/memory_consolidation_worker_provider.dart';
 import '../../memory/state/memory_draft_jobs_provider.dart';
@@ -1467,8 +1469,20 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
         repo: ref.read(memoryEventRegistryRepoProvider),
         messages: widget.messages,
         onRebuild: (eventId) => _queueEventRebuild(sessionId, eventId),
+        onClear: () => _clearEventRegistry(sessionId),
       ),
     );
+  }
+
+  Future<bool> _clearEventRegistry(String sessionId) async {
+    final sync = await ref.read(syncServiceProvider.future);
+    if (!mounted || widget.sessionId != sessionId) return false;
+    final repo = ref.read(memoryEventRegistryRepoProvider);
+    await sync.runRegistryClear(() async {
+      await repo.clearForRebuild(sessionId);
+      await SyncDeletionTracker.record('memory_event_registry', sessionId);
+    });
+    return true;
   }
 
   Future<void> _queueEventRebuild(String sessionId, String eventId) async {
