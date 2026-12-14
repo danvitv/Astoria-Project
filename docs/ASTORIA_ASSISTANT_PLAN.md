@@ -50,7 +50,8 @@ for the committed baseline, working-tree work and dated evidence.
   cannot identify which batch or attempt determined that outcome.
   The run summary groups independently read Studio events under a
   per-Send reference. It distinguishes recorded pre-generation, batch retry,
-  Writer and local save outcomes; absent stages stay unconfirmed.
+  Writer, post-processing selection and local save outcomes; absent stages
+  stay unconfirmed. Post-processing selection does not imply a local save.
   Stop during Studio Continue records its separate local partial-save outcome
   when the original Writer call can be identified. Verification is deferred.
   Broader pipeline/controller coverage and live provider/device validation remain open.

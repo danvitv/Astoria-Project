@@ -174,6 +174,30 @@ abstract final class SupportDiagnosticCausalSource {
       ) =>
         SupportStudioEvidence.writerCancelled,
       (
+        'studio.post_processing',
+        'post_processing_selection_decision',
+        'executed',
+        'post_processing_output_applied',
+        1 || 2 || 3,
+      ) =>
+        SupportStudioEvidence.postProcessingReplaced,
+      (
+        'studio.post_processing',
+        'post_processing_selection_decision',
+        'skipped',
+        'post_processing_empty_output',
+        1 || 2 || 3,
+      ) =>
+        SupportStudioEvidence.postProcessingKept,
+      (
+        'studio.post_processing',
+        'post_processing_selection_decision',
+        'blocking_failure',
+        'post_processing_retries_exhausted',
+        3,
+      ) =>
+        SupportStudioEvidence.postProcessingBlocked,
+      (
         'studio.final',
         'chat_response_commit_outcome',
         'executed',
@@ -276,6 +300,9 @@ enum SupportStudioEvidence {
   writerFailed,
   writerPartial,
   writerCancelled,
+  postProcessingReplaced,
+  postProcessingKept,
+  postProcessingBlocked,
   saved,
   saveRejected,
   saveFailed,

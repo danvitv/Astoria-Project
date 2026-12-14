@@ -244,7 +244,10 @@ final class SupportDiagnosticPresentation {
                     SupportStudioEvidence.stopAppended ||
                     SupportStudioEvidence.stopRejected ||
                     SupportStudioEvidence.stopEmpty ||
-                    SupportStudioEvidence.stopFailed => true,
+                    SupportStudioEvidence.stopFailed ||
+                    SupportStudioEvidence.postProcessingReplaced ||
+                    SupportStudioEvidence.postProcessingKept ||
+                    SupportStudioEvidence.postProcessingBlocked => true,
                     _ => false,
                   };
             })
@@ -285,6 +288,18 @@ final class SupportDiagnosticPresentation {
             'получен частичный текст',
           ),
           SupportStudioEvidence.writerCancelled => ('Writer', 'вызов отменён'),
+          SupportStudioEvidence.postProcessingReplaced => (
+            'Постобработка',
+            'трекер заменил текст внутри пайплайна',
+          ),
+          SupportStudioEvidence.postProcessingKept => (
+            'Постобработка',
+            'трекер вернул пустой результат; сохранён предыдущий текст пайплайна',
+          ),
+          SupportStudioEvidence.postProcessingBlocked => (
+            'Постобработка',
+            'трекер исчерпал попытки и заблокировал выдачу ответа',
+          ),
           SupportStudioEvidence.saved => (
             'Сохранение',
             'ответ записан в локальный чат',
@@ -334,7 +349,7 @@ final class SupportDiagnosticPresentation {
       }
       yield '- Один записанный прогон Studio: '
           '${[
-            for (final stage in const ['Предгенерация', 'Повтор контроллеров', 'Writer', 'Сохранение']) '$stage — ${stages[stage]?.join(', ') ?? 'нет подтверждения'}',
+            for (final stage in const ['Предгенерация', 'Повтор контроллеров', 'Writer', 'Постобработка', 'Сохранение']) '$stage — ${stages[stage]?.join(', ') ?? 'нет подтверждения'}',
           ].join('; ')}. '
           'Связь по прогону не доказывает причинность, показ ответа или синхронизацию.';
     }
