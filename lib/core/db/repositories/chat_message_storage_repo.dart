@@ -240,6 +240,32 @@ final class ChatMessageStorageRepo {
     return true;
   }
 
+  /// Storage primitive of the guarded native visibility transaction. `json_replace`
+  /// preserves unknown fields (including nested fields); Undo restores exact bytes.
+  Future<void> writeNativeVisibility({
+    required ChatMessageStorageStateRow state,
+    required ChatMessageRow row,
+    required bool hidden,
+    required String? restoreJson,
+  }) async {
+    final changed = await _db.customUpdate(
+      r'''UPDATE chat_message_rows
+          SET message_json = CASE WHEN ? IS NOT NULL THEN ?
+            ELSE json_replace(message_json, '$.isHidden', json(?)) END
+          WHERE row_id = ? AND message_json = ?''',
+      variables: [
+        Variable<String>(restoreJson),
+        Variable<String>(restoreJson),
+        Variable.withString(hidden ? 'true' : 'false'),
+        Variable.withInt(row.rowId),
+        Variable.withString(row.messageJson),
+      ],
+      updates: {_db.chatMessageRows},
+    );
+    if (changed != 1) throw StateError('Chat message row changed');
+    await _advanceRevision(state);
+  }
+
   Future<void> _advanceRevision(
     ChatMessageStorageStateRow state, {
     int? messageCount,

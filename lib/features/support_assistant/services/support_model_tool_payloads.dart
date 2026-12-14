@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../../core/llm/transport/native_tool_types.dart';
 import '../models/support_source_tool_names.dart';
 import 'app_control/native/support_native_memory_retry_adapter.dart';
+import 'app_control/native/support_native_message_visibility_adapter.dart';
 
 /// Run-local DCP only: exact duplicate metadata payloads become backward refs.
 /// Correlation, status and effects are never pruned. Every read still executes
@@ -28,6 +29,7 @@ final class SupportModelToolPayloads {
     'astoria_database_health',
     'astoria_session_integrity',
     'astoria_session_title_receipts',
+    SupportNativeMessageVisibilityAdapter.receiptsAction,
     'astoria_active_selection_receipts',
     'astoria_global_regex_receipts',
     'astoria_global_regex_scripts_list',

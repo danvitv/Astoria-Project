@@ -32,6 +32,8 @@ enum SupportAppDomainOperation {
   sessionUndo('astoria_session_repair_undo'),
   sessionRename('astoria_session_rename'),
   sessionTitleUndo('astoria_session_rename_undo'),
+  messageVisibility('astoria_message_visibility_set'),
+  messageVisibilityUndo('astoria_message_visibility_undo'),
   activePersona('astoria_active_persona_set'),
   activePreset('astoria_active_preset_set'),
   activeSelectionUndo('astoria_active_selection_undo'),

@@ -128,8 +128,14 @@ final class SupportModelToolNativeUi
     }
 
     final specific =
-        _memoryRetryConfirmation(request) ?? _globalRegexConfirmation(request);
-    if (request.action == SupportAppDomainOperation.memoryPackageRetry.action &&
+        _memoryRetryConfirmation(request) ??
+        _globalRegexConfirmation(request) ??
+        _messageVisibilityConfirmation(request);
+    if (const {
+          SupportAppDomainOperation.memoryPackageRetry,
+          SupportAppDomainOperation.messageVisibility,
+          SupportAppDomainOperation.messageVisibilityUndo,
+        }.contains(SupportAppDomainOperation.forAction(request.action)) &&
         specific == null) {
       return (null, null);
     }
@@ -425,6 +431,43 @@ final class SupportModelToolNativeUi
           'Сеансов в проверяемой области: $sessions.\n'
           'Подтверждение не запускает скрипт и не меняет скрипты Studio. '
           'Доступ к содержимому скрипта не выдаётся.$condition',
+    );
+  }
+  return null;
+}
+
+({String title, String acceptLabel, String preview})?
+_messageVisibilityConfirmation(SupportAppConfirmationRequest request) {
+  final operation = SupportAppDomainOperation.forAction(request.action);
+  final undo = operation == SupportAppDomainOperation.messageVisibilityUndo;
+  if (!undo && operation != SupportAppDomainOperation.messageVisibility) {
+    return null;
+  }
+  if (request.preview case {
+    'sessionId': final String sessionId,
+    'messageId': final String messageId,
+    'beforeHidden': final bool before,
+    'afterHidden': final bool after,
+    'affectedRecords': 1,
+    'preservesCollectorAndCanon': true,
+  } when before != after) {
+    String state(bool hidden) =>
+        hidden ? 'скрыто из контекста' : 'включено в контекст';
+    return (
+      title: undo ? 'Отмена изменения видимости' : 'Видимость сообщения',
+      acceptLabel: undo
+          ? 'Восстановить'
+          : after
+          ? 'Скрыть'
+          : 'Показать',
+      preview:
+          'Сеанс: $sessionId\nСообщение: $messageId\n\n'
+          'Сейчас: ${state(before)}.\nПосле: ${state(after)}.\n\n'
+          'Изменится только видимость этого сообщения для контекста. '
+          'Доступ ассистента к источникам в текущем запросе будет закрыт. '
+          'Данные Коллектора и канона сохранятся. '
+          'Доступ к тексту сообщения не выдаётся. '
+          'Если данные изменились, операция будет отклонена.',
     );
   }
   return null;

@@ -18,6 +18,7 @@ import 'state/context_budget_notice.dart';
 import 'providers/prompt_build_providers.dart';
 import '../../core/models/chat_message.dart';
 import '../../core/db/repositories/lorebook_use_manifest_repo.dart';
+import '../../core/db/repositories/chat_repo.dart';
 import '../../core/utils/id_generator.dart';
 import '../../core/utils/time_helpers.dart';
 import '../../core/state/db_provider.dart';
@@ -26,6 +27,7 @@ import '../chat_history/chat_history_provider.dart';
 import 'abort_handler.dart';
 import 'chat_session_service.dart';
 import 'chat_state.dart';
+import 'chat_message_service.dart';
 import 'editing_message_provider.dart';
 import 'generating_sessions_provider.dart';
 import 'image_recovery_service.dart';
@@ -41,6 +43,8 @@ import 'services/variation_error_state.dart';
 import 'state/chat_session_write_queue.dart';
 import 'state/chat_native_owner_registry.dart';
 import 'state/chat_native_session_title_port.dart';
+import 'state/chat_native_message_visibility_port.dart';
+import 'state/cached_token_breakdown.dart';
 import 'state/generation_phase_provider.dart';
 import '../extensions/services/extension_post_gen_service.dart';
 
@@ -155,7 +159,7 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
     }
     buildRef.onDispose(selection.release);
     try {
-      bool titleOwnerCurrent() =>
+      bool idleNativeOwner() =>
           current() &&
           _buildComplete &&
           !_sendInFlight &&
@@ -165,26 +169,71 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
           !state.value!.isGeneratingImage &&
           !state.value!.isPostGenRunning &&
           !state.value!.isSendPending;
+      final originalCurrent = current;
       final nativeOwner = ChatNativeOwner(
         characterId: arg,
         sessionId: () =>
             current() && _buildComplete ? state.value?.session?.id : null,
-        isIdle: () =>
-            current() &&
-            _buildComplete &&
-            !_sendInFlight &&
-            _sessionChangesInFlight == 0 &&
-            state.value != null &&
-            !state.value!.isGenerating &&
-            !state.value!.isGeneratingImage &&
-            !state.value!.isPostGenRunning &&
-            !state.value!.isSendPending,
+        isIdle: idleNativeOwner,
         queue: _sessionWrites,
         refresh: (id, publication, sourceCurrent) =>
             _refreshNativeLatest(id, publication, current, sourceCurrent),
         titles: ChatNativeSessionTitlePort(
           buildRef.read(chatRepoProvider),
-          titleOwnerCurrent,
+          idleNativeOwner,
+        ),
+        visibility: ChatNativeMessageVisibilityPort(
+          observe: (sessionId, messageId, admitted) => buildRef
+              .read(chatRepoProvider)
+              .observeNativeVisibility(
+                sessionId,
+                messageId,
+                () =>
+                    idleNativeOwner() &&
+                    state.value?.session?.id == sessionId &&
+                    admitted(),
+              ),
+          commit:
+              ({
+                required observed,
+                required hidden,
+                required current,
+                required publication,
+                undo,
+              }) async {
+                bool owns() =>
+                    idleNativeOwner() &&
+                    state.value?.session?.id == observed.sessionId &&
+                    current();
+                if (!owns()) return null;
+                final lease = buildRef
+                    .read(sessionMutationGateProvider)
+                    .tryForeground(observed.sessionId);
+                if (lease == null) return null;
+                try {
+                  final committed = await ChatMessageService(buildRef)
+                      .commitNativeVisibility(
+                        observed: observed,
+                        hidden: hidden,
+                        current: owns,
+                        undo: undo,
+                      );
+                  if (committed == null) return null;
+                  var published = false;
+                  try {
+                    published = _publishNativeVisibility(
+                      committed.session,
+                      publication,
+                      originalCurrent,
+                    );
+                  } catch (_) {
+                    // A publication failure cannot erase the durable result.
+                  }
+                  return (receipt: committed.receipt, published: published);
+                } finally {
+                  lease.release();
+                }
+              },
         ),
       );
       buildRef.onDispose(
@@ -446,6 +495,28 @@ class ChatNotifier extends AsyncNotifier<ChatState> {
         // Prompt identities must be rebuilt from the durable repaired state.
       ),
     );
+    _invalidateHistory();
+    return true;
+  }
+
+  bool _publishNativeVisibility(
+    ChatSession durable,
+    int publication,
+    bool Function() originalCurrent,
+  ) {
+    // The effect has already committed. A newly requested send waits for the
+    // queue; it must see the commit even if it retired the source observation.
+    bool owns() =>
+        originalCurrent() &&
+        _buildComplete &&
+        state.value?.session?.id == durable.id &&
+        _sessionWrites.isCurrentPublication(publication);
+    if (!owns()) return false;
+    ChatSessionService.updateCache(durable);
+    state = AsyncData(state.value!.copyWith(session: durable));
+    if (!owns()) return false;
+    ref.read(cachedTokenBreakdownProvider(arg).notifier).state = null;
+    if (!owns()) return false;
     _invalidateHistory();
     return true;
   }

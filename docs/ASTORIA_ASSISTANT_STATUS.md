@@ -51,8 +51,10 @@ separate. Verified against retained Studio runtime rows with a fake model transp
 
 A diagnostic answer can group independently read records from one
 Studio run under a per-Send, opaque reference. The summary distinguishes the
-pre-generation decision, a batch retry, Writer completion or failure, and local
-save/append outcomes. Missing records stay unconfirmed. The ordinary Send
+pre-generation decision, a batch retry, Writer completion or failure,
+post-processing selection, and local save/append outcomes. Selected Studio
+outcomes also appear under report-local event numbers in the approved support
+report. Missing records stay unconfirmed. The ordinary Send
 fixture verifies the blocked phase and retry path; real provider/device behavior
 has not been verified for this change.
 
@@ -60,6 +62,13 @@ The existing single-script global regex Disable and Undo
 confirmations show the target and its current/requested state in plain language.
 The existing confirmation and conditional write owners are unchanged. Verified
 through the native confirmation flow with test transport.
+
+One-message hide/show and conditional Undo are wired through the original idle
+chat owner. The native confirmation identifies the session, exact message and
+visibility change. The action only accepts one unambiguous active
+row with explicit visibility and no reconciliation, proposal or canon history.
+Undo requires a fresh confirmation and unchanged native/storage ownership.
+Runtime verification is pending.
 
 ## Memory and sync evidence
 
@@ -168,8 +177,8 @@ The review began at `90adea16`; the Astoria WIP checkpoint was `e6260978`.
 Custom Memory API custody
 is verified for draft generation and Summaries, with exact native destination binding,
 keyless public settings, synthetic retry/cancellation and final publication guards.
-Legacy plaintext remains. One-message visibility/Undo is blocked on cleanup/raw
-preservation and contributes no definitions. The seventh pipeline FIFO passes all
+Legacy plaintext remains. At that checkpoint, one-message visibility/Undo was
+blocked on cleanup/raw preservation. The seventh pipeline FIFO passes all
 24 preferences-owner cases; 18 scalar CAS regressions also pass.
 The earlier request authorized one release APK, then continued coding. That dev build
 passed in 118.9s (159.6 MB); it was not installed or launched. OpenRouter-image custody

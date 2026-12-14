@@ -3,6 +3,7 @@ import '../../../../../core/services/memory_consolidation_batch_service.dart';
 import '../../../models/support_app_action.dart';
 import 'support_native_domain_sources.dart';
 import 'support_native_session_title_adapter.dart';
+import 'support_native_message_visibility_adapter.dart';
 import 'support_native_memory_entry_adapter.dart';
 import 'support_native_memory_draft_adapter.dart';
 import 'support_native_memory_draft_removal_adapter.dart';
@@ -41,13 +42,20 @@ final class SupportNativeDomainAdapter implements SupportAppActionAdapter {
     if (operation == null || context.domainRoot == null) return prepared;
     final isMemory = action.startsWith('astoria_memory_');
     final isRewrite = adapter is SupportNativeRewriteRejectAdapter;
+    final isVisibility = adapter is SupportNativeMessageVisibilityAdapter;
     final isTitle =
         operation == SupportAppDomainOperation.sessionRename ||
         operation == SupportAppDomainOperation.sessionTitleUndo;
     final isRepair =
         operation == SupportAppDomainOperation.sessionRepair ||
         operation == SupportAppDomainOperation.sessionUndo;
-    final queued = isTitle && adapter is SupportNativeSessionTitleAdapter
+    final queued = adapter is SupportNativeMessageVisibilityAdapter
+        ? (adapter as SupportNativeMessageVisibilityAdapter).targetSession(
+            action,
+            arguments,
+            context,
+          )
+        : isTitle && adapter is SupportNativeSessionTitleAdapter
         ? (adapter as SupportNativeSessionTitleAdapter).targetSession(
             action,
             arguments,
@@ -84,7 +92,8 @@ final class SupportNativeDomainAdapter implements SupportAppActionAdapter {
         : isRepair
         ? repairSession?.call(action, arguments, context)
         : null;
-    if ((isMemory || isRepair || isTitle || isRewrite) && queued == null) {
+    if ((isMemory || isRepair || isTitle || isRewrite || isVisibility) &&
+        queued == null) {
       return null;
     }
     final fresh =
@@ -189,7 +198,9 @@ final class SupportNativeDomainAdapter implements SupportAppActionAdapter {
 
           // Repair runtime already uses this ORIGINAL queue. Never nest run().
           final outcome = await (isRepair ? effect() : scope.run(effect));
-          if (outcome.effect != SupportAppActionEffect.persisted) {
+          // Visibility publishes its durable result inside the original queue.
+          if (isVisibility ||
+              outcome.effect != SupportAppActionEffect.persisted) {
             return outcome;
           }
           var refreshed = false;

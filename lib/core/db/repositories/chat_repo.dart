@@ -23,6 +23,7 @@ import '../../application/session_deletion_store.dart';
 
 part 'chat_native_maintenance_source.dart';
 part 'chat_native_session_title.dart';
+part 'chat_native_message_visibility.dart';
 
 final class ChatNativeSelectionInventory {
   ChatNativeSelectionInventory._(

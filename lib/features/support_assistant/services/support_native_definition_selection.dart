@@ -1,6 +1,7 @@
 import '../../../core/llm/transport/native_tool_types.dart';
 import '../models/support_source_tool_names.dart';
 import 'app_control/native/support_native_memory_retry_adapter.dart';
+import 'app_control/native/support_native_message_visibility_adapter.dart';
 import 'diagnostics/support_diagnostic_agent.dart';
 
 /// Pure availability selection, never approval or execution authority. Capture
@@ -165,6 +166,13 @@ final class SupportNativeDefinitionSelection {
       'astoria_session_title_receipts',
       'astoria_session_rename_undo',
     },
+    'messageVisibility': {
+      'astoria_session_integrity',
+      'astoria_roleplay_inspect',
+      SupportNativeMessageVisibilityAdapter.setAction,
+      SupportNativeMessageVisibilityAdapter.receiptsAction,
+      SupportNativeMessageVisibilityAdapter.undoAction,
+    },
     'selection': {
       'astoria_content_catalog',
       'astoria_active_persona_set',
@@ -246,6 +254,11 @@ final class SupportNativeDefinitionSelection {
     'sessionTitle': _command(
       r'(?:(?:rename|undo renaming) (?:the )?(?:roleplay )?session|'
       r'переименуй (?:игровую )?сессию|отмени переименование сессии)',
+    ),
+    'messageVisibility': _command(
+      r'(?:(?:hide|unhide|show) (?:one |the )?(?:roleplay |chat )?message(?: (?:#|number )?\d{1,9})?|'
+      r'undo (?:message visibility|hiding (?:the )?message|unhiding (?:the )?message)|'
+      r'(?:скрой|покажи) (?:одно |игровое )?сообщение(?: (?:№\s*|#)?\d{1,9})?|отмени (?:скрытие|показ) сообщения)',
     ),
     'selection': _command(
       r'(?:(?:select|clear) (?:the )?(?:active )?(?:persona|ordinary preset)|'

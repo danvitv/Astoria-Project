@@ -10,6 +10,7 @@ import '../../core/state/db_provider.dart';
 import '../../core/state/chat_source_mutation_provider.dart';
 import '../../core/state/lorebook_embedding_provider.dart';
 import '../../core/db/repositories/lorebook_use_manifest_repo.dart';
+import '../../core/db/repositories/chat_repo.dart';
 import '../extensions/providers/info_blocks_provider.dart';
 import 'chat_session_service.dart';
 import 'services/message_deletion_plan.dart';
@@ -1098,17 +1099,15 @@ class ChatMessageService {
         mutate: (messages) =>
             mutate(snapshot.copyWith(messages: messages)).messages,
         beforeWrite: (before, after) async {
-          await _invalidateChangedReconciliationAnchors(before, after);
-          // Scoped hide/show shares the reconciliation of the single-row
-          // mutation it replaces.
-          if (messageIds == null) return;
-          final canonRollback = await _ref
-              .read(sessionCanonRollbackRepoProvider)
-              .reconcileInTransaction(
-                sessionId: after.id,
-                survivingMessages: after.messages,
-              );
-          wakeLoreEmbeddingWorker = canonRollback.shouldWakeLoreEmbeddingWorker;
+          if (messageIds == null) {
+            await _invalidateChangedReconciliationAnchors(before, after);
+          } else {
+            final (_, _, wakeWorker) = await _reconcileScopedMessages(
+              before,
+              after,
+            );
+            wakeLoreEmbeddingWorker = wakeWorker;
+          }
         },
         skipUnchanged: skipUnchanged,
       );
@@ -1123,7 +1122,46 @@ class ChatMessageService {
     }
   }
 
-  Future<void> _invalidateChangedReconciliationAnchors(
+  Future<({ChatNativeVisibilityReceipt receipt, ChatSession session})?>
+  commitNativeVisibility({
+    required ChatNativeVisibilityObservation observed,
+    required bool hidden,
+    required bool Function() current,
+    ChatNativeVisibilityReceipt? undo,
+  }) => _ref
+      .read(chatRepoProvider)
+      .commitNativeVisibility(
+        observed: observed,
+        hidden: hidden,
+        current: current,
+        undo: undo,
+        reconcile: (before, after) async {
+          final (invalidated, rolledBack, _) = await _reconcileScopedMessages(
+            before,
+            after,
+          );
+          return !invalidated && !rolledBack;
+        },
+      );
+
+  Future<(bool, bool, bool)> _reconcileScopedMessages(
+    ChatSession before,
+    ChatSession after,
+  ) async {
+    final invalidated = await _invalidateChangedReconciliationAnchors(
+      before,
+      after,
+    );
+    final canon = await _ref
+        .read(sessionCanonRollbackRepoProvider)
+        .reconcileInTransaction(
+          sessionId: after.id,
+          survivingMessages: after.messages,
+        );
+    return (invalidated, canon.rolledBack, canon.shouldWakeLoreEmbeddingWorker);
+  }
+
+  Future<bool> _invalidateChangedReconciliationAnchors(
     ChatSession before,
     ChatSession after,
   ) async {
@@ -1148,14 +1186,14 @@ class ChatMessageService {
         if (entry.key.isNotEmpty) changedIds.add(entry.key);
       }
     }
-    if (changedIds.isEmpty) return;
-    await _ref
+    if (changedIds.isEmpty) return false;
+    final cancelled = await _ref
         .read(cardEvolutionProposalRunRepoProvider)
         .cancelPendingForMessageMutationInTransaction(
           sessionId: before.id,
           messageIds: changedIds,
         );
-    await _ref
+    final invalidated = await _ref
         .read(ledgerReconciliationRunRepoProvider)
         .invalidateForMessageMutation(
           sessionId: before.id,
@@ -1163,6 +1201,7 @@ class ChatMessageService {
           reason: 'message_evidence_changed',
           createdAt: currentTimestampSeconds(),
         );
+    return cancelled.isNotEmpty || invalidated.isNotEmpty;
   }
 
   static bool _sameReconciliationEvidence(ChatMessage a, ChatMessage b) =>

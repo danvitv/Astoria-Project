@@ -14,6 +14,7 @@ import '../services/app_control/native/support_native_domain_adapter.dart';
 import '../services/app_control/native/support_native_domain_sources.dart';
 import '../services/app_control/native/support_native_repair_discovery.dart';
 import '../services/app_control/native/support_native_session_title_adapter.dart';
+import '../services/app_control/native/support_native_message_visibility_adapter.dart';
 import '../services/app_control/native/support_native_memory_entry_adapter.dart';
 import '../services/app_control/native/support_native_memory_draft_adapter.dart';
 import '../services/app_control/native/support_native_memory_draft_removal_adapter.dart';
@@ -55,6 +56,8 @@ final supportAppNativeDomainAdaptersProvider =
         sources: sources,
       );
       ref.onDispose(titles.dispose);
+      final visibility = SupportNativeMessageVisibilityAdapter(sources);
+      ref.onDispose(visibility.dispose);
       final memoryEntries = SupportNativeMemoryEntryAdapter(
         originContainer: ref.container,
         support: ref.watch(supportRepoProvider),
@@ -188,6 +191,7 @@ final supportAppNativeDomainAdaptersProvider =
       return List.unmodifiable([
         for (final adapter in [
           titles,
+          visibility,
           memoryEntries,
           memoryDrafts,
           draftRemovals,

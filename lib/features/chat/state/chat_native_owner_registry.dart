@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'chat_session_write_queue.dart';
 import 'chat_native_session_title_port.dart';
+import 'chat_native_message_visibility_port.dart';
 
 /// Separate native maintenance custody, never a loaded ChatNotifier. Its
 /// barrier belongs to the actual admitted queued effect, not a persisted lease.
@@ -19,6 +20,7 @@ final class ChatNativeOwner {
     required this.queue,
     required this.refresh,
     this.titles,
+    this.visibility,
   });
   final String characterId;
   final String? Function() sessionId;
@@ -34,6 +36,7 @@ final class ChatNativeOwner {
   )
   refresh;
   final ChatNativeSessionTitlePort? titles;
+  final ChatNativeMessageVisibilityPort? visibility;
 }
 
 final class ChatNativeOwnerRegistry {

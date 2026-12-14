@@ -126,8 +126,8 @@ The bounded one-message visibility action uses the loaded chat owner, exact
 native confirmation and conditional Undo. It refuses ambiguous or legacy rows
 and sessions with reconciliation history, rewrite proposals or canon checkpoints.
 Broader hiding stays native until its Collector and canon effects can be
-rolled back together. Do not substitute raw flag writes or partial Undo. Preserve the 64-definition
-ceiling with complete task-family selection or complete Source4 fallback when
+rolled back together. Do not substitute raw flag writes or partial Undo.
+Preserve the 64-definition ceiling with complete task-family selection or complete Source4 fallback when
 necessary; never truncate a required family or spend a slot for a read already
 covered by Source4.
 
