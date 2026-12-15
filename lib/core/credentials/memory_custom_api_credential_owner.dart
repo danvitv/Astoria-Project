@@ -74,12 +74,14 @@ final class MemoryCustomApiCredentialOwner {
   MemoryCustomApiInvocation capture(
     MemoryBookApiSettings settings, {
     required bool Function() isCurrent,
+    bool allowLegacyImport = true,
   }) => MemoryCustomApiInvocation._(
     this,
     _captureEpoch(),
     source.captureSettings(),
     settings.copyWith(generationApiKey: ''),
     isCurrent,
+    allowLegacyImport,
   );
 
   bool Function() capturePublicationGuard() {
@@ -146,6 +148,9 @@ final class MemoryCustomApiCredentialOwner {
     final present = await _vault.hasStoredValue(_slot);
     original.requireCurrent();
     if (!present) {
+      if (!original._allowLegacyImport) {
+        throw const CredentialVaultAdmissionDenied();
+      }
       await source.importIfAbsent(
         vault: _vault,
         slot: _slot,
@@ -344,13 +349,22 @@ final class MemoryCustomApiInvocation {
     this._epoch,
     this._lease,
     this.settings,
-    this._callerCurrent,
-  );
+    this._callerCurrent, [
+    this._allowLegacyImport = true,
+  ]);
   final MemoryCustomApiCredentialOwner _owner;
   final int _epoch;
   final SavedPreferencesLease _lease;
   final MemoryBookApiSettings settings;
   final bool Function() _callerCurrent;
+  final bool _allowLegacyImport;
+
+  /// Locally confirms that custody has a key for this exact POST URL. No probe.
+  Future<void> validateRoute() async {
+    if (_allowLegacyImport) throw const CredentialVaultAdmissionDenied();
+    await withApiKey<void>((_, requireCurrent) async => requireCurrent());
+  }
+
   SecretRedactor captureRedactor() => _owner._redaction.redactor;
   String redact(String text, SecretRedactor original) =>
       _owner.redact(text, original);

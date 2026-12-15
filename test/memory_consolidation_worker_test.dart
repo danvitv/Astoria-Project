@@ -94,6 +94,51 @@ void main() {
     await harness.waitForReview();
     expect(harness.transportCalls, 1);
   });
+
+  test('ordinary pending work resumes when a native claim settles', () async {
+    final harness = await _Harness.create(memoryLinks: true);
+    addTearDown(harness.dispose);
+    final repo = harness.jobRepo;
+    final staged = await repo.createOrGet(
+      sessionId: _sessionId,
+      branchId: _sessionId,
+      requestKey: 'native-package',
+      items: [
+        MemoryConsolidationJobItemInput(
+          memoryEntryId: 'other-entry',
+          revisionId: 'other-revision',
+          fingerprint: 'a' * 64,
+          proposedEventId: 'other-event',
+        ),
+      ],
+    );
+    expect(await repo.holdForNativeDispatch(staged), isTrue);
+    final claim = await repo.claimNativeDispatch(
+      held: (await repo.getJob(staged.id))!,
+      items: await repo.getItems(staged.id),
+      ownerId: 'native-dispatch-test',
+      leaseDurationSeconds: 900,
+      isCurrent: () => true,
+    );
+    expect(claim, isNotNull);
+
+    await harness.approve();
+    await repo
+        .watchSessionJobs(_sessionId)
+        .firstWhere((jobs) => jobs.any((job) => job.status == 'pending'))
+        .timeout(const Duration(seconds: 5));
+    expect(harness.transportCalls, 0);
+
+    expect(await repo.reholdNativeDispatch(claim!), isTrue);
+    await harness.waitForReview();
+    expect(harness.transportCalls, 1);
+    expect(
+      MemoryConsolidationJobRepo.awaitsNativeDispatch(
+        (await repo.getJob(staged.id))!,
+      ),
+      isTrue,
+    );
+  });
 }
 
 final class _Harness {

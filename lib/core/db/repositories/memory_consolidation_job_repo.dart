@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 
@@ -20,6 +21,10 @@ typedef MemoryConsolidationSourceIdentity = ({
   String revisionId,
   String fingerprint,
 });
+
+final class _NativeDispatchClaimLost implements Exception {
+  const _NativeDispatchClaimLost();
+}
 
 class MemoryConsolidationJobItemInput {
   const MemoryConsolidationJobItemInput({
@@ -50,10 +55,14 @@ class MemoryConsolidationJobRepo {
 
   static const _eventRebuildPrefix = 'event-rebuild-v1-';
   static const _awaitingNativeDispatch = 'awaiting_native_dispatch';
+  static const _nativeDispatchRunning = 'native_dispatch_running';
   static const _nativeDispatchDiscarded = 'native_dispatch_discarded';
 
   static bool awaitsNativeDispatch(MemoryConsolidationJobRow job) =>
       job.status == 'failed' && job.lastError == _awaitingNativeDispatch;
+
+  static bool runsNativeDispatch(MemoryConsolidationJobRow job) =>
+      job.status == 'running' && job.lastError == _nativeDispatchRunning;
 
   static bool canRevive(MemoryConsolidationJobRow job) =>
       job.status == 'cancelled' && job.lastError != _nativeDispatchDiscarded;
@@ -255,6 +264,10 @@ class MemoryConsolidationJobRepo {
             ..limit(1))
           .getSingleOrNull() !=
       null;
+
+  Future<bool> nativeDispatchHasEventCollision(
+    Iterable<MemoryConsolidationJobItemRow> items,
+  ) => _hasOccupiedEventIds(items.map((item) => item.proposedEventId));
 
   /// Failed packages retain their sources for failed-only retry. Cancelled
   /// packages release them; another revision or branch is a different source.
@@ -472,6 +485,10 @@ class MemoryConsolidationJobRepo {
                   final claimable =
                       row.status.equals('pending') |
                       (row.status.equals('running') &
+                          (row.lastError.isNull() |
+                              row.lastError
+                                  .equals(_nativeDispatchRunning)
+                                  .not()) &
                           row.leaseExpiresAt.isSmallerOrEqualValue(now));
                   return sessionScope == null
                       ? claimable
@@ -495,7 +512,8 @@ class MemoryConsolidationJobRepo {
                     (row) =>
                         row.sessionId.equals(queued.sessionId) &
                         row.status.equals('running') &
-                        row.leaseExpiresAt.isBiggerThanValue(now),
+                        (row.leaseExpiresAt.isBiggerThanValue(now) |
+                            row.lastError.equals(_nativeDispatchRunning)),
                   )
                   ..limit(1))
                 .getSingleOrNull();
@@ -513,6 +531,10 @@ class MemoryConsolidationJobRepo {
                     row.version.equals(selected.version) &
                     (row.status.equals('pending') |
                         (row.status.equals('running') &
+                            (row.lastError.isNull() |
+                                row.lastError
+                                    .equals(_nativeDispatchRunning)
+                                    .not()) &
                             row.leaseExpiresAt.isSmallerOrEqualValue(now))),
               ))
               .write(
@@ -639,6 +661,9 @@ class MemoryConsolidationJobRepo {
               MemoryConsolidationJobRowsCompanion(
                 status: const Value('review_pending'),
                 packageDraftJson: Value(draftJson),
+                lastError: runsNativeDispatch(job)
+                    ? const Value(null)
+                    : const Value.absent(),
                 leaseOwnerId: const Value(null),
                 leaseExpiresAt: const Value(null),
                 version: Value(job.version + 1),
@@ -1084,6 +1109,13 @@ class MemoryConsolidationJobRepo {
               .get();
       var recovered = false;
       for (final job in expired) {
+        if (runsNativeDispatch(job)) {
+          // An interrupted native send never becomes automatic work.
+          if (await reholdNativeDispatch(job, expiredOnly: true)) {
+            recovered = true;
+          }
+          continue;
+        }
         final changed =
             await (db.update(db.memoryConsolidationJobRows)..where(
                   (row) =>
@@ -1246,7 +1278,7 @@ class MemoryConsolidationJobRepo {
       final nextItemStatus = completedRemotely ? 'accepted' : 'cancelled';
       final reason = completedRemotely
           ? null
-          : awaitsNativeDispatch(job)
+          : (awaitsNativeDispatch(job) || runsNativeDispatch(job))
           ? _nativeDispatchDiscarded
           : 'source_context_changed';
       final changed =
@@ -1358,20 +1390,10 @@ class MemoryConsolidationJobRepo {
   /// keeps this job reserved but outside claims and lease recovery.
   Future<bool> holdForNativeDispatch(MemoryConsolidationJobRow pending) {
     if (pending.status != 'pending') return Future.value(false);
-    return _setDispatchState(pending, waiting: true);
+    return _holdForNativeDispatch(pending);
   }
 
-  /// Only the explicit native queue action releases a held retry. Use the
-  /// exact observed version so a stale confirmation cannot release it.
-  Future<bool> releaseNativeDispatch(MemoryConsolidationJobRow held) {
-    if (!awaitsNativeDispatch(held)) return Future.value(false);
-    return _setDispatchState(held, waiting: false);
-  }
-
-  Future<bool> _setDispatchState(
-    MemoryConsolidationJobRow job, {
-    required bool waiting,
-  }) async {
+  Future<bool> _holdForNativeDispatch(MemoryConsolidationJobRow job) async {
     final changed =
         await (db.update(db.memoryConsolidationJobRows)..where(
               (row) =>
@@ -1381,13 +1403,183 @@ class MemoryConsolidationJobRepo {
             ))
             .write(
               MemoryConsolidationJobRowsCompanion(
-                status: Value(waiting ? 'failed' : 'pending'),
-                lastError: Value(waiting ? _awaitingNativeDispatch : null),
+                status: const Value('failed'),
+                lastError: const Value(_awaitingNativeDispatch),
                 version: Value(job.version + 1),
                 updatedAt: Value(_now),
               ),
             );
     return changed == 1;
+  }
+
+  /// Claim the displayed held row and all of its exact sources in one commit.
+  /// Never enqueue, recover, substitute, or cancel a competing job here.
+  Future<MemoryConsolidationJobRow?> claimNativeDispatch({
+    required MemoryConsolidationJobRow held,
+    required List<MemoryConsolidationJobItemRow> items,
+    required String ownerId,
+    required int leaseDurationSeconds,
+    required bool Function() isCurrent,
+  }) async {
+    if (ownerId.isEmpty || leaseDurationSeconds <= 0) {
+      throw ArgumentError('Native dispatch requires a unique owner and lease.');
+    }
+    try {
+      return await db.transaction(() async {
+        final now = _now;
+        final jobs = db.memoryConsolidationJobRows;
+        if (!isCurrent() ||
+            !awaitsNativeDispatch(held) ||
+            isEventRebuild(held) ||
+            held.sessionId != held.branchId ||
+            held.leaseOwnerId != null ||
+            held.leaseExpiresAt != null ||
+            items.isEmpty ||
+            items.any(
+              (item) => item.status != 'pending' || item.jobId != held.id,
+            ) ||
+            await getJob(held.id) != held ||
+            !const UnorderedIterableEquality<MemoryConsolidationJobItemRow>()
+                .equals(items, await getItems(held.id))) {
+          return null;
+        }
+        final running =
+            await (db.select(jobs)
+                  ..where(
+                    (row) =>
+                        row.sessionId.equals(held.sessionId) &
+                        row.status.equals('running') &
+                        (row.leaseExpiresAt.isBiggerThanValue(now) |
+                            row.lastError.equals(_nativeDispatchRunning)),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
+        if (running != null || !isCurrent()) return null;
+        final claimed =
+            await (db.update(jobs)..where(
+                  (row) =>
+                      row.id.equals(held.id) &
+                      row.version.equals(held.version) &
+                      row.status.equals('failed') &
+                      row.lastError.equals(_awaitingNativeDispatch),
+                ))
+                .write(
+                  MemoryConsolidationJobRowsCompanion(
+                    status: const Value('running'),
+                    lastError: const Value(_nativeDispatchRunning),
+                    leaseOwnerId: Value(ownerId),
+                    leaseExpiresAt: Value(now + leaseDurationSeconds),
+                    attemptCount: Value(held.attemptCount + 1),
+                    version: Value(held.version + 1),
+                    updatedAt: Value(now),
+                  ),
+                );
+        if (claimed != 1) return null;
+        for (final item in items) {
+          if (!isCurrent()) throw const _NativeDispatchClaimLost();
+          final changed =
+              await (db.update(db.memoryConsolidationJobItemRows)..where(
+                    (row) =>
+                        row.jobId.equals(held.id) &
+                        row.id.equals(item.id) &
+                        row.status.equals('pending'),
+                  ))
+                  .write(
+                    MemoryConsolidationJobItemRowsCompanion(
+                      status: const Value('running'),
+                      lastError: const Value(null),
+                      attemptCount: Value(item.attemptCount + 1),
+                      updatedAt: Value(now),
+                    ),
+                  );
+          if (changed != 1) throw const _NativeDispatchClaimLost();
+        }
+        final job = await getJob(held.id);
+        if (job == null || !isCurrent()) throw const _NativeDispatchClaimLost();
+        return job;
+      });
+    } on _NativeDispatchClaimLost {
+      return null;
+    }
+  }
+
+  /// Clear only this exact native lease, even when it expired or its caller
+  /// became stale. The held marker keeps every retry explicitly native.
+  Future<bool> reholdNativeDispatch(
+    MemoryConsolidationJobRow claimed, {
+    bool expiredOnly = false,
+  }) => db.transaction(() async {
+    if (!runsNativeDispatch(claimed) || claimed.leaseOwnerId == null) {
+      return false;
+    }
+    final now = _now;
+    final changed =
+        await (db.update(db.memoryConsolidationJobRows)..where(
+              (row) =>
+                  row.id.equals(claimed.id) &
+                  row.version.equals(claimed.version) &
+                  row.status.equals('running') &
+                  row.leaseOwnerId.equals(claimed.leaseOwnerId!) &
+                  row.lastError.equals(_nativeDispatchRunning) &
+                  (expiredOnly
+                      ? row.leaseExpiresAt.isSmallerOrEqualValue(now)
+                      : const Constant(true)),
+            ))
+            .write(
+              MemoryConsolidationJobRowsCompanion(
+                status: const Value('failed'),
+                lastError: const Value(_awaitingNativeDispatch),
+                leaseOwnerId: const Value(null),
+                leaseExpiresAt: const Value(null),
+                version: Value(claimed.version + 1),
+                updatedAt: Value(now),
+              ),
+            );
+    if (changed != 1) return false;
+    await (db.update(db.memoryConsolidationJobItemRows)..where(
+          (row) => row.jobId.equals(claimed.id) & row.status.equals('running'),
+        ))
+        .write(
+          MemoryConsolidationJobItemRowsCompanion(
+            status: const Value('pending'),
+            lastError: const Value(null),
+            updatedAt: Value(now),
+          ),
+        );
+    return true;
+  });
+
+  Future<bool> ownsNativeDispatch(MemoryConsolidationJobRow claimed) async {
+    final owner = claimed.leaseOwnerId;
+    if (owner == null || !runsNativeDispatch(claimed)) return false;
+    final current = await _ownedLease(claimed.id, owner, _now);
+    return current != null &&
+        current == claimed &&
+        current.leaseExpiresAt! > _now;
+  }
+
+  /// Begin a write transaction on the exact claim before reading the final
+  /// evidence snapshot. A separate database connection cannot commit a source
+  /// or ownership change between that snapshot and synchronous dispatch.
+  Future<bool> lockNativeDispatch(MemoryConsolidationJobRow claimed) async {
+    final owner = claimed.leaseOwnerId;
+    if (owner == null || !runsNativeDispatch(claimed)) return false;
+    final matched =
+        await (db.update(db.memoryConsolidationJobRows)..where(
+              (row) =>
+                  row.id.equals(claimed.id) &
+                  row.version.equals(claimed.version) &
+                  row.status.equals('running') &
+                  row.lastError.equals(_nativeDispatchRunning) &
+                  row.leaseOwnerId.equals(owner) &
+                  row.leaseExpiresAt.isBiggerThanValue(_now),
+            ))
+            .write(
+              MemoryConsolidationJobRowsCompanion(
+                version: Value(claimed.version),
+              ),
+            );
+    return matched == 1;
   }
 
   /// Cancels a job and its open items. [reason] is a machine-readable durable
@@ -1407,7 +1599,7 @@ class MemoryConsolidationJobRepo {
         (expectedVersion != null && job.version != expectedVersion)) {
       return false;
     }
-    final durableReason = awaitsNativeDispatch(job)
+    final durableReason = (awaitsNativeDispatch(job) || runsNativeDispatch(job))
         ? _nativeDispatchDiscarded
         : reason;
     final changed =

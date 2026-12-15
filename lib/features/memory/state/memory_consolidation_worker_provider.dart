@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/credentials/memory_custom_api_credential_owner.dart';
 import '../../../core/credentials/native_provider_credentials.dart';
 import '../../../core/db/app_db.dart';
+import '../../../core/db/repositories/memory_consolidation_job_repo.dart';
 import '../../../core/db/repositories/memory_event_registry_repo.dart';
 import '../../../core/llm/memory_consolidation_batch_planner.dart';
 import '../../../core/llm/memory_book_api_config_resolver.dart';
@@ -21,6 +22,7 @@ import '../../../core/state/db_provider.dart';
 import '../../../core/state/memory_custom_api_credentials_provider.dart';
 import '../../../core/state/memory_settings_provider.dart';
 import '../../../core/utils/id_generator.dart';
+import '../../../core/utils/time_helpers.dart';
 import '../../settings/api_list_provider.dart';
 import 'memory_active_drafts_provider.dart';
 
@@ -49,6 +51,12 @@ final class MemoryConsolidationWorker {
   void notifyPending(String sessionId) =>
       _schedule(sessionId, enqueueApprovedEntries: false);
 
+  /// Drift may coalesce a quick native claim and release into one snapshot.
+  /// Resume an existing drain without starting ordinary work in a new session.
+  void resumeAfterNativeDispatch(String sessionId) {
+    if (_sessions.containsKey(sessionId)) notifyPending(sessionId);
+  }
+
   void _schedule(String sessionId, {required bool enqueueApprovedEntries}) {
     if (_disposed || sessionId.isEmpty) return;
     var session = _sessions[sessionId];
@@ -66,31 +74,59 @@ final class MemoryConsolidationWorker {
 
   void _watchSessionJobs(String sessionId, _SessionDrain session) {
     var runnable = const <MemoryConsolidationJobRow>[];
+    MemoryConsolidationJobRow? nativeClaim;
     const sameJobs = ListEquality<MemoryConsolidationJobRow>();
-    session.jobsSubscription = _ref
-        .read(memoryConsolidationJobRepoProvider)
-        .watchSessionJobs(sessionId)
-        .listen((jobs) {
-          final claimedJobId = session.claimedJobId;
-          if (claimedJobId != null &&
-              jobs.any(
-                (job) => job.id == claimedJobId && job.status == 'cancelled',
-              )) {
-            session.token?.cancel('Durable consolidation job was cancelled');
-          }
-          final nextRunnable = jobs
-              .where(
-                (job) => job.status == 'pending' || job.status == 'running',
-              )
-              .toList();
-          final changed = !sameJobs.equals(runnable, nextRunnable);
-          runnable = nextRunnable;
-          // Local Assistant holds and their source-row retirement do not
-          // authorize waking a drain for other, already-pending jobs.
-          if (changed && runnable.any((job) => job.status == 'pending')) {
-            notifyPending(sessionId);
-          }
-        });
+    final repo = _ref.read(memoryConsolidationJobRepoProvider);
+    session.jobsSubscription = repo.watchSessionJobs(sessionId).listen((jobs) {
+      final claimedJobId = session.claimedJobId;
+      if (claimedJobId != null &&
+          jobs.any(
+            (job) => job.id == claimedJobId && job.status == 'cancelled',
+          )) {
+        session.token?.cancel('Durable consolidation job was cancelled');
+      }
+      final nextRunnable = jobs
+          .where(
+            (job) =>
+                job.status == 'pending' ||
+                (job.status == 'running' &&
+                    !MemoryConsolidationJobRepo.runsNativeDispatch(job)),
+          )
+          .toList();
+      final changed = !sameJobs.equals(runnable, nextRunnable);
+      runnable = nextRunnable;
+      final previousClaim = nativeClaim;
+      nativeClaim = jobs.firstWhereOrNull(
+        MemoryConsolidationJobRepo.runsNativeDispatch,
+      );
+      if (previousClaim != nativeClaim) {
+        session.nativeLeaseTimer?.cancel();
+        session.nativeLeaseTimer = null;
+        final claim = nativeClaim;
+        final expiry = claim?.leaseExpiresAt;
+        if (claim != null && expiry != null) {
+          session.nativeLeaseTimer = Timer(
+            Duration(seconds: max(0, expiry - currentTimestampSeconds())),
+            () async {
+              if (_disposed || nativeClaim != claim) return;
+              try {
+                await repo.reholdNativeDispatch(claim, expiredOnly: true);
+              } catch (error) {
+                debugPrint('Native Memory lease recovery failed: $error');
+              }
+            },
+          );
+        }
+      }
+      // Local Assistant holds and their source-row retirement do not
+      // authorize waking a drain for other, already-pending jobs.
+      final nativeReleased = previousClaim != null && nativeClaim == null;
+      if ((changed || nativeReleased) &&
+          nativeClaim == null &&
+          runnable.any((job) => job.status == 'pending')) {
+        notifyPending(sessionId);
+      }
+    });
   }
 
   /// Startup/resume recovery is intentionally narrow: only expired leases are
@@ -515,12 +551,15 @@ final class _SessionDrain {
   CancelToken? token;
   String? claimedJobId;
   Timer? heartbeat;
+  Timer? nativeLeaseTimer;
   bool heartbeatRenewing = false;
   StreamSubscription<List<MemoryConsolidationJobRow>>? jobsSubscription;
 
   Future<void> dispose() async {
     heartbeat?.cancel();
     heartbeat = null;
+    nativeLeaseTimer?.cancel();
+    nativeLeaseTimer = null;
     await jobsSubscription?.cancel();
     jobsSubscription = null;
   }

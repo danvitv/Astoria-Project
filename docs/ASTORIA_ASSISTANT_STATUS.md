@@ -114,8 +114,12 @@ Runtime verification is pending.
   Memory Books session, confirm a numbered failed consolidation package or
   its verified subset. The staged retry survives restart and stays outside
   automatic processing until separately confirmed in the native queue.
-  The queue rechecks the chat and sources before release. This is separate
-  from historical event rebuilds. Runtime verification is pending.
+  This is separate from historical event rebuilds.
+- **Exact native retry dispatch.** Native confirmation shows
+  the exact custom Memory API URL and model. Only that package is sent, once,
+  after rechecking ownership and sources at the transport boundary. An
+  interrupted attempt never returns to automatic processing. Runtime
+  verification is pending.
 - **Cloud sync — registry clear preflight (`da4c24f6`).** A standalone local
   clear will not delete a live cloud registry whose downloaded manifest entry
   differs from the last accepted baseline or has no usable baseline. This

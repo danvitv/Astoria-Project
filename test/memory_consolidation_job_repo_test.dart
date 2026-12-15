@@ -40,6 +40,63 @@ void main() {
     items: sourceItems(),
   );
 
+  test(
+    'expired native claim is held again, never claimable by the worker',
+    () async {
+      final pending = await createJob();
+      expect(await repo.holdForNativeDispatch(pending), isTrue);
+      final held = (await repo.getJob(pending.id))!;
+      final claim = await repo.claimNativeDispatch(
+        held: held,
+        items: await repo.getItems(held.id),
+        ownerId: 'native-owner',
+        leaseDurationSeconds: 5,
+        isCurrent: () => true,
+      );
+      expect(claim, isNotNull);
+      final ordinary = await repo.createOrGet(
+        sessionId: held.sessionId,
+        branchId: held.branchId,
+        requestKey: 'ordinary-package',
+        items: [
+          MemoryConsolidationJobItemInput(
+            memoryEntryId: 'entry-3',
+            revisionId: 'entry-3:r1',
+            fingerprint: 'c' * 64,
+            proposedEventId: 'event-3',
+          ),
+        ],
+      );
+      now += 6;
+      expect(
+        await repo.claimNext(ownerId: 'ordinary', leaseDurationSeconds: 5),
+        isNull,
+      );
+      expect(await repo.recoverExpiredLeases(), isTrue);
+      expect(
+        MemoryConsolidationJobRepo.awaitsNativeDispatch(
+          (await repo.getJob(held.id))!,
+        ),
+        isTrue,
+      );
+      expect(
+        (await repo.getItems(held.id)).map((item) => item.status),
+        everyElement('pending'),
+      );
+      expect(
+        await repo.cancel(held.id, expectedVersion: claim!.version),
+        isFalse,
+      );
+      expect(
+        (await repo.claimNext(
+          ownerId: 'ordinary',
+          leaseDurationSeconds: 5,
+        ))?.id,
+        ordinary.id,
+      );
+    },
+  );
+
   test('registry clear allows the same package to be queued again', () async {
     final old = await createJob();
     await (db.update(

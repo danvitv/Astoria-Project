@@ -21,6 +21,7 @@ import '../../../core/services/memory_consolidation_batch_service.dart';
 import '../../../core/services/memory_consolidation_coordinator.dart';
 import '../../../core/services/generation_notification_service.dart';
 import '../../../core/utils/error_format.dart';
+import '../../../core/utils/id_generator.dart';
 import '../../../core/utils/sync_deletion_tracker.dart';
 import '../../../core/state/db_provider.dart';
 import '../../../core/state/lorebook_embedding_provider.dart';
@@ -41,6 +42,7 @@ import '../../../shared/widgets/glaze_toast.dart';
 import '../../../shared/widgets/swipe_tab_switcher.dart';
 import '../../../shared/widgets/tab_slide_switcher.dart';
 import '../../memory/controllers/memory_book_controller.dart';
+import '../../memory/state/memory_active_drafts_provider.dart';
 import '../../cloud_sync/sync_provider.dart';
 import '../../memory/state/memory_book_revision_provider.dart';
 import '../../memory/state/memory_consolidation_worker_provider.dart';
@@ -176,10 +178,10 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
   String? _consolidatingEntryId;
   int _consolidationEpoch = 0;
 
-  /// Fences short UI mutations (review, retry, cancel) without taking
-  /// ownership of durable package execution.
+  /// Fences queue actions and owns the separately confirmed native retry.
   int _packageEpoch = 0;
   String? _packageJobId;
+  CancelToken? _heldDispatchToken;
 
   /// Fences the one-time scan's estimate and durable enqueue. The app-scoped
   /// worker owns every model request after those rows exist.
@@ -243,6 +245,7 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
     _consolidationEpoch++;
     _consolidationCancelToken?.cancel('Memory Books tab disposed');
     _packageEpoch++;
+    _heldDispatchToken?.cancel('Memory Books tab disposed');
     _scanEpoch++;
     _ctrl.dispose();
     _searchCtrl.dispose();
@@ -260,6 +263,7 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
       _consolidationCancelToken = null;
       _consolidatingEntryId = null;
       _packageEpoch++;
+      _heldDispatchToken?.cancel('Memory Books context changed');
       _packageJobId = null;
       _scanEpoch++;
       _scanRunning = false;
@@ -1178,23 +1182,23 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
     setState(() => _packageJobId = job.id);
     try {
       final batch = ref.read(memoryConsolidationBatchProvider);
+      if (heldPackageNumber != null) {
+        await _dispatchHeldPackage(batch, job, heldPackageNumber, epoch);
+        return;
+      }
       final worker = ref.read(memoryConsolidationWorkerProvider);
-      final result = heldPackageNumber == null
-          ? await batch.retryPackage(job)
-          : await _dispatchHeldPackage(batch, job, heldPackageNumber, epoch);
+      final result = await batch.retryPackage(job);
       if (result == MemoryConsolidationRetryResult.queued ||
           result == MemoryConsolidationRetryResult.queuedSubset) {
         worker.notifyPending(job.sessionId);
       }
       if (mounted && epoch == _packageEpoch) {
         final feedback = switch (result) {
-          null || MemoryConsolidationRetryResult.queued => null,
+          MemoryConsolidationRetryResult.queued => null,
           MemoryConsolidationRetryResult.queuedSubset =>
             'memory_consolidation_retry_subset',
           MemoryConsolidationRetryResult.noCurrentSources =>
             'memory_consolidation_retry_no_sources',
-          MemoryConsolidationRetryResult.heldRetryRetired =>
-            'memory_consolidation_stale_retry_retired',
           MemoryConsolidationRetryResult.changed =>
             'memory_consolidation_queue_changed',
         };
@@ -1214,12 +1218,18 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
     }
   }
 
-  Future<MemoryConsolidationRetryResult?> _dispatchHeldPackage(
+  Future<void> _dispatchHeldPackage(
     MemoryConsolidationBatchService batch,
     MemoryConsolidationJobRow job,
     int number,
     int epoch,
   ) async {
+    void changed() {
+      if (mounted && epoch == _packageEpoch) {
+        GlazeToast.show(context, 'memory_consolidation_queue_changed'.tr());
+      }
+    }
+
     final owners = ref.read(chatNativeOwnerRegistryProvider);
     final mutations = ref.read(chatSourceMutationRegistryProvider);
     final checkpoint = mutations.sessionCheckpoint(job.sessionId);
@@ -1229,12 +1239,17 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
         owner == null ||
         owner.characterId != widget.charId ||
         !owner.queue.isIdle) {
-      return MemoryConsolidationRetryResult.changed;
+      changed();
+      return;
     }
     final ownerRevision = owners.revision;
     final publication = owner.queue.beginPublication();
+    final settings = ref.read(pipelineSettingsProvider).memoryBookApi;
+    final token = CancelToken();
+    _heldDispatchToken = token;
     bool current() {
-      if (!mounted ||
+      if (token.isCancelled ||
+          !mounted ||
           epoch != _packageEpoch ||
           widget.isOwnerCurrent?.call() == false ||
           widget.sessionId != job.sessionId ||
@@ -1243,7 +1258,10 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
           !identical(checkpoint, mutations.sessionCheckpoint(job.sessionId)) ||
           owners.revision != ownerRevision ||
           !owners.retains(owner, job.sessionId) ||
-          !owner.queue.isCurrentPublication(publication)) {
+          !owner.queue.isCurrentPublication(publication) ||
+          !owner.queue.isIdle ||
+          ref.read(memoryActiveDraftsProvider).contains(job.sessionId) ||
+          ref.read(pipelineSettingsProvider).memoryBookApi != settings) {
         return false;
       }
       final global = ref.read(memoryGlobalSettingsProvider);
@@ -1251,54 +1269,99 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
           MemoryRetrievalMode.fromValue(global.memoryMode).isConsolidationMode;
     }
 
-    if (!current()) return MemoryConsolidationRetryResult.changed;
-    if (await _confirmPackageDispatch(number) != true) return null;
-    if (!current() || !owner.queue.isIdle) {
-      return MemoryConsolidationRetryResult.changed;
-    }
-    return owner.queue.run(
-      () => batch.dispatchHeldRetry(
+    final modeListener = ref.listenManual(memoryGlobalSettingsProvider, (
+      previous,
+      next,
+    ) {
+      if (previous?.enabled != next.enabled ||
+          previous?.memoryMode != next.memoryMode) {
+        token.cancel('Memory consolidation mode changed');
+      }
+    });
+    try {
+      final invocation = ref
+          .read(memoryCustomApiCredentialOwnerProvider)
+          .capture(settings, isCurrent: current, allowLegacyImport: false);
+      final route = await MemoryNativeDispatchRoute.validate(invocation);
+      if (!current()) return;
+      if (route == null) {
+        if (!mounted) return;
+        GlazeToast.show(context, 'memory_consolidation_dispatch_no_route'.tr());
+        return;
+      }
+      final plan = await batch.observeHeldRetry(
         job,
         packageNumber: number,
+        isCurrent: invocation.isCurrent,
+      );
+      if (plan == null || !invocation.isCurrent()) {
+        changed();
+        return;
+      }
+      if (await _confirmPackageDispatch(plan, route) != true) return;
+      if (!invocation.isCurrent()) {
+        changed();
+        return;
+      }
+      final worker = ref.read(memoryConsolidationWorkerProvider);
+      final saved = await batch.dispatchHeldRetry(
+        plan,
+        route: route,
+        ownerId: 'native-memory-${generateId()}',
         isCurrent: current,
-      ),
-    );
+        cancelToken: token,
+        onClaimSettled: () => worker.resumeAfterNativeDispatch(job.sessionId),
+      );
+      if (!saved && !token.isCancelled) changed();
+    } finally {
+      modeListener.close();
+      if (identical(_heldDispatchToken, token)) _heldDispatchToken = null;
+    }
   }
 
-  Future<bool?> _confirmPackageDispatch(int number) =>
-      GlazeBottomSheet.show<bool>(
-        context,
-        title: 'memory_consolidation_dispatch_title'.tr(
-          namedArgs: {'index': '$number'},
-        ),
-        bigInfo: BottomSheetBigInfo(
-          icon: Icons.play_arrow_rounded,
-          description: 'memory_consolidation_dispatch_description'.tr(),
-        ),
-        items: [
-          BottomSheetItem(
-            label: 'memory_consolidation_dispatch'.tr(),
-            centered: true,
-            onTap: () => Navigator.of(context, rootNavigator: true).pop(true),
-          ),
-          BottomSheetItem(
-            label: 'common_cancel'.tr(),
-            centered: true,
-            onTap: () => Navigator.of(context, rootNavigator: true).pop(false),
-          ),
-        ],
-      );
+  Future<bool?> _confirmPackageDispatch(
+    MemoryNativeDispatchPlan plan,
+    MemoryNativeDispatchRoute route,
+  ) => GlazeBottomSheet.show<bool>(
+    context,
+    title: 'memory_consolidation_dispatch_title'.tr(
+      namedArgs: {'index': '${plan.packageNumber}'},
+    ),
+    bigInfo: BottomSheetBigInfo(
+      icon: Icons.play_arrow_rounded,
+      description:
+          '${'memory_consolidation_dispatch_description'.tr(namedArgs: {'count': '${plan.sourceCount}'})}\n\n'
+          '${'memory_consolidation_dispatch_endpoint'.tr()}\n${route.endpoint}\n\n'
+          '${'memory_consolidation_dispatch_model'.tr()}\n${route.model}',
+    ),
+    items: [
+      BottomSheetItem(
+        label: 'memory_consolidation_dispatch'.tr(),
+        centered: true,
+        onTap: () => Navigator.of(context, rootNavigator: true).pop(true),
+      ),
+      BottomSheetItem(
+        label: 'common_cancel'.tr(),
+        centered: true,
+        onTap: () => Navigator.of(context, rootNavigator: true).pop(false),
+      ),
+    ],
+  );
 
   Future<void> _cancelPackage(
     MemoryConsolidationJobRow job, {
     bool skipFailed = false,
   }) async {
+    if (_packageJobId == job.id &&
+        _heldDispatchToken != null &&
+        MemoryConsolidationJobRepo.runsNativeDispatch(job)) {
+      _heldDispatchToken!.cancel('Native package dispatch stopped');
+      return;
+    }
     if (_packageJobId != null || _scanRunning) return;
     final epoch = ++_packageEpoch;
     setState(() => _packageJobId = job.id);
     try {
-      final versioned =
-          skipFailed || MemoryConsolidationJobRepo.awaitsNativeDispatch(job);
       if (skipFailed) {
         final confirmed = await _confirmSkipPackage();
         if (confirmed != true || !mounted || epoch != _packageEpoch) return;
@@ -1311,11 +1374,11 @@ class _MemoryBooksTabState extends ConsumerState<MemoryBooksTab> {
           .cancel(
             job.id,
             reason: 'cancelled_by_user',
-            expectedVersion: versioned ? job.version : null,
+            expectedVersion: job.version,
           );
       if (cancelled) {
         worker?.notifyPending(job.sessionId);
-      } else if (versioned && mounted && epoch == _packageEpoch) {
+      } else if (mounted && epoch == _packageEpoch) {
         GlazeToast.show(context, 'memory_consolidation_queue_changed'.tr());
       }
     } catch (error) {

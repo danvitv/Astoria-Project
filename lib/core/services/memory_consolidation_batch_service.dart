@@ -10,11 +10,14 @@ import '../db/app_db.dart';
 import '../db/repositories/memory_consolidation_job_repo.dart';
 import '../db/repositories/memory_consolidation_pack_builder.dart';
 import '../db/repositories/memory_event_registry_repo.dart';
+import '../llm/aux_llm_client.dart';
+import '../llm/idle_timeout_guard.dart';
 import '../llm/memory_book_api_config_resolver.dart';
 import '../llm/memory_consolidation_batch_planner.dart';
 import '../llm/memory_consolidation_follow_up.dart';
 import '../llm/memory_consolidation_package_parser.dart';
 import '../llm/memory_draft_api_source.dart';
+import '../llm/transport/llm_protocol.dart';
 import '../models/memory_book.dart';
 import '../models/memory_book_api_settings.dart';
 import '../models/memory_consolidation.dart';
@@ -22,6 +25,8 @@ import '../credentials/memory_custom_api_credential_owner.dart';
 import '../credentials/native_provider_credentials.dart';
 import 'memory_consolidation_acceptance_service.dart';
 import 'memory_consolidation_service.dart';
+
+part 'memory_consolidation_native_dispatch.dart';
 
 /// One reviewable package draft: the frozen pack the model actually saw plus
 /// its strict parsed response. The registry transaction re-verifies every
@@ -86,7 +91,6 @@ enum MemoryConsolidationRetryResult {
   queued,
   queuedSubset,
   noCurrentSources,
-  heldRetryRetired,
   changed,
 }
 
@@ -527,58 +531,6 @@ class MemoryConsolidationBatchService {
       });
     } on _RetryObservationChanged {
       return false;
-    }
-  }
-
-  /// The native queue calls this only after a separate dispatch confirmation.
-  /// Revalidate the fixed source set; dispatch can never narrow it again.
-  Future<MemoryConsolidationRetryResult> dispatchHeldRetry(
-    MemoryConsolidationJobRow displayed, {
-    required int packageNumber,
-    required bool Function() isCurrent,
-  }) async {
-    try {
-      return await db.transaction(() async {
-        final job = await jobRepo.getJob(displayed.id);
-        if (!isCurrent() ||
-            job == null ||
-            job != displayed ||
-            !MemoryConsolidationJobRepo.awaitsNativeDispatch(job)) {
-          return MemoryConsolidationRetryResult.changed;
-        }
-        if (await jobRepo.packageNumber(job) != packageNumber || !isCurrent()) {
-          return MemoryConsolidationRetryResult.changed;
-        }
-        final items = await jobRepo.getItems(job.id);
-        final stale =
-            MemoryConsolidationJobRepo.isEventRebuild(job) ||
-            items.isEmpty ||
-            items.any((item) => item.status != 'pending') ||
-            (await _uncoveredRetryItems(job, items)).length != items.length;
-        final exact = stale
-            ? const <MemoryConsolidationJobItemRow>[]
-            : await _verifiedRetryItems(job, items, requireMode: true);
-        if (stale || exact.length != items.length) {
-          // A temporary mode change must not discard a still-valid package.
-          if (!stale &&
-              (await _verifiedRetryItems(job, items)).length == items.length) {
-            return MemoryConsolidationRetryResult.changed;
-          }
-          if (!isCurrent() ||
-              !await jobRepo.cancel(job.id, expectedVersion: job.version)) {
-            return MemoryConsolidationRetryResult.changed;
-          }
-          if (!isCurrent()) throw const _RetryObservationChanged();
-          return MemoryConsolidationRetryResult.heldRetryRetired;
-        }
-        if (!isCurrent() || !await jobRepo.releaseNativeDispatch(job)) {
-          return MemoryConsolidationRetryResult.changed;
-        }
-        if (!isCurrent()) throw const _RetryObservationChanged();
-        return MemoryConsolidationRetryResult.queued;
-      });
-    } on _RetryObservationChanged {
-      return MemoryConsolidationRetryResult.changed;
     }
   }
 

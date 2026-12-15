@@ -124,7 +124,9 @@ Choose one operation with its original owner, precise effects, confirmation and
 fresh conflict-safe Undo where feasible. For a numbered failed consolidation
 package, the Assistant can stage a local retry from the originating Memory
 Books session. Starting its processing requires a separate confirmation in
-the native queue. Historical event rebuilds remain a native operation.
+the native queue, naming the custom Memory API URL and model. The native retry
+sends only the confirmed package; its result still requires review.
+Historical event rebuilds remain a native operation.
 The bounded one-message visibility action uses the loaded chat owner, exact
 native confirmation and conditional Undo. It refuses ambiguous or legacy rows
 and sessions with reconciliation history, rewrite proposals or canon checkpoints.

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value;
@@ -6,7 +7,12 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
+import 'package:glaze_flutter/core/credentials/credential_vault.dart';
+import 'package:glaze_flutter/core/credentials/memory_custom_api_credential_owner.dart';
+import 'package:glaze_flutter/core/credentials/secret_redaction_coordinator.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_book_repo.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_consolidation_job_repo.dart';
@@ -31,6 +37,10 @@ import 'package:glaze_flutter/core/services/memory_consolidation_acceptance_serv
 import 'package:glaze_flutter/core/services/memory_consolidation_batch_service.dart';
 import 'package:glaze_flutter/core/services/memory_consolidation_service.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
+
+import 'credentials/fake_credential_storage.dart';
+import 'support/memory_setup/memory_setup_preferences_backing.dart';
 
 const _sessionId = 'batch-consolidation-session';
 const _characterId = 'batch-consolidation-character';
@@ -472,7 +482,230 @@ Future<void> _acceptSeedEvent(
   );
 }
 
+final class _NativePackageAdapter implements HttpClientAdapter {
+  _NativePackageAdapter(this.respond);
+  final String Function(List<Map<String, String>>) respond;
+  final requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    final request =
+        jsonDecode(await utf8.decoder.bind(requestStream!).join())
+            as Map<String, dynamic>;
+    final answer = respond([
+      for (final message in request['messages'] as List)
+        Map<String, String>.from(message as Map),
+    ]);
+    return ResponseBody.fromString(
+      jsonEncode({
+        'choices': [
+          {
+            'message': {'content': answer},
+          },
+        ],
+      }),
+      200,
+      headers: {
+        'content-type': ['application/json'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'native retry sends only the held package and does not recover or drain',
+    () async {
+      var now = 1000;
+      final h = await _makeHarness(clock: () => now);
+      final book = await _seedBook(h, count: 4);
+      final expired = await h.jobRepo.createOrGet(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        requestKey: 'already-expired',
+        items: [
+          MemoryConsolidationJobItemInput(
+            memoryEntryId: 'batch-entry-3',
+            revisionId: 'unused-r1',
+            fingerprint: 'a' * 64,
+            proposedEventId: 'expired-event',
+          ),
+        ],
+      );
+      await h.jobRepo.claimNext(
+        ownerId: 'expired-owner',
+        leaseDurationSeconds: 5,
+      );
+      await h.jobRepo.claimNextItem(
+        jobId: expired.id,
+        ownerId: 'expired-owner',
+      );
+      final unrelatedRow = await h.jobRepo.getJob(expired.id);
+      final unrelatedItems = await h.jobRepo.getItems(expired.id);
+      now += 10;
+      final pending = await h.jobRepo.createOrGet(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        requestKey: 'older-pending',
+        items: [
+          MemoryConsolidationJobItemInput(
+            memoryEntryId: 'batch-entry-4',
+            revisionId: 'unused-r1',
+            fingerprint: 'b' * 64,
+            proposedEventId: 'pending-event',
+          ),
+        ],
+      );
+      now++;
+      final selected = await h.jobRepo.createOrGet(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        requestKey: 'held-package',
+        items: [
+          for (final entry in book.entries.take(2))
+            MemoryConsolidationJobItemInput(
+              memoryEntryId: entry.id,
+              revisionId: entry.activeRevisionId!,
+              fingerprint: MemoryEventRegistryRepo.sourceFingerprint(
+                entry.revisions.single,
+                sourceSwipeId: entry.sourceSwipeId,
+                sourceAgentSwipeId: entry.sourceAgentSwipeId,
+              ),
+              proposedEventId: 'native-event-${entry.id}',
+            ),
+        ],
+      );
+      expect(await h.jobRepo.holdForNativeDispatch(selected), isTrue);
+      final held = (await h.jobRepo.getJob(selected.id))!;
+      final plan = (await h.batch.observeHeldRetry(
+        held,
+        packageNumber: 3,
+        isCurrent: _alwaysCurrent,
+      ))!;
+      const settings = MemoryBookApiSettings(
+        generationSource: 'custom',
+        generationModel: 'test-model',
+        generationEndpoint: 'https://memory.example.invalid/exact?tenant=1',
+      );
+      final previous = SharedPreferencesStorePlatform.instance;
+      SharedPreferencesStorePlatform.instance = MemorySetupPreferencesBacking({
+        'pipelineSettings': jsonEncode({
+          'studioAgent': <String, dynamic>{},
+          'memoryBookApi': settings.toJson(),
+        }),
+      });
+      addTearDown(() => SharedPreferencesStorePlatform.instance = previous);
+      final prefs = await TrackedSharedPreferences.getInstance();
+      final storage = FakeCredentialStorage();
+      final redaction = SecretRedactionCoordinator();
+      addTearDown(redaction.dispose);
+      final owner = MemoryCustomApiCredentialOwner(
+        vault: CredentialVault(storage: storage, buildChannel: 'dev'),
+        redaction: redaction,
+        originalPreferences: Future.value(prefs),
+      );
+      addTearDown(owner.dispose);
+      MemoryCustomApiInvocation capture() => owner.capture(
+        settings,
+        isCurrent: _alwaysCurrent,
+        allowLegacyImport: false,
+      );
+      expect(await MemoryNativeDispatchRoute.validate(capture()), isNull);
+      expect(await h.jobRepo.getJob(held.id), held);
+      expect(
+        (await owner.setApiKey(
+          'fixture-key',
+          settings: settings,
+          isCurrent: _alwaysCurrent,
+        )).verifiedCommit,
+        isTrue,
+      );
+      final route = (await MemoryNativeDispatchRoute.validate(capture()))!;
+      late Map<String, dynamic> payload;
+      final adapter = _NativePackageAdapter((messages) {
+        final content = messages.last['content']!;
+        payload =
+            jsonDecode(content.substring(content.indexOf('\n') + 1))
+                as Map<String, dynamic>;
+        return jsonEncode({
+          'contract': 'memory_event_consolidation',
+          'version': 3,
+          'outcome': 'unable_to_verify',
+          'events': <Object>[],
+          'links': <Object>[],
+          'unverifiedSourceRefs': [
+            for (final source in payload['sources'] as List) source['ref'],
+          ],
+          'unexaminedOpenObligationIds': <String>[],
+        });
+      });
+      var expireAtAdapter = true;
+      final batch = MemoryConsolidationBatchService(
+        db: h.db,
+        jobRepo: h.jobRepo,
+        packBuilder: MemoryConsolidationPackBuilder(h.db),
+        service: MemoryConsolidationService(
+          llm: AuxLlmClient(
+            transportPicker: (_) => throw StateError('Unexpected fallback'),
+            memoryCustomAdapterFactory: () {
+              if (expireAtAdapter) now += 901;
+              return adapter;
+            },
+          ),
+        ),
+        acceptance: MemoryConsolidationAcceptanceService(
+          MemoryEventRegistryRepo(h.db),
+        ),
+      );
+      Future<bool> send(MemoryNativeDispatchPlan confirmed) =>
+          batch.dispatchHeldRetry(
+            confirmed,
+            route: route,
+            ownerId: 'test-native-owner',
+            isCurrent: _alwaysCurrent,
+            cancelToken: CancelToken(),
+          );
+      await expectLater(send(plan), throwsA(isA<Object>()));
+      expect(adapter.requests, isEmpty);
+      final reheld = (await h.jobRepo.getJob(held.id))!;
+      expect(MemoryConsolidationJobRepo.awaitsNativeDispatch(reheld), isTrue);
+      expireAtAdapter = false;
+      expect(await send(plan), isFalse); // version from the old confirmation
+      final fresh = (await batch.observeHeldRetry(
+        reheld,
+        packageNumber: 3,
+        isCurrent: _alwaysCurrent,
+      ))!;
+      expect(await send(fresh), isTrue);
+      expect(adapter.requests.single.method, 'POST');
+      expect(
+        adapter.requests.single.uri.toString(),
+        settings.generationEndpoint,
+      );
+      expect(adapter.requests.single.followRedirects, isFalse);
+      expect(payload['candidates'], isEmpty);
+      expect(payload.containsKey('availableReads'), isFalse);
+      expect(
+        (payload['sources'] as List).map((source) => source['memoryEntryId']),
+        unorderedEquals(['batch-entry-1', 'batch-entry-2']),
+      );
+      expect((await batch.loadReview(held.id))?.modelCallCount, 1);
+      expect(await h.eventCount(), 0);
+      expect(await h.jobRepo.getJob(pending.id), pending);
+      expect(await h.jobRepo.getJob(expired.id), unrelatedRow);
+      expect(await h.jobRepo.getItems(expired.id), unrelatedItems);
+    },
+  );
   test(
     'only the explicit draft successor of the exact original is recorded',
     () async {

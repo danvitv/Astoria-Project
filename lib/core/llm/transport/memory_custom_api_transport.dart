@@ -1,16 +1,19 @@
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
 import '../../credentials/credential_vault.dart';
 import '../../credentials/memory_custom_api_credential_owner.dart';
 import 'chat_transport.dart';
 import 'chat_transport_request.dart';
+import 'guarded_native_io_adapter.dart';
 import 'llm_protocol.dart';
 import 'openai_chat_transport.dart';
 
 /// Capture-free native custom Memory requests. The existing custom POST route
-/// and native 408 retry are retained; every actual adapter fetch is fenced.
+/// and unguarded 408 retry are retained. Guarded writes have one admission, at
+/// the native request after opening the connection.
 final class MemoryCustomApiTransport implements ChatTransport {
   const MemoryCustomApiTransport(
     this.original, {
@@ -180,6 +183,7 @@ final class _MemoryCustomAdapter implements HttpClientAdapter {
   final void Function() check;
   final Future<void> Function(void Function() dispatch)? beforeSingleDispatch;
   final void Function()? onSingleDispatch;
+  GuardedNativeIoAdapter? _native;
   bool _closed = false;
   bool _dispatched = false;
 
@@ -189,6 +193,35 @@ final class _MemoryCustomAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    _checkRequest(options);
+    final recheck = beforeSingleDispatch;
+    final ResponseBody response;
+    if (recheck == null) {
+      response = await inner.fetch(options, requestStream, cancelFuture);
+    } else if (inner case final IOHttpClientAdapter io) {
+      if (io.validateCertificate != null) {
+        throw const CredentialVaultAdmissionDenied();
+      }
+      final native = _native = GuardedNativeIoAdapter(
+        () => _checkRequest(options),
+        createClient: io.createHttpClient,
+        admitWrite: (write) => _admit(options, write, recheck),
+      );
+      response = await native.fetch(options, requestStream, cancelFuture);
+    } else {
+      // Injected non-IO adapters are trusted fixtures; fetch is their wire seam.
+      Future<ResponseBody>? dispatched;
+      await _admit(options, () {
+        dispatched = inner.fetch(options, requestStream, cancelFuture);
+        dispatched!.ignore();
+      }, recheck);
+      response = await dispatched!;
+    }
+    check();
+    return response;
+  }
+
+  void _checkRequest(RequestOptions options) {
     check();
     final authentication = options.headers.entries
         .where((entry) => entry.key.toLowerCase() == 'authorization')
@@ -203,32 +236,36 @@ final class _MemoryCustomAdapter implements HttpClientAdapter {
         authentication.single.value != 'Bearer $key') {
       throw const CredentialVaultAdmissionDenied();
     }
-    final ResponseBody response;
-    if (beforeSingleDispatch case final recheck?) {
-      Future<ResponseBody>? dispatched;
+  }
+
+  Future<void> _admit(
+    RequestOptions options,
+    void Function() write,
+    Future<void> Function(void Function()) recheck,
+  ) async {
+    var active = true;
+    try {
       await recheck(() {
-        if (_closed || _dispatched) {
+        if (!active || _dispatched) {
           throw const CredentialVaultAdmissionDenied();
         }
-        check();
+        _checkRequest(options);
         _dispatched = true;
         onSingleDispatch?.call();
-        dispatched = inner.fetch(options, requestStream, cancelFuture);
-        dispatched!.ignore();
+        _checkRequest(options);
+        write();
       });
-      if (dispatched == null) throw const CredentialVaultAdmissionDenied();
-      response = await dispatched!;
-    } else {
-      response = await inner.fetch(options, requestStream, cancelFuture);
+    } finally {
+      active = false;
     }
-    check();
-    return response;
+    if (!_dispatched) throw const CredentialVaultAdmissionDenied();
   }
 
   @override
   void close({bool force = false}) {
     if (_closed) return;
     _closed = true;
+    _native?.close(force: true);
     inner.close(force: true);
   }
 }
