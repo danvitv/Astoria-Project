@@ -52,6 +52,9 @@ for the committed baseline, working-tree work and dated evidence.
   per-Send reference. It distinguishes recorded pre-generation, batch retry,
   Writer, post-processing selection and local save outcomes; absent stages
   stay unconfirmed. Post-processing selection does not imply a local save.
+  When admitted evidence shows a blocked post-processing step, a rejected
+  write, or Writer completion without a write outcome read for that run,
+  the diagnostic summary names the next check and cites the triggering event.
   The separately approved support report includes finite Studio outcomes under
   report-local event numbers, without linking runs or including request bodies.
   Stop during Studio Continue records its separate local partial-save outcome

@@ -237,14 +237,17 @@ final class SupportDiagnosticPresentation {
     for (final run
         in runs.values
             .where((run) {
-              // A Stop receipt independently attests a local settlement branch even
-              // when no other events from its run were retained or read.
+              // Some events independently attest a stage outcome or identify
+              // a useful next check even without other reads from the run.
               return run.length >= 2 ||
                   switch (run.values.single.studioEvidence) {
                     SupportStudioEvidence.stopAppended ||
                     SupportStudioEvidence.stopRejected ||
                     SupportStudioEvidence.stopEmpty ||
                     SupportStudioEvidence.stopFailed ||
+                    SupportStudioEvidence.writerCompleted ||
+                    SupportStudioEvidence.saveRejected ||
+                    SupportStudioEvidence.appendRejected ||
                     SupportStudioEvidence.postProcessingReplaced ||
                     SupportStudioEvidence.postProcessingKept ||
                     SupportStudioEvidence.postProcessingBlocked => true,
@@ -347,13 +350,74 @@ final class SupportDiagnosticPresentation {
         };
         (stages[stage] ??= []).add('$description (`${event.evidenceId}`)');
       }
+      final nextCheck = _studioNextCheck(run.values);
       yield '- Один записанный прогон Studio: '
           '${[
             for (final stage in const ['Предгенерация', 'Повтор контроллеров', 'Writer', 'Постобработка', 'Сохранение']) '$stage — ${stages[stage]?.join(', ') ?? 'нет подтверждения'}',
           ].join('; ')}. '
-          'Связь по прогону не доказывает причинность, показ ответа или синхронизацию.';
+          'Связь по прогону не доказывает причинность, показ ответа или синхронизацию.'
+          '${nextCheck == null ? '' : ' $nextCheck'}';
     }
   }
+
+  static String? _studioNextCheck(
+    Iterable<SupportDiagnosticCausalObservation> events,
+  ) {
+    final evidence =
+        <SupportStudioEvidence, SupportDiagnosticCausalObservation>{};
+    for (final event in events) {
+      final outcome = event.studioEvidence;
+      if (outcome != null) evidence.putIfAbsent(outcome, () => event);
+    }
+    String check(SupportStudioEvidence outcome, String instruction) =>
+        'Следующая проверка (`${evidence[outcome]!.evidenceId}`): $instruction';
+
+    if (evidence.containsKey(SupportStudioEvidence.postProcessingBlocked)) {
+      return check(
+        SupportStudioEvidence.postProcessingBlocked,
+        'сопоставь результат постобработки с её собственными попытками запроса; '
+        'завершение Writer не объясняет сбой трекера.',
+      );
+    }
+    for (final outcome in const [
+      SupportStudioEvidence.saveRejected,
+      SupportStudioEvidence.appendRejected,
+      SupportStudioEvidence.stopRejected,
+    ]) {
+      if (evidence.containsKey(outcome)) {
+        return check(
+          outcome,
+          'проверь, какой вариант сообщения сейчас выбран и что в нём '
+          'действительно записано; причина отклонения этой записью не установлена.',
+        );
+      }
+    }
+    if (evidence.containsKey(SupportStudioEvidence.writerCompleted) &&
+        !evidence.keys.any(_isStudioSettlement)) {
+      return check(
+        SupportStudioEvidence.writerCompleted,
+        'поищи в диагностике этого прогона результат локальной записи '
+        '(сохранение, дописывание или Stop). Без него результат записи неизвестен.',
+      );
+    }
+    return null;
+  }
+
+  static bool _isStudioSettlement(SupportStudioEvidence outcome) =>
+      switch (outcome) {
+        SupportStudioEvidence.saved ||
+        SupportStudioEvidence.saveRejected ||
+        SupportStudioEvidence.saveFailed ||
+        SupportStudioEvidence.appended ||
+        SupportStudioEvidence.appendRejected ||
+        SupportStudioEvidence.appendEmpty ||
+        SupportStudioEvidence.appendFailed ||
+        SupportStudioEvidence.stopAppended ||
+        SupportStudioEvidence.stopRejected ||
+        SupportStudioEvidence.stopEmpty ||
+        SupportStudioEvidence.stopFailed => true,
+        _ => false,
+      };
 
   static List<String> _studioLinks(
     List<SupportDiagnosticCausalObservation> evidence,

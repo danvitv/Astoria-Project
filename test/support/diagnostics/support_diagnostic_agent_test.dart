@@ -118,13 +118,15 @@ void main() {
       bool retry = false,
       bool complete = true,
       bool committed = false,
+      (String, String, String, String, int)? outcome,
+      SupportDiagnosticPresentation? into,
     }) {
       final c = NativeToolCall(
         id: id,
         name: 'astoria_source_read',
         arguments: const {},
       );
-      p.record(
+      (into ?? p).record(
         c,
         metadataResult(c, {
           'sourceText': jsonEncode({
@@ -136,23 +138,29 @@ void main() {
                 'complete': true,
                 'payload': {
                   'finding': 'recorded_studio_runtime_outcome',
-                  'outcome': retry ? 'failed' : 'executed',
-                  'reason': retry
-                      ? 'batch_results_rejected_retry'
-                      : committed
-                      ? 'chat_response_committed'
-                      : 'pre_generation_completed',
-                  'stage': retry
-                      ? 'studio.controller'
-                      : committed
-                      ? 'studio.final'
-                      : 'studio.pre_generation.phase',
-                  'eventUnit': retry
-                      ? 'controller_batch_retry_decision'
-                      : committed
-                      ? 'chat_response_commit_outcome'
-                      : 'pre_generation_phase_decision',
-                  'attempt': retry ? 2 : 1,
+                  'outcome': outcome?.$1 ?? (retry ? 'failed' : 'executed'),
+                  'reason':
+                      outcome?.$2 ??
+                      (retry
+                          ? 'batch_results_rejected_retry'
+                          : committed
+                          ? 'chat_response_committed'
+                          : 'pre_generation_completed'),
+                  'stage':
+                      outcome?.$3 ??
+                      (retry
+                          ? 'studio.controller'
+                          : committed
+                          ? 'studio.final'
+                          : 'studio.pre_generation.phase'),
+                  'eventUnit':
+                      outcome?.$4 ??
+                      (retry
+                          ? 'controller_batch_retry_decision'
+                          : committed
+                          ? 'chat_response_commit_outcome'
+                          : 'pre_generation_phase_decision'),
+                  'attempt': outcome?.$5 ?? (retry ? 2 : 1),
                   'factConfidence': 'confirmed_by_check',
                   'causalDiagnosis': 'insufficient_data',
                   'scope': 'this_saved_runtime_event_only',
@@ -212,6 +220,70 @@ void main() {
       presentation(p),
       contains(
         'Сохранение — ответ записан в локальный чат (`local-save:event-9`)',
+      ),
+    );
+    const writerRun = 'cccccccccccccccccccccccccccccccc';
+    final writerPresentation = SupportDiagnosticPresentation()..start();
+    record(
+      'writer',
+      10,
+      into: writerPresentation,
+      runReference: writerRun,
+      outcome: (
+        'executed',
+        'transport_completed',
+        'studio.final',
+        'transport_completion_outcome',
+        1,
+      ),
+    );
+    expect(
+      presentation(writerPresentation),
+      contains('Следующая проверка (`writer:event-10`):'),
+    );
+    expect(
+      presentation(writerPresentation),
+      contains('Без него результат записи неизвестен.'),
+    );
+    record(
+      'post-processing',
+      11,
+      into: writerPresentation,
+      runReference: writerRun,
+      outcome: (
+        'blocking_failure',
+        'post_processing_retries_exhausted',
+        'studio.post_processing',
+        'post_processing_selection_decision',
+        3,
+      ),
+    );
+    expect(
+      presentation(writerPresentation),
+      contains('Следующая проверка (`post-processing:event-11`):'),
+    );
+    expect(
+      presentation(writerPresentation),
+      isNot(contains('Следующая проверка (`writer:event-10`):')),
+    );
+    final rejectedPresentation = SupportDiagnosticPresentation()..start();
+    record(
+      'rejected',
+      12,
+      into: rejectedPresentation,
+      runReference: writerRun,
+      outcome: (
+        'skipped',
+        'chat_response_commit_rejected',
+        'studio.final',
+        'chat_response_commit_outcome',
+        1,
+      ),
+    );
+    expect(
+      presentation(rejectedPresentation),
+      contains(
+        'Следующая проверка (`rejected:event-12`): проверь, какой вариант',
       ),
     );
   });
