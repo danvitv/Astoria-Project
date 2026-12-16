@@ -53,9 +53,13 @@ class LayoutBridgeCommands {
     return _host.evalJs('window.bridge?.setOverlayBlurRegions($json)');
   }
 
-  Future<void> startEdit(String messageId) {
+  Future<void> startEdit(
+    String messageId, {
+    String tagStart = '<think>',
+    String tagEnd = '</think>',
+  }) {
     return _host.evalJs(
-      'window.bridge?.startEdit("${_host.escape(messageId)}")',
+      'window.bridge?.startEdit(${jsonEncode(messageId)}, ${jsonEncode({'start': tagStart, 'end': tagEnd})})',
     );
   }
 

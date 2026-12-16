@@ -349,7 +349,8 @@ class ChatBridgeController {
   /// text and appends a new 'cleaned' sub-swipe. Carries the message id.
   void Function(String messageId)? onRerunCleaner;
   void Function(String action, String text)? onSelectionAction;
-  void Function(String id, String text)? onEditSave;
+  void Function(String id, String text, String? tagStart, String? tagEnd)?
+  onEditSave;
   void Function(String id)? onEditCancel;
   void Function(String id, bool focused)? onEditFocusChange;
   void Function(String id, String guidanceText)? onGuidedSwipe;
@@ -575,7 +576,16 @@ class ChatBridgeController {
     final s = args[1] as String? ?? '';
     switch (name) {
       case 'onEditSave':
-        onEditSave?.call(id, restoreImgResults(s));
+        final start = args.length > 2 && args[2] is String
+            ? args[2] as String
+            : null;
+        final end = args.length > 3 && args[3] is String
+            ? args[3] as String
+            : null;
+        if (start == '' || end == '' || (start == null) != (end == null)) {
+          return;
+        }
+        onEditSave?.call(id, restoreImgResults(s), start, end);
       case 'onRegenerate':
         onRegenerate?.call(id, s);
     }
@@ -770,7 +780,11 @@ class ChatBridgeController {
   Future<void> setTopPadding(double px) => layout.setTopPadding(px);
   Future<void> setOverlayBlurRegions(List<ChatOverlayBlurRegion> regions) =>
       layout.setOverlayBlurRegions(regions);
-  Future<void> startEdit(String id) => layout.startEdit(id);
+  Future<void> startEdit(
+    String id, {
+    String tagStart = '<think>',
+    String tagEnd = '</think>',
+  }) => layout.startEdit(id, tagStart: tagStart, tagEnd: tagEnd);
   Future<void> stopEdit(String id) => layout.stopEdit(id);
   Future<void> setMessageSettings({
     required bool batterySaver,

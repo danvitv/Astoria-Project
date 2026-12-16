@@ -138,6 +138,8 @@ class ChatWebViewWidget extends ConsumerStatefulWidget {
   /// Whether Studio is enabled for the current session. Gates the Studio-only
   /// "Re-run cleaner" per-message button in the WebView (hidden when off).
   final bool studioEnabled;
+  final String editTagStart;
+  final String editTagEnd;
 
   // Callback objects
   final MessageActionsCallbacks messageActions;
@@ -209,6 +211,8 @@ class ChatWebViewWidget extends ConsumerStatefulWidget {
     this.hideTokenCount = false,
     this.disableSwipeRegeneration = false,
     this.studioEnabled = false,
+    this.editTagStart = '<think>',
+    this.editTagEnd = '</think>',
     this.messageActions = const MessageActionsCallbacks(),
     this.editActions = const EditActionsCallbacks(),
     this.imageGenActions = const ImageGenCallbacks(),
@@ -825,9 +829,12 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
     }
     final id = ref.read(editingMessageIdProvider(widget.charId));
     if (id != null && widget.messages.any((message) => message.id == id)) {
-      await bridge.startEdit(id);
+      await _startEdit(bridge, id);
     }
   }
+
+  Future<void> _startEdit(ChatBridgeController bridge, String id) => bridge
+      .startEdit(id, tagStart: widget.editTagStart, tagEnd: widget.editTagEnd);
 
   void _refreshMessagesForContext(ChatBridgeController bridge) {
     final charId = widget.charId;
@@ -1503,6 +1510,7 @@ class ChatWebViewWidgetState extends ConsumerState<ChatWebViewWidget>
       onReconcileActiveGeneration: _reconcileActiveGenerationPresentation,
       onDomReset: _resetStreamingPresentationState,
       onRefreshMessages: _refreshMessagesForContext,
+      onStartEdit: _startEdit,
       isCurrentBridge: (bridge) => identical(_bridge, bridge),
     ).attach();
 

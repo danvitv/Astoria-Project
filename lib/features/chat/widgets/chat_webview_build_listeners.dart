@@ -51,11 +51,13 @@ class ChatWebViewBuildListeners {
     required this.onReconcileActiveGeneration,
     required this.onDomReset,
     required this.onRefreshMessages,
+    required this.onStartEdit,
     this.isCurrentBridge,
   });
 
   final WidgetRef ref;
   final ChatBridgeController? bridge;
+  final Future<void> Function(ChatBridgeController, String) onStartEdit;
   final bool Function() ready;
   final ChatWebViewSyncState syncState;
   final String streamingId;
@@ -182,7 +184,7 @@ class ChatWebViewBuildListeners {
         }());
       }
       if (next != null) {
-        b.startEdit(next);
+        unawaited(onStartEdit(b, next));
       }
     });
   }

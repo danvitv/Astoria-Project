@@ -83,8 +83,8 @@ class ChatWebViewCallbacks {
     miscActions.onSelectionChange?.call(ids);
   }
 
-  void onEditSave(String id, String text) {
-    editActions.onEditSave?.call(id, text);
+  void onEditSave(String id, String text, String? tagStart, String? tagEnd) {
+    editActions.onEditSave?.call(id, text, tagStart, tagEnd);
   }
 
   void onEditCancel(String id) {

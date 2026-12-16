@@ -237,6 +237,32 @@ void main() {
       expect(fourth.messages.single.swipes[3], 'four edited');
     });
 
+    test('editing a Studio audit saves at the last closing tag', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final service = container.read(_messageServiceProvider);
+      final session = ChatSession(
+        id: 's1',
+        characterId: 'c1',
+        sessionIndex: 0,
+        messages: [ChatMessage(id: 'a1', role: 'assistant', content: 'old')],
+      );
+
+      final edited = service
+          .editMessage(
+            session,
+            0,
+            '<audit>Quoted `</audit>` in reasoning.\n</audit>\nEdited reply',
+            tagStart: '<audit>',
+            tagEnd: '</audit>',
+          )
+          .messages
+          .single;
+
+      expect(edited.reasoning, 'Quoted `</audit>` in reasoning.');
+      expect(edited.content, 'Edited reply');
+    });
+
     test('editing active nested swipe clears its reasoning only', () {
       final container = ProviderContainer();
       addTearDown(container.dispose);

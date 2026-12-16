@@ -752,7 +752,12 @@ export class Bridge {
     const editingSection = this.virtualList.items.find(item =>
       item.el.classList.contains('editing'))?.el;
     const editingId = editingSection?.dataset.messageId;
-    const editingText = editingSection?.querySelector('.edit-textarea')?.value;
+    const editor = editingSection?.querySelector('.edit-textarea');
+    const editingText = editor?.value;
+    const editingTags = editor ? {
+      start: editor.dataset.reasoningTagStart,
+      end: editor.dataset.reasoningTagEnd,
+    } : undefined;
     this._panelHost?.closeAll();
     if (![...container.classList].some(c => c.startsWith('layout-'))) {
       container.classList.add('layout-default');
@@ -786,7 +791,7 @@ export class Bridge {
       this._editController.startEdit(editingId, (pos) => {
         if (pos !== undefined) this.virtualList.container.scrollTop = pos;
         return this.virtualList.container.scrollTop;
-      }, newSection);
+      }, newSection, editingTags);
       const textarea = newSection.querySelector('.edit-textarea');
       if (textarea && editingText != null) textarea.value = editingText;
     }
@@ -1651,12 +1656,12 @@ export class Bridge {
    * reveals the caret on focus and as the text grows, and `scroll-padding`
    * on the container is what keeps that reveal clear of the chrome (see
    * _applyBottomPadding). That only ever scrolls as far as the caret needs. */
-  startEdit(messageId) {
+  startEdit(messageId, tags) {
     const section = this.virtualList.itemMap.get(messageId)?.el;
     this._editController.startEdit(messageId, (pos) => {
       if (pos !== undefined) this.virtualList.container.scrollTop = pos;
       return this.virtualList.container.scrollTop;
-    }, section);
+    }, section, tags);
   }
 
   stopEdit(messageId) {

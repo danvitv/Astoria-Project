@@ -5,7 +5,8 @@ export class EditController {
     this._sendToFlutter = sendToFlutter;
   }
 
-  startEdit(messageId, scrollTopFn, section = document.querySelector(`[data-message-id="${messageId}"]`)) {
+  startEdit(messageId, scrollTopFn, section = document.querySelector(`[data-message-id="${messageId}"]`), tags) {
+    tags ??= { start: '<think>', end: '</think>' };
     if (!section) return;
 
     // A re-attached Dart listener may repeat startEdit after the page is ready.
@@ -39,10 +40,12 @@ export class EditController {
     // card regex would eat its own `{TRK|…}` marker). `sourceText` is sent
     // whenever the two differ; without it they are the same string.
     const editSource = section.dataset.sourceText ?? section.dataset.rawText ?? '';
-    const rawText = editSource.replace(/^<think\b[^>]*>[\s\S]*?<\/think>\s*/, '');
+    const rawText = tags.start === '<think>' && tags.end === '</think>'
+      ? editSource.replace(/^<think\b[^>]*>[\s\S]*?<\/think>\s*/, '')
+      : editSource;
     const reasoning = section.dataset.reasoning || '';
     let editText = rawText;
-    if (reasoning) editText = '<' + 'think>\n' + reasoning + '\n</' + 'think>\n' + rawText;
+    if (reasoning) editText = `${tags.start}\n${reasoning}\n${tags.end}\n${rawText}`;
 
     const body = section.querySelector('.msg-body');
     if (!body) return;
@@ -56,6 +59,8 @@ export class EditController {
     textarea.rows = 1;
     textarea.value = editText;
     textarea.dataset.originalText = editText;
+    textarea.dataset.reasoningTagStart = tags.start;
+    textarea.dataset.reasoningTagEnd = tags.end;
     body.insertBefore(textarea, body.firstChild);
 
     textarea.addEventListener('wheel', (e) => {
@@ -259,7 +264,11 @@ export class EditController {
   handleSave(el) {
     const section = el.closest('.message-section');
     const ta = section ? section.querySelector('.edit-textarea') : null;
-    this._sendToFlutter('onEditSave', [el.dataset.messageId, ta ? ta.value : '']);
+    if (!ta) return;
+    this._sendToFlutter('onEditSave', [
+      el.dataset.messageId, ta.value,
+      ta.dataset.reasoningTagStart, ta.dataset.reasoningTagEnd,
+    ]);
   }
 
   handleCancel(el) {

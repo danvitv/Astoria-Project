@@ -17,6 +17,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../core/debug/perf_debug.dart';
 import '../../core/llm/game_time.dart';
+import '../../core/llm/studio_api_config_resolver.dart';
 import '../../core/utils/image_src.dart';
 import '../../core/utils/platform_paths.dart';
 import '../../shared/widgets/glaze_spinner.dart';
@@ -24,6 +25,7 @@ import 'editing_message_provider.dart';
 
 import '../../core/state/character_provider.dart';
 import '../../core/state/active_selection_provider.dart';
+import '../../core/state/active_studio_preset_provider.dart';
 import '../../core/state/memory_settings_provider.dart';
 import '../../core/state/shared_prefs_provider.dart';
 import '../../core/state/studio_turn_config_resolver.dart';
@@ -110,6 +112,12 @@ String _chatWebViewThemeSyncKey(ThemePreset preset, String chatLayout) {
     preset.showCharName,
     chatLayout,
   ].join('|');
+}
+
+String _editTag(String? preset, String? api, String fallback) {
+  if (preset != null && preset.isNotEmpty) return preset;
+  if (api != null && api.isNotEmpty) return api;
+  return fallback;
 }
 
 class ChatScreen extends ConsumerStatefulWidget {
@@ -1528,6 +1536,37 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
       }
     });
     final appSettings = ref.watch(appSettingsProvider).value;
+    final sessionId = widget.state.session?.id;
+    final studioEnabled =
+        ref.watch(sessionStudioEnabledProvider(sessionId ?? '')).value ?? false;
+    final studioPreset = studioEnabled
+        ? ref.watch(studioPresetProvider).value
+        : null;
+    final chatPreset = studioEnabled
+        ? null
+        : ref.watch(
+            effectivePresetForChatProvider((
+              charId: widget.charId,
+              sessionId: sessionId,
+            )),
+          );
+    final activeApi = ref.watch(activeApiConfigProvider);
+    final editApi = studioPreset == null
+        ? activeApi
+        : StudioApiConfigResolver(
+            apiConfigs: ref.watch(apiListProvider).value ?? const [],
+            activeConfig: activeApi,
+          ).resolveRunConfig(studioPreset.expensiveApiConfigId);
+    final editTagStart = _editTag(
+      studioPreset?.runtime.reasoningTagStart ?? chatPreset?.reasoningStart,
+      editApi?.reasoningTagStart,
+      '<think>',
+    );
+    final editTagEnd = _editTag(
+      studioPreset?.runtime.reasoningTagEnd ?? chatPreset?.reasoningEnd,
+      editApi?.reasoningTagEnd,
+      '</think>',
+    );
     final batterySaverMode = appSettings?.batterySaver ?? false;
     final preset = batteryAware(
       ref,
@@ -1828,15 +1867,9 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                             (appSettings?.hideTokenCount ?? false),
                         disableSwipeRegeneration:
                             appSettings?.disableSwipeRegeneration ?? false,
-                        studioEnabled:
-                            ref
-                                .watch(
-                                  sessionStudioEnabledProvider(
-                                    widget.state.session?.id ?? '',
-                                  ),
-                                )
-                                .value ??
-                            false,
+                        studioEnabled: studioEnabled,
+                        editTagStart: editTagStart,
+                        editTagEnd: editTagEnd,
                         messageActions: MessageActionsCallbacks(
                           onMessageContext:
                               (index, messageId, isUser, isSystem, content) {
@@ -1989,7 +2022,7 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                           },
                         ),
                         editActions: EditActionsCallbacks(
-                          onEditSave: (id, text) async {
+                          onEditSave: (id, text, tagStart, tagEnd) async {
                             final idx = widget.state.messages.indexWhere(
                               (m) => m.id == id,
                             );
@@ -2001,8 +2034,8 @@ class _ChatBodyState extends ConsumerState<_ChatBody>
                                     .editMessage(
                                       id,
                                       text,
-                                      tagStart: '<think>',
-                                      tagEnd: '</think>',
+                                      tagStart: tagStart ?? '<think>',
+                                      tagEnd: tagEnd ?? '</think>',
                                     );
                               } catch (error, stack) {
                                 debugPrint(

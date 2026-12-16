@@ -154,7 +154,7 @@ void main() {
   // ─── Phase 3.3: EditController ──────────────────────────────────────────
   group('Edit behavior (Phase 3.3 characterization)', () {
     test('Bridge has startEdit method that delegates to EditController', () {
-      expect(bridgeJs, contains('startEdit(messageId)'));
+      expect(bridgeJs, contains('startEdit(messageId, tags)'));
       expect(bridgeJs, contains('_editController.startEdit'));
     });
 
