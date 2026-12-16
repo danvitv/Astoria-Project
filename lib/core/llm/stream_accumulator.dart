@@ -2,6 +2,7 @@ class StreamAccumulator {
   final String? tagStart;
   final String? tagEnd;
   final bool hasInlineTags;
+  final bool closeAtLastTag;
   final String? headerModel;
   final String? headerInline;
 
@@ -9,6 +10,7 @@ class StreamAccumulator {
   StringBuffer _text = StringBuffer();
   StringBuffer _externalReasoning = StringBuffer();
   StringBuffer _inlineReasoning = StringBuffer();
+  StringBuffer? _afterFirstClose;
   StringBuffer _tagCandidate = StringBuffer();
   StringBuffer _variantCandidate = StringBuffer();
   bool _hasExternalReasoning = false;
@@ -28,6 +30,7 @@ class StreamAccumulator {
     this.tagStart,
     this.tagEnd,
     this.hasInlineTags = false,
+    this.closeAtLastTag = false,
     this.headerModel,
     this.headerInline,
   });
@@ -218,7 +221,12 @@ class StreamAccumulator {
 
   void _closeReasoning() {
     _phase = _ParsePhase.afterReasoning;
-    _splitDone = true;
+    if (closeAtLastTag && tagEnd!.isNotEmpty) {
+      // A later close can move this entire tail back into reasoning.
+      _afterFirstClose = StringBuffer();
+    } else {
+      _splitDone = true;
+    }
   }
 
   void _writeCurrent(String value) {
@@ -230,6 +238,11 @@ class StreamAccumulator {
   }
 
   void _writeVisibleText(String value) {
+    final deferred = _afterFirstClose;
+    if (deferred != null) {
+      deferred.write(value);
+      return;
+    }
     if (_phase == _ParsePhase.afterReasoning && _text.isEmpty) {
       value = value.trimLeft();
     }
@@ -241,7 +254,22 @@ class StreamAccumulator {
     _text = StringBuffer(trimmed);
   }
 
-  void flush() {}
+  void flush() {
+    final deferred = _afterFirstClose;
+    if (deferred == null) return;
+    _afterFirstClose = null;
+    final tail = deferred.toString();
+    final endTag = tagEnd!;
+    final lastClose = tail.lastIndexOf(endTag);
+    if (lastClose >= 0) {
+      _inlineReasoning.write(endTag);
+      _inlineReasoning.write(tail.substring(0, lastClose));
+    }
+    _splitDone = true;
+    _writeVisibleText(
+      lastClose < 0 ? tail : tail.substring(lastClose + endTag.length),
+    );
+  }
 
   String _combineReasoning() {
     final external = _externalReasoning.toString().trim();
@@ -267,6 +295,7 @@ class StreamAccumulator {
       '${_text.toString()}${_phase == _ParsePhase.inReasoning ? '' : _pending}';
   String get reasoning => _combineReasoning();
   bool get hasExternalReasoning => _hasExternalReasoning;
+  bool get hasInlineReasoning => _phase != _ParsePhase.beforeReasoning;
   bool get splitDone => _splitDone;
 
   String get raw =>
@@ -277,6 +306,7 @@ class StreamAccumulator {
     _text = StringBuffer();
     _externalReasoning = StringBuffer();
     _inlineReasoning = StringBuffer();
+    _afterFirstClose = null;
     _tagCandidate = StringBuffer();
     _clearVariantCandidate();
     _hasExternalReasoning = false;

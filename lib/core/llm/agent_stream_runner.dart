@@ -96,11 +96,16 @@ class AgentStreamRunner {
         agent.reasoningMode != 'think-replacement' &&
         effectiveTagStart.isNotEmpty &&
         effectiveTagEnd.isNotEmpty;
+    final closeAtLastAudit =
+        isFinalResponse &&
+        effectiveTagStart == '<audit>' &&
+        effectiveTagEnd == '</audit>';
 
     final accumulator = StreamAccumulator(
       tagStart: effectiveTagStart,
       tagEnd: effectiveTagEnd,
       hasInlineTags: hasInlineTags,
+      closeAtLastTag: closeAtLastAudit,
       headerModel: headerModel,
       headerInline: headerInline,
     );
@@ -463,9 +468,14 @@ class AgentStreamRunner {
                 }
               }
               idleGuard.dispose();
-              if (accumulator.text.isEmpty && text.isNotEmpty) {
+              if (accumulator.text.isEmpty &&
+                  !(closeAtLastAudit && accumulator.hasInlineReasoning) &&
+                  text.isNotEmpty) {
                 accumulator.consumeDelta(text, reasoningDelta: finalReasoning);
               }
+              accumulator.flush();
+              final parsedAudit =
+                  closeAtLastAudit && accumulator.hasInlineReasoning;
               final effectiveText = accumulator.text.trimLeft();
               final effectiveReasoning = isFinalResponse || isThinkController
                   ? (accumulator.reasoning.isNotEmpty
@@ -480,7 +490,7 @@ class AgentStreamRunner {
                     effectiveText,
                     effectiveReasoning,
                   );
-                } else if (text.isNotEmpty) {
+                } else if (!parsedAudit && text.isNotEmpty) {
                   onFinalResponseUpdate?.call(
                     text.trimLeft(),
                     effectiveReasoning,
@@ -496,11 +506,8 @@ class AgentStreamRunner {
                 }
               }
               if (!completer.isCompleted) {
-                final accumulatedText = effectiveText.isEmpty && text.isNotEmpty
-                    ? text.trim()
-                    : effectiveText;
-                final finalText = accumulatedText.isNotEmpty
-                    ? accumulatedText
+                final finalText = effectiveText.isNotEmpty || parsedAudit
+                    ? effectiveText
                     : text.trim();
                 final reasoningText = isFinalResponse || isThinkController
                     ? (accumulator.reasoning.isNotEmpty

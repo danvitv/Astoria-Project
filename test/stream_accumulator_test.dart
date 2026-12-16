@@ -63,6 +63,42 @@ void main() {
       expect(accumulator.splitDone, isFalse);
     });
 
+    test('defers the audit boundary until the last close across chunks', () {
+      const reasoning = 'Mention `</audit>` in the audit.';
+      const answer = '<lumiaooc>Answer</lumiaooc>';
+      const input = '<audit>$reasoning\n</audit>\n$answer';
+      for (var split = 0; split <= input.length; split++) {
+        final accumulator = StreamAccumulator(
+          tagStart: '<audit>',
+          tagEnd: '</audit>',
+          hasInlineTags: true,
+          closeAtLastTag: true,
+        );
+        accumulator.consumeDelta(input.substring(0, split));
+        expect(accumulator.text, isEmpty);
+        accumulator.consumeDelta(input.substring(split));
+        expect(accumulator.text, isEmpty);
+        expect(accumulator.splitDone, isFalse);
+
+        accumulator.flush();
+        expect(_snapshot(accumulator), (answer, reasoning, input, false, true));
+      }
+    });
+
+    test('an audit-only reply has no visible text after flush', () {
+      final accumulator = StreamAccumulator(
+        tagStart: '<audit>',
+        tagEnd: '</audit>',
+        hasInlineTags: true,
+        closeAtLastTag: true,
+      )..consumeDelta('<audit>Reasoning</audit>\n');
+
+      accumulator.flush();
+      expect(accumulator.text, isEmpty);
+      expect(accumulator.reasoning, 'Reasoning');
+      expect(accumulator.splitDone, isTrue);
+    });
+
     final cases = <_Case>[
       const _Case('plain text', 'plain text', '', false),
       const _Case('  plain text', '  plain text', '', false),
