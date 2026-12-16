@@ -155,6 +155,7 @@ class MemorySourceManifest {
     int? agentSwipeId,
   ) {
     var removed = invalidated;
+    var renumbered = false;
     final shifted = messages
         .map((stamp) {
           if (stamp.messageId != messageId) return stamp;
@@ -163,21 +164,29 @@ class MemorySourceManifest {
             removed = true;
             return stamp;
           }
+          final nextSwipe = agentSwipeId == null && stamp.swipeId > swipeId
+              ? stamp.swipeId - 1
+              : stamp.swipeId;
+          final nextAgentSwipe =
+              agentSwipeId != null &&
+                  stamp.swipeId == swipeId &&
+                  stamp.agentSwipeId > agentSwipeId
+              ? stamp.agentSwipeId - 1
+              : stamp.agentSwipeId;
+          if (nextSwipe == stamp.swipeId &&
+              nextAgentSwipe == stamp.agentSwipeId) {
+            return stamp;
+          }
+          renumbered = true;
           return MemorySourceStamp(
             messageId: stamp.messageId,
             contentHash: stamp.contentHash,
-            swipeId: agentSwipeId == null && stamp.swipeId > swipeId
-                ? stamp.swipeId - 1
-                : stamp.swipeId,
-            agentSwipeId:
-                agentSwipeId != null &&
-                    stamp.swipeId == swipeId &&
-                    stamp.agentSwipeId > agentSwipeId
-                ? stamp.agentSwipeId - 1
-                : stamp.agentSwipeId,
+            swipeId: nextSwipe,
+            agentSwipeId: nextAgentSwipe,
           );
         })
         .toList(growable: false);
+    if (!renumbered && removed == invalidated) return this;
     return MemorySourceManifest(
       version: version,
       originSessionId: originSessionId,

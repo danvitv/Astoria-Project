@@ -216,11 +216,12 @@ final class MemoryConsolidationWorker {
     }
   }
 
-  void bookContextChanged(String sessionId) {
+  void bookSettingsChanged(String sessionId, MemoryBookSettings settings) {
+    if (_consolidationEnabled(settings)) return;
     cancelSession(
       sessionId,
-      reason: 'MemoryBook source context changed',
-      durableReason: 'source_context_changed',
+      reason: 'MemoryBook consolidation disabled',
+      durableReason: 'mode_disabled',
     );
   }
 

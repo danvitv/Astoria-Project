@@ -80,6 +80,11 @@ abstract class SyncMemoryBookStore {
   Future<void> deleteBySessionId(String sessionId);
 }
 
+/// Defers queue reconciliation until the accompanying registry has arrived.
+abstract interface class SyncMemoryBookPullStore {
+  Future<void> putFromSync(MemoryBook book);
+}
+
 abstract class SyncEmbeddingStore {
   Future<void> deleteBySourceId(String sourceId);
 }

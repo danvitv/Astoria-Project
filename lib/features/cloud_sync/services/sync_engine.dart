@@ -2529,7 +2529,12 @@ class SyncEngine {
           if (book.sessionId != id) {
             throw const FormatException('MemoryBook owner mismatch');
           }
-          await _commit(() => _memoryBookRepo.put(book));
+          final store = _memoryBookRepo;
+          await _commit(
+            () => store is SyncMemoryBookPullStore
+                ? (store as SyncMemoryBookPullStore).putFromSync(book)
+                : store.put(book),
+          );
           break;
         case 'lorebooks':
           await _applyLorebooksWithEmbeddingCleanup(data);

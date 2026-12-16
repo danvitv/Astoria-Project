@@ -1257,7 +1257,7 @@ void main() {
   );
 
   test(
-    'explicit acceptance revalidates the extra source even if the draft does not cite it',
+    'changing an extra source retires its review even if the draft does not cite it',
     () async {
       final harness = await _makeHarness();
       final job = await _seedReadCandidates(harness);
@@ -1265,7 +1265,11 @@ void main() {
           call == 1 ? _requestRead(['read:1']) : _singleEventDraft(pack);
       expect(await _run(harness, 'runner'), isTrue);
       final book = (await harness.repo.getBySessionId(_sessionId))!;
+      final ready = (await harness.job(job.id))!;
       await harness.repo.put(book.copyWith(entries: [book.entries.first]));
+      final retired = (await harness.job(job.id))!;
+      expect(retired.status, 'cancelled');
+      expect(retired.packageDraftJson, ready.packageDraftJson);
       expect(
         await harness.batch.acceptReviewed(
           jobId: job.id,
@@ -2041,6 +2045,68 @@ void main() {
       (await contextHarness.job(stale.id))!.lastError,
       'source_context_changed',
     );
+  });
+
+  test(
+    'unrelated swipe and book metadata preserve accepted and queued work',
+    () async {
+      final harness = await _makeHarness();
+      final book = await _seedBook(harness);
+      final registry = MemoryEventRegistryRepo(harness.db);
+      await _acceptSeedEvent(registry, 'accepted-first', [book.entries.first]);
+      final job = await harness.batch.enqueue(
+        sessionId: _sessionId,
+        branchId: _sessionId,
+        entries: [book.entries.last],
+      );
+
+      await harness.repo.deleteSwipeAndShift(
+        sessionId: _sessionId,
+        messageId: 'unrelated-message',
+        removedSwipeId: 0,
+      );
+      final after = (await harness.repo.getBySessionId(_sessionId))!;
+      expect(after.entries, book.entries);
+      await harness.repo.put(
+        after.copyWith(
+          entries: [
+            for (final entry in after.entries) entry.copyWith(locked: true),
+          ],
+        ),
+      );
+
+      expect((await harness.job(job.id))!.status, 'pending');
+      expect(
+        await registry.getInvalidations(
+          sessionId: _sessionId,
+          branchId: _sessionId,
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test('editing a source retires only packages that use it', () async {
+    final harness = await _makeHarness();
+    final book = await _seedBook(harness);
+    Future<MemoryConsolidationJobRow> enqueue(MemoryEntry entry) => harness
+        .batch
+        .enqueue(sessionId: _sessionId, branchId: _sessionId, entries: [entry]);
+    final affected = await enqueue(book.entries.first);
+    final unaffected = await enqueue(book.entries.last);
+
+    await harness.repo.reviseEntry(
+      sessionId: _sessionId,
+      expected: book.entries.first,
+      proposed: book.entries.first.copyWith(content: 'Updated source.'),
+    );
+
+    expect((await harness.job(affected.id))!.status, 'cancelled');
+    expect(
+      (await harness.job(affected.id))!.lastError,
+      'source_context_changed',
+    );
+    expect(await harness.job(unaffected.id), unaffected);
   });
 
   test('enqueuePending drops sources without eligible provenance', () async {

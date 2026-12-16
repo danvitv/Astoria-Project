@@ -921,7 +921,7 @@ class MemoryConsolidationBatchService {
       final frozen = await jobRepo.saveFrozenPackage(
         jobId: job.id,
         ownerId: ownerId,
-        packJson: pack.toJsonString(),
+        packJson: jsonEncode(pack.toJson(includeLocalEvidence: true)),
       );
       if (!frozen) {
         throw StateError('Lease was lost while freezing the source pack.');
@@ -970,7 +970,7 @@ class MemoryConsolidationBatchService {
           requestMessages = messages;
         },
       );
-      await fenceRequest(recheck: hasInheritedSources ? pack : null);
+      await fenceRequest(recheck: pack);
       failureReason = 'package_request_failed';
       var result = await request(pack);
       sentReadOffers = result.offeredReads;
@@ -978,6 +978,13 @@ class MemoryConsolidationBatchService {
       if (result.expandedPack case final expanded?) {
         preparingFollowUp = true;
         pack = expanded;
+        if (!await jobRepo.saveFrozenPackage(
+          jobId: job.id,
+          ownerId: ownerId,
+          packJson: jsonEncode(expanded.toJson(includeLocalEvidence: true)),
+        )) {
+          throw StateError('Lease was lost while freezing the follow-up pack.');
+        }
         result = await request(expanded, finalAfterRead: true);
         preparingFollowUp = false;
         requestInProgress = false;
@@ -985,21 +992,21 @@ class MemoryConsolidationBatchService {
       failureReason = 'package_generation_failed';
       if (!current() ||
           (beforeSave != null && !await beforeSave()) ||
-          ((isEventRebuild || modelCallCount == 2) &&
-              !await packBuilder.isPackCurrent(
-                pack,
-                requireRebuildMode: isEventRebuild,
-              )) ||
           !current()) {
         throw StateError(
           'Package context changed before the review draft was saved.',
         );
       }
+      final finalPack = pack;
       final saved = await jobRepo.savePackageDraft(
         jobId: job.id,
         ownerId: ownerId,
+        sourcesCurrent: () => packBuilder.isPackCurrent(
+          finalPack,
+          requireRebuildMode: isEventRebuild,
+        ),
         draftJson: _encodeEnvelope(
-          pack,
+          finalPack,
           result.response!,
           // Offer cards are outside the legacy fork proof. An aggregate count
           // adds no story evidence when no cards were sent.
@@ -1199,11 +1206,10 @@ class MemoryConsolidationBatchService {
             throw const _InvalidReplacementSelection();
           }
           final isEventRebuild = MemoryConsolidationJobRepo.isEventRebuild(job);
-          if ((isEventRebuild || review.modelCallCount == 2) &&
-              !await packBuilder.isPackCurrent(
-                review.pack,
-                requireRebuildMode: isEventRebuild,
-              )) {
+          if (!await packBuilder.isPackCurrent(
+            review.pack,
+            requireRebuildMode: isEventRebuild,
+          )) {
             throw const MemoryConsolidationStaleException();
           }
           final accepted = await acceptance.acceptReviewedPackage(

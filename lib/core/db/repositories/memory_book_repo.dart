@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,7 @@ import '../../application/sync_repo_interfaces.dart';
 import 'chat_repo.dart';
 import 'chat_message_storage_repo.dart';
 import 'memory_catalog_repo.dart';
+import 'memory_consolidation_job_repo.dart';
 import 'memory_event_registry_repo.dart';
 import 'support_repo.dart';
 import '../../models/support_models.dart';
@@ -48,7 +50,7 @@ final class _MemoryBookCustomDraftRetired implements Exception {
 @DriftAccessor(tables: [MemoryBookRows])
 class MemoryBookRepo extends DatabaseAccessor<AppDatabase>
     with _$MemoryBookRepoMixin
-    implements SyncMemoryBookStore {
+    implements SyncMemoryBookStore, SyncMemoryBookPullStore {
   MemoryBookRepo(super.db, this._ref);
 
   final Ref _ref;
@@ -307,8 +309,14 @@ class MemoryBookRepo extends DatabaseAccessor<AppDatabase>
   Future<void> put(MemoryBook book) =>
       _trackSetupBookWrite(() => transaction(() => _put(book)));
 
+  @override
+  Future<void> putFromSync(MemoryBook book) => _trackSetupBookWrite(
+    () => transaction(() => _put(book, reconcileJobs: false)),
+  );
+
   Future<void> _put(
     MemoryBook book, {
+    bool reconcileJobs = true,
     ({
       String draftId,
       MemoryDraft Function(MemoryDraft) mutate,
@@ -418,20 +426,15 @@ class MemoryBookRepo extends DatabaseAccessor<AppDatabase>
     final nextEntries = {
       for (final entry in sanitized.entries) entry.id: entry,
     };
-    for (final entryId in {...currentEntries.keys, ...nextEntries.keys}) {
-      final before = currentEntries[entryId];
-      final after = nextEntries[entryId];
-      if (before == null ||
-          after == null ||
-          jsonEncode(before.toJson()) != jsonEncode(after.toJson())) {
-        changedEntryIds.add(entryId);
+    for (final before in currentEntries.values) {
+      if (!_sameConsolidationSource(before, nextEntries[before.id])) {
+        changedEntryIds.add(before.id);
       }
     }
-    await MemoryEventRegistryRepo(attachedDatabase).invalidateForMemoryEntries(
-      sessionId: sanitized.sessionId,
-      branchId: sanitized.sessionId,
-      memoryEntryIds: changedEntryIds,
-      reason: 'memory_entry_changed',
+    await _reconcileChangedSources(
+      sanitized.sessionId,
+      changedEntryIds,
+      reconcileJobs: reconcileJobs,
     );
     for (final entryId in retiredEntryIds) {
       await customStatement('DELETE FROM embeddings WHERE entry_id = ?', [
@@ -449,6 +452,42 @@ class MemoryBookRepo extends DatabaseAccessor<AppDatabase>
         'DELETE FROM memory_salience_rows WHERE memory_entry_id = ?',
         [entryId],
       );
+    }
+  }
+
+  /// Compare the active evidence, not UI metadata or the serialized entry.
+  static bool _sameConsolidationSource(MemoryEntry before, MemoryEntry? after) {
+    if (after == null ||
+        before.status != after.status ||
+        before.sourceSwipeId != after.sourceSwipeId ||
+        before.sourceAgentSwipeId != after.sourceAgentSwipeId ||
+        before.sourceManifest != after.sourceManifest ||
+        !const ListEquality<String>().equals(
+          before.messageIds,
+          after.messageIds,
+        )) {
+      return false;
+    }
+    return before.revisions.lastOrNull == after.revisions.lastOrNull &&
+        before.activeRevisionId == after.activeRevisionId;
+  }
+
+  Future<void> _reconcileChangedSources(
+    String sessionId,
+    Set<String> changedEntryIds, {
+    bool reconcileJobs = true,
+  }) async {
+    if (changedEntryIds.isEmpty) return;
+    await MemoryEventRegistryRepo(attachedDatabase).invalidateForMemoryEntries(
+      sessionId: sessionId,
+      branchId: sessionId,
+      memoryEntryIds: changedEntryIds,
+      reason: 'memory_entry_changed',
+    );
+    if (reconcileJobs) {
+      await MemoryConsolidationJobRepo(
+        attachedDatabase,
+      ).reconcileChangedBookSources(sessionId, changedEntryIds);
     }
   }
 

@@ -18,7 +18,7 @@ class _MemoryBookOps {
     ref.read(memoryBookRevisionProvider.notifier).state++;
     ref
         .read(memoryConsolidationWorkerProvider)
-        .bookContextChanged(book.sessionId);
+        .bookSettingsChanged(book.sessionId, book.settings);
   }
 
   Future<MemoryBook?> approveDraft(
@@ -53,7 +53,6 @@ class _MemoryBookOps {
         );
     if (revised != null) {
       ref.read(memoryBookRevisionProvider.notifier).state++;
-      ref.read(memoryConsolidationWorkerProvider).bookContextChanged(sessionId);
     }
     return revised;
   }
@@ -72,7 +71,6 @@ class _MemoryBookOps {
         );
     if (restored != null) {
       ref.read(memoryBookRevisionProvider.notifier).state++;
-      ref.read(memoryConsolidationWorkerProvider).bookContextChanged(sessionId);
     }
     return restored;
   }
@@ -83,7 +81,9 @@ class _MemoryBookOps {
   ) async {
     await ref.read(memoryBookRepoProvider).updateSettings(sessionId, settings);
     ref.read(memoryBookRevisionProvider.notifier).state++;
-    ref.read(memoryConsolidationWorkerProvider).bookContextChanged(sessionId);
+    ref
+        .read(memoryConsolidationWorkerProvider)
+        .bookSettingsChanged(sessionId, settings);
   }
 
   Future<void> deleteEmbeddingEntry(String entryId) async {

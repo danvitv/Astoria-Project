@@ -252,6 +252,8 @@ extension MemoryNativeEntryStore on MemoryBookRepo {
       before._ticket,
     );
     check(verified != null && verified.entry == next);
+    await _reconcileChangedSources(before.sessionId, {before.entry.id});
+    check(true);
     return next;
   }
 

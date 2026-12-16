@@ -641,6 +641,7 @@ class MemoryConsolidationJobRepo {
     required String jobId,
     required String ownerId,
     required String draftJson,
+    Future<bool> Function()? sourcesCurrent,
   }) => db.transaction(() async {
     final now = _now;
     final job = await _ownedLease(jobId, ownerId, now);
@@ -648,6 +649,14 @@ class MemoryConsolidationJobRepo {
     final items = await getItems(jobId);
     if (items.isEmpty || items.any((item) => item.status != 'running')) {
       throw StateError('Every package source must be claimed before drafting.');
+    }
+    if (sourcesCurrent != null && !await sourcesCurrent()) {
+      await cancel(
+        jobId,
+        reason: 'source_context_changed',
+        expectedVersion: job.version,
+      );
+      return false;
     }
     final changed =
         await (db.update(db.memoryConsolidationJobRows)..where(
@@ -1160,6 +1169,27 @@ class MemoryConsolidationJobRepo {
     String sessionId, {
     required bool sourceContextChanged,
     required bool registryChanged,
+  }) => _reconcileOpenPackages(
+    sessionId,
+    sourceContextChanged: sourceContextChanged,
+    registryChanged: registryChanged,
+  );
+
+  Future<void> reconcileChangedBookSources(
+    String sessionId,
+    Set<String> changedEntryIds,
+  ) => _reconcileOpenPackages(
+    sessionId,
+    sourceContextChanged: true,
+    registryChanged: false,
+    changedEntryIds: changedEntryIds,
+  );
+
+  Future<void> _reconcileOpenPackages(
+    String sessionId, {
+    required bool sourceContextChanged,
+    required bool registryChanged,
+    Set<String>? changedEntryIds,
   }) => db.transaction(() async {
     final jobs =
         await (db.select(db.memoryConsolidationJobRows)..where(
@@ -1251,6 +1281,15 @@ class MemoryConsolidationJobRepo {
     final now = _now;
     for (final job in jobs) {
       final items = await getItems(job.id);
+      final pack = _readFrozenPack(job.packageDraftJson);
+      if (changedEntryIds != null &&
+          !items.any((item) => changedEntryIds.contains(item.memoryEntryId)) &&
+          (pack == null ||
+              !pack.sources.any(
+                (source) => changedEntryIds.contains(source.memoryEntryId),
+              ))) {
+        continue;
+      }
       final exactCovered = items
           .where(
             (item) => acceptedSources.contains((
@@ -1266,21 +1305,27 @@ class MemoryConsolidationJobRepo {
       );
       final completedRemotely =
           items.isNotEmpty && exactCovered == items.length;
-      final sourcesStillCurrent =
-          !sourceContextChanged ||
-          (currentEntries != null &&
-              currentHistory != null &&
-              _sourcesAreCurrent(items, currentEntries, currentHistory));
-      if (!completedRemotely && sourcesStillCurrent && !collidesWithAccepted) {
+      if (!completedRemotely) {
+        final sourcesStillCurrent =
+            !sourceContextChanged ||
+            (currentEntries != null &&
+                currentHistory != null &&
+                _sourcesAreCurrent(items, currentEntries, currentHistory));
+        final frozenContextCurrent =
+            pack == null ||
+            (!sourceContextChanged && !registryChanged) ||
+            await MemoryConsolidationPackBuilder(db).isPackCurrent(pack);
+        if (!sourcesStillCurrent ||
+            !frozenContextCurrent ||
+            collidesWithAccepted) {
+          await cancel(
+            job.id,
+            reason: 'source_context_changed',
+            expectedVersion: job.version,
+          );
+        }
         continue;
       }
-      final nextStatus = completedRemotely ? 'completed' : 'cancelled';
-      final nextItemStatus = completedRemotely ? 'accepted' : 'cancelled';
-      final reason = completedRemotely
-          ? null
-          : (awaitsNativeDispatch(job) || runsNativeDispatch(job))
-          ? _nativeDispatchDiscarded
-          : 'source_context_changed';
       final changed =
           await (db.update(db.memoryConsolidationJobRows)..where(
                 (row) =>
@@ -1290,10 +1335,10 @@ class MemoryConsolidationJobRepo {
               ))
               .write(
                 MemoryConsolidationJobRowsCompanion(
-                  status: Value(nextStatus),
+                  status: const Value('completed'),
                   leaseOwnerId: const Value(null),
                   leaseExpiresAt: const Value(null),
-                  lastError: Value(reason),
+                  lastError: const Value(null),
                   version: Value(job.version + 1),
                   updatedAt: Value(now),
                 ),
@@ -1303,13 +1348,26 @@ class MemoryConsolidationJobRepo {
         db.memoryConsolidationJobItemRows,
       )..where((row) => row.jobId.equals(job.id))).write(
         MemoryConsolidationJobItemRowsCompanion(
-          status: Value(nextItemStatus),
-          lastError: Value(reason),
+          status: const Value('accepted'),
+          lastError: const Value(null),
           updatedAt: Value(now),
         ),
       );
     }
   });
+
+  static MemoryConsolidationSourcePack? _readFrozenPack(String? raw) {
+    if (raw == null) return null;
+    try {
+      final stored = jsonDecode(raw) as Map<String, dynamic>;
+      final pack = (stored['pack'] ?? stored) as Map<String, dynamic>;
+      return MemoryConsolidationSourcePack.fromJson(pack);
+    } on Exception {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
 
   static bool _sourcesAreCurrent(
     List<MemoryConsolidationJobItemRow> items,

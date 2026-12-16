@@ -525,7 +525,9 @@ class MemoryEventRegistryRepo {
                       row.status.equals('active'),
                 ))
                 .get();
+        final invalidated = await _invalidatedIds(sessionId, branchId, 'event');
         for (final event in events) {
+          if (invalidated.contains(event.id)) continue;
           final sources =
               await (db.select(db.memoryEventSourceRows)..where(
                     (row) =>
