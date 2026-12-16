@@ -28,7 +28,6 @@ import '../../core/services/persona_character_converter.dart';
 import '../../core/utils/html_to_markdown.dart';
 import '../../core/utils/platform_paths.dart';
 import '../../core/state/character_provider.dart';
-import '../../core/state/chat_session_ops_provider.dart';
 import '../../core/state/card_rewriter_providers.dart';
 import '../../core/state/db_provider.dart';
 import '../../core/services/card_rewriter/card_rewriter_contracts.dart';
@@ -451,8 +450,8 @@ class _CharacterDetailScreenState extends ConsumerState<CharacterDetailScreen> {
 
   Future<void> _startRewrite() async {
     final sessions = await ref
-        .read(chatSessionOpsProvider.notifier)
-        .getSessionMetadataByCharacter(widget.charId);
+        .read(chatRepoProvider)
+        .getMetadataByCharacterId(widget.charId);
     if (!mounted) return;
     if (sessions.isEmpty) {
       GlazeToast.show(context, 'rewrite_no_sessions'.tr());
@@ -679,10 +678,7 @@ class _CharacterDetailScreenState extends ConsumerState<CharacterDetailScreen> {
       // yet gets its first one from the plain route instead. Re-read the count
       // here rather than before the sheet — the picker can delete sessions.
       final hasSessions =
-          (await ref
-                  .read(chatSessionOpsProvider.notifier)
-                  .getSessionMetadataByCharacter(cId))
-              .isNotEmpty;
+          await ref.read(chatRepoProvider).countByCharacterId(cId) > 0;
       if (!context.mounted) return;
       route = hasSessions ? '/chat/$cId?new=1' : '/chat/$cId';
     } else {

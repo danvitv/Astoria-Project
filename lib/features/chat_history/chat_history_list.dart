@@ -20,7 +20,7 @@ import '../../core/state/character_provider.dart'
         charactersProvider,
         revealHiddenCharactersProvider;
 import '../../core/platform/haptics.dart';
-import '../../core/state/chat_session_ops_provider.dart';
+import '../../core/state/db_provider.dart';
 import '../../shared/utils/variant_label.dart';
 import '../../shared/widgets/glaze_spinner.dart';
 import '../../shared/widgets/variation_chip.dart';
@@ -1096,10 +1096,7 @@ class _GroupHeader extends ConsumerWidget {
     );
     if (charId == null || !context.mounted) return;
     final hasSessions =
-        (await ref
-                .read(chatSessionOpsProvider.notifier)
-                .getSessionMetadataByCharacter(charId))
-            .isNotEmpty;
+        await ref.read(chatRepoProvider).countByCharacterId(charId) > 0;
     if (!context.mounted) return;
     context.go(hasSessions ? '/chat/$charId?new=1' : '/chat/$charId');
   }
