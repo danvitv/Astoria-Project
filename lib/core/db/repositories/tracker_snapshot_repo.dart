@@ -37,6 +37,28 @@ class TrackerSnapshotRepo {
 
   const TrackerSnapshotRepo(this.db);
 
+  Future<Map<(String, int, int), bool>> readAnchorCommitStates(
+    String sessionId,
+  ) async {
+    final table = db.trackerSnapshots;
+    final query = db.selectOnly(table)
+      ..addColumns([
+        table.messageId,
+        table.swipeId,
+        table.agentSwipeId,
+        table.committed,
+      ])
+      ..where(table.sessionId.equals(sessionId));
+    return {
+      for (final row in await query.get())
+        (
+          row.read(table.messageId)!,
+          row.read(table.swipeId)!,
+          row.read(table.agentSwipeId)!,
+        ): row.read(table.committed) == 1,
+    };
+  }
+
   Future<void> replaceForSession(
     String sessionId,
     List<TrackerSnapshot> snapshots, {

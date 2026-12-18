@@ -1,40 +1,69 @@
-import '../../../core/db/repositories/tracker_snapshot_repo.dart';
+import 'dart:convert';
+
+import '../../../core/db/repositories/ledger_reconciliation_checkpoint_repo.dart';
+import '../../../core/db/repositories/ledger_reconciliation_run_repo.dart';
 import '../../../core/models/chat_message.dart';
 
-/// Missing selected snapshots after the nearest committed predecessor, up to
-/// the due endpoint. An empty list means there is no safe chain to run.
-Future<List<ChatMessage>> readLedgerRecoveryChain({
-  required TrackerSnapshotRepo snapshots,
-  required String sessionId,
+/// Plan historical snapshot-only repairs beyond every persisted reconciliation
+/// endpoint, including invalidated runs. Unmappable boundaries fail closed.
+List<ChatMessage> planUnreconciledLedgerRecovery({
+  required LedgerReconciliationSessionAudit audit,
+  required LedgerReconciliationCheckpoint? checkpoint,
   required List<ChatMessage> transcript,
-  required ChatMessage endpoint,
-}) async {
-  final end = transcript.indexWhere((message) => message.id == endpoint.id);
-  if (end < 0) return const [];
-  final missing = <ChatMessage>[];
-  for (var index = end; index >= 0; index--) {
-    final message = transcript[index];
-    if (message.role != 'assistant' ||
-        message.isHidden ||
-        message.isError ||
-        message.isTyping ||
-        message.content.trim().isEmpty) {
-      continue;
+  required Map<(String, int, int), bool> snapshots,
+}) {
+  if (audit.integrity is! ReconciliationRunValid) return const [];
+  final protectedIds = {
+    for (final run in audit.physical) run.endMessageId,
+    if (checkpoint != null) ...[
+      checkpoint.startMessageId,
+      checkpoint.endMessageId,
+      ...checkpoint.messageIds,
+    ],
+  };
+  for (final run in audit.physical) {
+    for (final anchor in jsonDecode(run.anchorsJson) as List) {
+      protectedIds.add(anchor['messageId'] as String);
     }
-    final snapshot = await snapshots.getByAnchor(
-      sessionId: sessionId,
-      messageId: message.id,
-      swipeId: message.swipeId,
-      agentSwipeId: message.agentSwipeId,
-    );
-    if (snapshot?.committed == true) {
-      return missing.reversed.toList(growable: false);
-    }
-    // A tip rerun has its own commit path. Never overwrite a tentative row
-    // when filling a historical gap.
-    if (index == end && index == transcript.length - 1) return [message];
-    if (snapshot != null) return const [];
-    missing.add(message);
   }
-  return const [];
+  var boundary = -1;
+  final seenBoundaries = <String>{};
+  final seenMessageIds = <String>{};
+  for (final (index, message) in transcript.indexed) {
+    if (message.id.isNotEmpty && !seenMessageIds.add(message.id)) {
+      return const [];
+    }
+    if (protectedIds.contains(message.id)) {
+      if (!seenBoundaries.add(message.id)) return const [];
+      boundary = index;
+    }
+  }
+  if (seenBoundaries.length != protectedIds.length) return const [];
+
+  var hasPredecessor = false;
+  final targets = <ChatMessage>[];
+  for (final (index, message) in transcript.indexed) {
+    if (!_canHaveLedger(message)) continue;
+    final committed =
+        snapshots[(message.id, message.swipeId, message.agentSwipeId)];
+    if (committed == true) {
+      hasPredecessor = true;
+    } else if (committed == null &&
+        hasPredecessor &&
+        index > boundary &&
+        index < transcript.length - 1) {
+      targets.add(message);
+    } else {
+      hasPredecessor = false;
+    }
+  }
+  return targets;
 }
+
+bool _canHaveLedger(ChatMessage message) =>
+    message.id.isNotEmpty &&
+    message.role == 'assistant' &&
+    !message.isHidden &&
+    !message.isError &&
+    !message.isTyping &&
+    message.content.trim().isNotEmpty;

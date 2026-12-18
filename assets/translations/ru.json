@@ -3127,7 +3127,7 @@
   "agent_ops_missing_ledger_no_basis": "Нет подтверждённого снимка, от которого можно восстановить пропуски.",
   "agent_ops_historical_ledger_gap": "Для сверки нужен снимок Ledger выбранного варианта сообщения №{message}.",
   "agent_ops_missing_ledger_blocks_reconciliation": "Сначала запусти пропущенный Ledger, затем сверку.",
-  "agent_ops_missing_ledger_recovery_completed": "Снимок Ledger сохранён. Теперь можно запустить сверку.",
+  "agent_ops_missing_ledger_recovery_completed": "Пропущенные снимки Ledger восстановлены.",
   "agent_ops_missing_ledger_recovery_failed": "Не удалось восстановить Ledger для сообщения №{message}: {error}",
   "agent_ops_missing_ledger_recovery_started": "Найден пропущенный Ledger. Запускаю его вместо последнего хода.",
   "agent_ops_commits": "Коммиты",

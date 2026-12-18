@@ -371,99 +371,52 @@ class ManualStudioLedgerService {
     ChatSessionService.updateCache(durable);
   }
 
-  Future<ManualStudioLedgerResult> rerunMissingForReconciliation(
+  Future<ManualStudioLedgerResult> recoverUnreconciledLedger(
     String sessionId, {
-    ChatMessage? expectedEndpoint,
-    List<ChatMessage>? expectedChain,
+    required List<ChatMessage> expectedChain,
   }) => _withSessionMutation(sessionId, () async {
-    final pipeline = readPipelineSettings();
-    final activeApiConfig = readActiveApiConfig();
+    if (expectedChain.isEmpty) {
+      throw StateError('No missing Ledger turns selected');
+    }
+    final startedAt = DateTime.now().millisecondsSinceEpoch;
     final session = await chatRepo.getById(sessionId);
     if (session == null) throw StateError('Session not found');
-    final (plan, priorHeadId) = await _readRecoveryPlan(sessionId);
-    if (plan == null) {
-      throw StateError('No batch of five committed Ledger ranges is due');
-    }
-    final endpoint = plan.endMessage;
-    final startedAt = DateTime.now().millisecondsSinceEpoch;
-    if (expectedEndpoint != null &&
-        !_sameSelection(endpoint, expectedEndpoint)) {
-      return _abortedManualResult(endpoint, startedAt);
-    }
-    final snapshot = await snapshotRepo.getByAnchor(
-      sessionId: sessionId,
-      messageId: endpoint.id,
-      swipeId: endpoint.swipeId,
-      agentSwipeId: endpoint.agentSwipeId,
-    );
-    if (snapshot?.committed == true) {
-      throw StateError('The reconciliation endpoint is already committed');
-    }
-    final chain = await readLedgerRecoveryChain(
-      snapshots: snapshotRepo,
-      sessionId: sessionId,
-      transcript: session.messages,
-      endpoint: endpoint,
-    );
-    if (expectedChain != null && !_sameChain(chain, expectedChain)) {
-      return _abortedManualResult(endpoint, startedAt);
-    }
-    if (chain.isEmpty) {
-      return ManualStudioLedgerResult(
-        target: endpoint,
-        result: LedgerRunResult.historicalTurnUnavailable,
-        startedAtMs: startedAt,
-      );
-    }
-    String? prefixHash(List<ChatMessage> messages) {
-      final end = messages.indexWhere((message) => message.id == endpoint.id);
-      return end < 0
-          ? null
-          : computeLedgerReconciliationRangeHash(messages.take(end + 1));
-    }
+    final lastTargetId = expectedChain.last.id;
+    List<ChatMessage> prefixBeforeLastTarget(List<ChatMessage> transcript) =>
+        transcript.takeWhile((message) => message.id != lastTargetId).toList();
+    final initialPrefix = prefixBeforeLastTarget(session.messages);
 
-    final expectedPrefixHash = prefixHash(session.messages);
-    if (expectedPrefixHash == null) {
-      return _abortedManualResult(endpoint, startedAt);
-    }
+    Future<bool> isRecoveryCurrent(int index) =>
+        snapshotRepo.db.transaction(() async {
+          final (:audit, :messages) = await reconciliationRunRepo
+              .readSessionAuditWithTranscript(sessionId);
+          final transcript = [
+            for (final message in messages)
+              ChatMessage.fromJson(message as Map<String, dynamic>),
+          ];
+          final remaining = planUnreconciledLedgerRecovery(
+            audit: audit,
+            checkpoint: await reconciliationCheckpointRepo.get(sessionId),
+            transcript: transcript,
+            snapshots: await snapshotRepo.readAnchorCommitStates(sessionId),
+          );
+          return _sameChain(remaining, expectedChain.sublist(index)) &&
+              listEquals(initialPrefix, prefixBeforeLastTarget(transcript));
+        });
 
-    Future<bool> isRecoveryCurrent(int index) async {
-      final (current, headId) = await _readRecoveryPlan(sessionId);
-      if (current == null ||
-          headId != priorHeadId ||
-          current.rangeHash != plan.rangeHash ||
-          !_sameSelection(current.endMessage, endpoint)) {
-        return false;
-      }
-      final latest = await chatRepo.getById(sessionId);
-      if (latest == null ||
-          prefixHash(latest.messages) != expectedPrefixHash ||
-          (latest.messages.lastOrNull?.id == endpoint.id) !=
-              (session.messages.lastOrNull?.id == endpoint.id)) {
-        return false;
-      }
-      final remaining = await readLedgerRecoveryChain(
-        snapshots: snapshotRepo,
-        sessionId: sessionId,
-        transcript: latest.messages,
-        endpoint: endpoint,
-      );
-      return _sameChain(remaining, chain.sublist(index));
+    if (!await isRecoveryCurrent(0)) {
+      return _abortedManualResult(expectedChain.first, startedAt);
     }
-
-    final turnConfig = await _loadTurnConfig(
-      sessionId,
-      pipeline: pipeline,
-      activeApiConfig: activeApiConfig,
-    );
+    final turnConfig = await _resolveTurnConfig(sessionId);
     _requireLedgerEnabled(turnConfig);
     final config = turnConfig.resolveLedgerConfig(
-      errorLabel: 'ledger-reconciliation-endpoint-recovery',
+      errorLabel: 'ledger-gap-recovery',
     );
-    for (final (index, target) in chain.indexed) {
-      final historical = session.messages.lastOrNull?.id != target.id;
-      final prefix = session.messages.takeWhile((item) => item.id != target.id);
-      final messages = [...prefix, target];
+    for (final (index, target) in expectedChain.indexed) {
+      final messages = [
+        ...session.messages.takeWhile((message) => message.id != target.id),
+        target,
+      ];
       final macroCtx = await _macroContext(
         sessionId,
         session.characterId,
@@ -472,7 +425,6 @@ class ManualStudioLedgerService {
       if (!await isRecoveryCurrent(index)) {
         return _abortedManualResult(target, startedAt);
       }
-      final ownsTarget = _targetOwnershipGuard(sessionId, target);
       final result = await _runTarget(
         sessionId: sessionId,
         messages: messages,
@@ -480,16 +432,10 @@ class ManualStudioLedgerService {
         turnConfig: turnConfig,
         config: config,
         macroCtx: macroCtx,
-        isStillCurrent: historical
-            ? ownsTarget
-            : () async => await ownsTarget() && await isRecoveryCurrent(index),
-        historicalRecoveryGuard: historical
-            ? () => isRecoveryCurrent(index)
-            : null,
+        isStillCurrent: _targetOwnershipGuard(sessionId, target),
+        historicalRecoveryGuard: () => isRecoveryCurrent(index),
       );
-      // Leave successfully recovered snapshots in place if a later call fails.
-      // Reconciliation remains a separate action after the endpoint is ready.
-      if (result.status != 'ok' || index == chain.length - 1) {
+      if (result.status != 'ok' || index == expectedChain.length - 1) {
         return ManualStudioLedgerResult(
           target: target,
           result: result,
@@ -505,25 +451,6 @@ class ManualStudioLedgerService {
       current.indexed.every(
         (item) => _sameSelection(item.$2, expected[item.$1]),
       );
-
-  Future<(LedgerReconciliationPlan?, String?)> _readRecoveryPlan(
-    String sessionId,
-  ) async {
-    final (:audit, :messages) = await reconciliationRunRepo
-        .readSessionAuditWithTranscript(sessionId);
-    if (audit.integrity is! ReconciliationRunValid) return (null, null);
-    final head = audit.logical.lastOrNull;
-    final checkpoint = await reconciliationCheckpointRepo.get(sessionId);
-    final plan = _planDue(
-      [
-        for (final message in messages)
-          ChatMessage.fromJson(message as Map<String, dynamic>),
-      ],
-      checkpoint: checkpoint,
-      previousEndMessageId: head?.endMessageId,
-    );
-    return (plan, head?.id);
-  }
 
   Future<ManualStudioLedgerResult> reconcile(String sessionId) =>
       _withSessionMutation(sessionId, () async {

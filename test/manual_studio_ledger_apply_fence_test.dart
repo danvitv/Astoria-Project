@@ -166,8 +166,9 @@ void main() {
           sessionId: 'session',
           expectedRunId: expectedRunId,
         ),
-        _Operation.recoverMissing => service.rerunMissingForReconciliation(
+        _Operation.recoverMissing => service.recoverUnreconciledLedger(
           'session',
+          expectedChain: [endpoint],
         ),
       };
 

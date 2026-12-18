@@ -156,8 +156,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
   }
 
   Future<void> _rerunLedger({
-    ChatMessage? missingTarget,
-    List<ChatMessage>? missingChain,
+    required List<ChatMessage> missingChain,
     Map<String, int>? messageOrdinals,
   }) async {
     if (_runningLedger || _runningReconciliation || _regenerating) return;
@@ -171,10 +170,9 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     }
     try {
       final ManualStudioLedgerResult outcome;
-      if (missingTarget != null) {
-        outcome = await service.rerunMissingForReconciliation(
+      if (missingChain.isNotEmpty) {
+        outcome = await service.recoverUnreconciledLedger(
           sessionId,
-          expectedEndpoint: missingTarget,
           expectedChain: missingChain,
         );
       } else {
@@ -184,7 +182,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
       }
       if (!mounted || widget.sessionId != sessionId) return;
       final result = outcome.result;
-      final success = missingTarget == null
+      final success = missingChain.isEmpty
           ? 'agent_ops_ledger_rerun_completed'.tr(
               namedArgs: {'count': '${result.opsApplied}'},
             )
@@ -193,7 +191,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         context,
         result.status == 'ok'
             ? success
-            : missingTarget != null
+            : missingChain.isNotEmpty
             ? 'agent_ops_missing_ledger_recovery_failed'.tr(
                 namedArgs: {
                   'message': '${messageOrdinals?[outcome.target.id] ?? '?'}',
@@ -215,7 +213,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
           isError: true,
           position: ToastPosition.top,
         );
-        if (missingTarget != null) await _refresh();
+        if (missingChain.isNotEmpty) await _refresh();
       }
     } finally {
       await jobs.finishWithForeground(key);
@@ -464,7 +462,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                             ? null
                                             : 1,
                                         label:
-                                            (missingTarget == null
+                                            (missingChain.isEmpty
                                                     ? 'agent_ops_rerun_ledger'
                                                     : missingChain.length > 1
                                                     ? 'agent_ops_run_missing_ledger_chain'
@@ -473,13 +471,13 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                         busy: _runningLedger,
                                         onTap:
                                             busy ||
-                                                (missingTarget != null &&
+                                                (missingChain.isNotEmpty &&
                                                     (!data.chainIsValid ||
-                                                        !evidenceIsValid ||
-                                                        missingChain.isEmpty))
+                                                        !evidenceIsValid)) ||
+                                                (missingTarget != null &&
+                                                    missingChain.isEmpty)
                                             ? null
                                             : () => _rerunLedger(
-                                                missingTarget: missingTarget,
                                                 missingChain: missingChain,
                                                 messageOrdinals:
                                                     evidence.messageOrdinals,

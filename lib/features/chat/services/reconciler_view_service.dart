@@ -186,64 +186,61 @@ class ReconcilerViewService {
   Future<ReconciliationEffectDetail?> effectDetail(ReconcilerDetailKey key) =>
       _runRepo.readEffectDetail(key.sessionId, key.id);
 
-  Future<ReconcilerEvidenceView> loadEvidence(String sessionId) async {
-    final (:audit, :messages) = await _runRepo.readSessionAuditWithTranscript(
-      sessionId,
-    );
-    final checkpoint = await _checkpointRepo.get(sessionId);
-    final transcript = [
-      for (final message in messages)
-        ChatMessage.fromJson(message as Map<String, dynamic>),
-    ];
-    final head = audit.logical.lastOrNull;
-    final hasEffect =
-        head != null && await _runRepo.hasEffect(sessionId, head.id);
-    final endpoint = _nextEndpoint(
-      transcript,
-      checkpoint: checkpoint,
-      previousEndMessageId: head?.endMessageId,
-    );
-    final endpointSnapshot = endpoint == null
-        ? null
-        : await _snapshotRepo.getByAnchor(
-            sessionId: sessionId,
-            messageId: endpoint.id,
-            swipeId: endpoint.swipeId,
-            agentSwipeId: endpoint.agentSwipeId,
-          );
-    return ReconcilerEvidenceView(
-      integrity: audit.integrity,
-      logicalIds: {for (final row in audit.logical) row.id},
-      messageOrdinals: {
-        for (final entry in transcript.indexed) entry.$2.id: entry.$1 + 1,
-      },
-      missingLedgerTarget: endpointSnapshot?.committed == true
-          ? null
-          : endpoint,
-      reconciliationDue: endpoint != null,
-      missingLedgerChain:
-          endpoint == null || endpointSnapshot?.committed == true
-          ? const []
-          : await readLedgerRecoveryChain(
-              snapshots: _snapshotRepo,
-              sessionId: sessionId,
-              transcript: transcript,
-              endpoint: endpoint,
-            ),
-      regenerationTarget: !hasEffect
-          ? null
-          : (
-              id: head.id,
-              ordinal: head.ordinal,
-              createdAt: head.createdAt,
-              anchorsJson: head.anchorsJson,
-              opsAppliedJson: head.opsAppliedJson,
-              rangeHash: head.rangeHash,
-              chainHash: head.chainHash,
-              invalidationReason: null,
-            ),
-    );
-  }
+  Future<ReconcilerEvidenceView> loadEvidence(String sessionId) =>
+      _snapshotRepo.db.transaction(() async {
+        final (:audit, :messages) = await _runRepo
+            .readSessionAuditWithTranscript(sessionId);
+        final checkpoint = await _checkpointRepo.get(sessionId);
+        final transcript = [
+          for (final message in messages)
+            ChatMessage.fromJson(message as Map<String, dynamic>),
+        ];
+        final head = audit.logical.lastOrNull;
+        final hasEffect =
+            head != null && await _runRepo.hasEffect(sessionId, head.id);
+        final endpoint = _nextEndpoint(
+          transcript,
+          checkpoint: checkpoint,
+          previousEndMessageId: head?.endMessageId,
+        );
+        final endpointSnapshot = endpoint == null
+            ? null
+            : await _snapshotRepo.getByAnchor(
+                sessionId: sessionId,
+                messageId: endpoint.id,
+                swipeId: endpoint.swipeId,
+                agentSwipeId: endpoint.agentSwipeId,
+              );
+        return ReconcilerEvidenceView(
+          integrity: audit.integrity,
+          logicalIds: {for (final row in audit.logical) row.id},
+          messageOrdinals: {
+            for (final entry in transcript.indexed) entry.$2.id: entry.$1 + 1,
+          },
+          missingLedgerTarget: endpointSnapshot?.committed == true
+              ? null
+              : endpoint,
+          reconciliationDue: endpoint != null,
+          missingLedgerChain: planUnreconciledLedgerRecovery(
+            audit: audit,
+            checkpoint: checkpoint,
+            transcript: transcript,
+            snapshots: await _snapshotRepo.readAnchorCommitStates(sessionId),
+          ),
+          regenerationTarget: !hasEffect
+              ? null
+              : (
+                  id: head.id,
+                  ordinal: head.ordinal,
+                  createdAt: head.createdAt,
+                  anchorsJson: head.anchorsJson,
+                  opsAppliedJson: head.opsAppliedJson,
+                  rangeHash: head.rangeHash,
+                  chainHash: head.chainHash,
+                  invalidationReason: null,
+                ),
+        );
+      });
 
   ChatMessage? _nextEndpoint(
     List<ChatMessage> messages, {

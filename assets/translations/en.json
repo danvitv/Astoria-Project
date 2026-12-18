@@ -3097,7 +3097,7 @@
   "agent_ops_missing_ledger_no_basis": "There is no verified snapshot to recover these missing turns from.",
   "agent_ops_historical_ledger_gap": "Reconciliation needs a Ledger snapshot for the selected reply at message {message}.",
   "agent_ops_missing_ledger_blocks_reconciliation": "Run the missing Ledger before starting reconciliation.",
-  "agent_ops_missing_ledger_recovery_completed": "Ledger snapshot saved. Reconciliation is ready to run.",
+  "agent_ops_missing_ledger_recovery_completed": "Missing Ledger snapshots restored.",
   "agent_ops_missing_ledger_recovery_failed": "Could not recover Ledger for message #{message}: {error}",
   "agent_ops_missing_ledger_recovery_started": "A missing Ledger was found. Running it instead of the latest turn.",
   "agent_ops_commits": "Commits",

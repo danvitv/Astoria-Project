@@ -256,25 +256,26 @@ void main() {
   });
 
   test(
-    'missing Ledger recovery repairs only the historical due endpoint',
+    'missing Ledger recovery repairs a historical gap even with a ready endpoint',
     () async {
       final messages = reconciliationMessages();
       await putSession('session', messages: messages);
-      final endpoint = messages[10];
-      await commit('session', messages[8], 1);
+      final gap = messages[8];
+      await commit('session', messages[6], 1);
+      await commit('session', messages[10], 2);
       ledger.commitRecoveredSnapshot = (target) => commit('session', target, 1);
       final service = createService();
 
-      final outcome = await service.rerunMissingForReconciliation(
+      final outcome = await service.recoverUnreconciledLedger(
         'session',
-        expectedEndpoint: endpoint,
+        expectedChain: [gap],
       );
 
-      expect(outcome.target.id, 'a6');
+      expect(outcome.target.id, 'a5');
       expect(outcome.result.status, 'ok');
       expect(ledger.runCalls, 1);
       expect(ledger.lastUsedHistoricalRecovery, isTrue);
-      expect(ledger.lastTarget?.id, 'a6');
+      expect(ledger.lastTarget?.id, 'a5');
       expect(ledger.lastRecentHistory, isNot(contains('User: User 7')));
       expect(ledger.reconcileCalls, 0);
       expect(ledger.replaceCalls, 0);
@@ -300,7 +301,10 @@ void main() {
       final gate = Completer<void>();
       ledger.beforeRunComplete = () => gate.future;
       ledger.commitRecoveredSnapshot = (target) => commit('session', target, 1);
-      final result = createService().rerunMissingForReconciliation('session');
+      final result = createService().recoverUnreconciledLedger(
+        'session',
+        expectedChain: [messages[10]],
+      );
       await ledger.runStarted.future;
       final changed = [...messages];
       changed[3] = changed[3].copyWith(content: 'Changed inside the range');
@@ -335,19 +339,57 @@ void main() {
       ledger.failTarget = 'a5';
       final service = createService();
 
-      final failed = await service.rerunMissingForReconciliation('session');
+      final chain = messages
+          .where((m) => ['a4', 'a5', 'a6'].contains(m.id))
+          .toList();
+      final failed = await service.recoverUnreconciledLedger(
+        'session',
+        expectedChain: chain,
+      );
       expect(failed.target.id, 'a5');
       expect(failed.result.status, 'error');
       expect(ledger.runTargets, ['a4', 'a5']);
 
       ledger.failTarget = null;
-      final resumed = await service.rerunMissingForReconciliation('session');
+      final resumed = await service.recoverUnreconciledLedger(
+        'session',
+        expectedChain: chain.skip(1).toList(),
+      );
       expect(resumed.target.id, 'a6');
       expect(resumed.result.status, 'ok');
       expect(ledger.runTargets, ['a4', 'a5', 'a5', 'a6']);
       expect(ledger.reconcileCalls, 0);
     },
   );
+
+  test('historical Ledger recovery cannot write inside a checkpoint', () async {
+    final messages = reconciliationMessages();
+    await putSession('session', messages: messages);
+    final base = messages[6];
+    final protected = messages[8];
+    await commit('session', base, 1);
+    await reconciliationCheckpointRepo.upsert(
+      LedgerReconciliationCheckpoint(
+        sessionId: 'session',
+        startMessageId: base.id,
+        endMessageId: protected.id,
+        endSwipeId: protected.swipeId,
+        endAgentSwipeId: protected.agentSwipeId,
+        messageIds: messages
+            .sublist(6, 9)
+            .map((message) => message.id)
+            .toList(),
+        rangeHash: computeLedgerReconciliationRangeHash(messages.sublist(6, 9)),
+      ),
+    );
+
+    final result = await createService().recoverUnreconciledLedger(
+      'session',
+      expectedChain: [protected, messages[10]],
+    );
+    expect(result.result, LedgerRunResult.aborted);
+    expect(ledger.runCalls, 0);
+  });
 
   test('disabled Ledger preset blocks manual reconciliation', () async {
     final messages = reconciliationMessages();
