@@ -652,6 +652,7 @@ class PromptPayloadBuilder {
                 chunkIndex: m.chunkIndex,
                 score: m.score,
                 rawText: m.rawText,
+                rankingInputPosition: m.rankingInputPosition,
                 ledgerRange: sourceClocks.rangeFor(m.messageIds),
               ),
             )

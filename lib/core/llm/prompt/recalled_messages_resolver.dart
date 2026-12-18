@@ -57,12 +57,15 @@ final class RecalledMessagesResolver {
       if (ordinal >= ceiling && (cost == null || selected.length > ceiling)) {
         return;
       }
+      final rankingInputPosition = chunks[ordinal].rankingInputPosition;
       fragmentFacts[ordinal] = {
         'candidatePosition': ordinal + 1,
         'packingDecision': decision,
         if (cost != null) ...{
           'packedPosition': selected.length,
           'estimatedBlockUnits': cost,
+          RecordedRecallFragmentDecisions.retrievalPositionField:
+              ?rankingInputPosition,
         },
       };
     }

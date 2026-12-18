@@ -7,6 +7,9 @@ class RecalledMessageChunk {
   final double? score;
   final String? rawText;
 
+  /// Request-local position in the sampled retrieval input, not a source ID.
+  final int? rankingInputPosition;
+
   const RecalledMessageChunk({
     required this.text,
     this.messageIds = const [],
@@ -15,6 +18,7 @@ class RecalledMessageChunk {
     this.chunkIndex = 0,
     this.score,
     this.rawText,
+    this.rankingInputPosition,
   });
 
   Map<String, dynamic> toJson() => {
@@ -25,6 +29,7 @@ class RecalledMessageChunk {
     'chunkIndex': chunkIndex,
     if (score != null) 'score': score,
     if (rawText != null) 'rawText': rawText,
+    'rankingInputPosition': ?rankingInputPosition,
   };
 
   factory RecalledMessageChunk.fromJson(Map<String, dynamic> json) =>
@@ -36,5 +41,6 @@ class RecalledMessageChunk {
         chunkIndex: json['chunkIndex'] as int? ?? 0,
         score: (json['score'] as num?)?.toDouble(),
         rawText: json['rawText'] as String?,
+        rankingInputPosition: json['rankingInputPosition'] as int?,
       );
 }

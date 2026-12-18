@@ -638,13 +638,15 @@ extension _NavApplication on SupportSourceNavigationRepo {
         'providerReceipt': 'not_attested',
       };
       final encoded = jsonEncode(summary);
-      if (_projectionPolicy!.redactText(encoded) == encoded) {
+      final canEmitSummary = _projectionPolicy!.redactText(encoded) == encoded;
+      if (canEmitSummary) {
         emit(summary, 'recordedRawRecall');
         if (text != null) emit(text, 'capturedRawRecallText');
       }
       final fragments = RecordedRecallFragmentDecisions.project(
         packing,
         capturedBlockIsExact:
+            canEmitSummary &&
             text != null &&
             text == raw &&
             packing['requestMessageIndex'] == row['_captureExactRecallIndex'],

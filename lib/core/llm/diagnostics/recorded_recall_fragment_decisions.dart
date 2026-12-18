@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../message_recall_decisions.dart';
 import 'recorded_recall_facts.dart';
 
 /// Bounded, text-free observations of the pool actually given to the packer.
@@ -9,6 +10,7 @@ import 'recorded_recall_facts.dart';
 abstract final class RecordedRecallFragmentDecisions {
   static const maxFragments = 24;
   static const captureDigestField = 'captureBlockDigest';
+  static const retrievalPositionField = 'retrievalCandidatePosition';
   static final _digestPattern = RegExp(r'^[a-f0-9]{64}$');
 
   /// Local-only binding between recorded UTF-16 ranges and opted-in text.
@@ -90,7 +92,7 @@ abstract final class RecordedRecallFragmentDecisions {
         final units = row['estimatedBlockUnits'];
         final start = row['blockStart'];
         final end = row['blockEnd'];
-        if (row.length != 6 ||
+        if (row.length != (row.containsKey(retrievalPositionField) ? 7 : 6) ||
             position is! int ||
             position < 1 ||
             position > packedCount ||
@@ -115,7 +117,17 @@ abstract final class RecordedRecallFragmentDecisions {
               (packedCount != topK || estimate < budget))) {
         return null;
       }
-      clean.add(Map.unmodifiable(row));
+      final retrievalPosition = row[retrievalPositionField];
+      clean.add(
+        Map.unmodifiable({
+          for (final entry in row.entries)
+            if (entry.key != retrievalPositionField) entry.key: entry.value,
+          if (retrievalPosition is int &&
+              retrievalPosition >= 1 &&
+              retrievalPosition <= RecallRetrievalDecisions.maxCandidates)
+            retrievalPositionField: retrievalPosition,
+        }),
+      );
     }
     if (seenPositions.length !=
         (packedCount > maxFragments ? maxFragments : packedCount)) {
@@ -162,6 +174,17 @@ abstract final class RecordedRecallFragmentDecisions {
               row['blockEnd'] == null ||
               (row['blockEnd'] as int) <= capturedText.length,
         );
+    // The packer carried the retrieval ordinal with the actual chunk. Check
+    // it agrees with the independently recorded final ranking, never infer a
+    // link for older records from the two position sequences alone.
+    final retrieval = packing['retrievalDecisions'];
+    final byRank = <Object?, Object?>{
+      if (canPosition && retrieval is Map<String, Object?>)
+        for (final row
+            in (retrieval['candidates'] as List).cast<Map<String, Object?>>())
+          if (row['rankedPosition'] != null)
+            row['rankedPosition']: row['candidatePosition'],
+    };
     return Map.unmodifiable({
       for (final entry in details.entries)
         if (entry.key != captureDigestField) entry.key: entry.value,
@@ -182,6 +205,10 @@ abstract final class RecordedRecallFragmentDecisions {
               if (canPosition) ...{
                 'captureStart': row['blockStart'],
                 'captureEnd': row['blockEnd'],
+                if (row[retrievalPositionField] != null &&
+                    byRank[row['candidatePosition']] ==
+                        row[retrievalPositionField])
+                  retrievalPositionField: row[retrievalPositionField],
               },
             },
           }),
