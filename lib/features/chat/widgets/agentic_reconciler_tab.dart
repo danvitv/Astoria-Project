@@ -26,12 +26,10 @@ class AgenticReconcilerTab extends ConsumerStatefulWidget {
     super.key,
     required this.sessionId,
     this.characterId,
-    this.onShowSnapshot,
   });
 
   final String sessionId;
   final String? characterId;
-  final ValueChanged<ChatMessage>? onShowSnapshot;
 
   @override
   ConsumerState<AgenticReconcilerTab> createState() =>
@@ -452,19 +450,6 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                                 '${evidence?.messageOrdinals[missingTarget.id] ?? '?'}',
                                           },
                                         ),
-                                      ),
-                                    if (evidenceIsValid &&
-                                        evidence?.readyLedgerEndpoint != null &&
-                                        widget.onShowSnapshot != null)
-                                      GlazeActionButton(
-                                        icon: Icons.history_edu_outlined,
-                                        label: 'agent_ops_show_ledger_snapshots'
-                                            .tr(),
-                                        onTap: busy
-                                            ? null
-                                            : () => widget.onShowSnapshot!(
-                                                evidence!.readyLedgerEndpoint!,
-                                              ),
                                       ),
                                     if (missingTarget != null &&
                                         missingChain.isEmpty)

@@ -15,16 +15,9 @@ import 'agentic_operations_log_dialog.dart' show AgenticSessionScope;
 import 'manual_ledger_clock_sheet.dart';
 
 class AgenticSnapshotsTab extends ConsumerStatefulWidget {
-  const AgenticSnapshotsTab({
-    super.key,
-    this.active = true,
-    this.focus,
-    this.onClearFocus,
-  });
+  const AgenticSnapshotsTab({super.key, this.active = true});
 
   final bool active;
-  final TrackerSnapshotAnchor? focus;
-  final VoidCallback? onClearFocus;
 
   @override
   ConsumerState<AgenticSnapshotsTab> createState() =>
@@ -42,7 +35,6 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
   bool _retryKeepWindow = false;
   bool _restarted = false;
   int _remaining = 0;
-  int _skippedNewer = 0;
 
   @override
   void didChangeDependencies() {
@@ -59,7 +51,6 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
     _failed = false;
     _restarted = false;
     _remaining = 0;
-    _skippedNewer = 0;
     final pager = _pager;
     _changes = pager?.changes.listen((_) {
       if (!mounted || !identical(pager, _pager)) return;
@@ -72,8 +63,7 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
   @override
   void didUpdateWidget(covariant AgenticSnapshotsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.focus != widget.focus) _refreshPending = true;
-    _flushPendingRefresh();
+    if (!oldWidget.active && widget.active) _flushPendingRefresh();
   }
 
   void _flushPendingRefresh() {
@@ -96,24 +86,16 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
       _failed = false;
     });
     try {
-      final focus = widget.focus;
       final page = await pager.next(
         refresh: refresh,
         visibleCount: keepWindow ? _snapshots.length : 0,
-        startAt: refresh ? focus : null,
       );
       if (!mounted || !identical(pager, _pager)) return;
-      if (widget.focus != focus) return;
-      if (!refresh && page.restarted && focus != null) {
-        _refreshPending = true;
-        return;
-      }
       setState(() {
         _snapshots = refresh || page.restarted
             ? page.items
             : [..._snapshots, ...page.items];
         _remaining = page.remaining;
-        if (refresh || page.restarted) _skippedNewer = page.skippedNewer;
         _restarted = page.restarted;
       });
     } catch (_) {
@@ -167,10 +149,7 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
               children: [
                 Text(
                   'agent_ops_snapshot_count'.tr(
-                    namedArgs: {
-                      'count':
-                          '${snapshots.length + _remaining + _skippedNewer}',
-                    },
+                    namedArgs: {'count': '${snapshots.length + _remaining}'},
                   ),
                   style: TextStyle(
                     color: context.cs.onSurfaceVariant,
@@ -193,11 +172,6 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
             ),
           ),
         if (_restarted) Text('agent_ops_snapshot_restarted'.tr()),
-        if (widget.focus != null)
-          TextButton(
-            onPressed: widget.onClearFocus,
-            child: Text('agent_ops_snapshot_show_all'.tr()),
-          ),
         if (_failed)
           TextButton(
             onPressed: () =>
@@ -220,7 +194,6 @@ class _AgenticSnapshotsTabState extends ConsumerState<AgenticSnapshotsTab> {
                   ),
                 )
               : ListView.separated(
-                  key: ValueKey(widget.focus),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 4,

@@ -3101,8 +3101,6 @@
   "agent_ops_tab_collector": "Collector",
   "agent_ops_tab_card_rewriter": "Card Rewriter",
   "agent_ops_tab_snapshots": "Снимки",
-  "agent_ops_show_ledger_snapshots": "Показать снимки Ledger",
-  "agent_ops_snapshot_show_all": "Показать все снимки",
   "agent_ops_reconciliation_completed": "Сверка Ledger завершена: операций — {count}.",
   "agent_ops_reconciliation_failed": "Не удалось выполнить сверку Ledger: {error}",
   "agent_ops_ledger_rerun_completed": "Повторный запуск Studio Ledger завершён: операций — {count}.",

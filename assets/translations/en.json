@@ -3071,8 +3071,6 @@
   "agent_ops_tab_collector": "Collector",
   "agent_ops_tab_card_rewriter": "Card Rewriter",
   "agent_ops_tab_snapshots": "Snapshots",
-  "agent_ops_show_ledger_snapshots": "Show Ledger snapshots",
-  "agent_ops_snapshot_show_all": "Show all snapshots",
   "agent_ops_reconciliation_completed": "Ledger reconciliation completed: {count} ops.",
   "agent_ops_reconciliation_failed": "Ledger reconciliation failed: {error}",
   "agent_ops_ledger_rerun_completed": "Studio Ledger rerun completed: {count} ops.",

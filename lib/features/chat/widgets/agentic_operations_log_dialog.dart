@@ -4,7 +4,6 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/db/repositories/tracker_snapshot_repo.dart';
 import '../../../shared/widgets/glaze_tab_bar.dart';
 import '../../../shared/widgets/sheet_view.dart';
 import '../../../shared/widgets/swipe_tab_switcher.dart';
@@ -62,7 +61,6 @@ class _AgenticOperationsLogDialogState
   late final Set<int> _visited = {_activeIndex};
 
   static const _tabCount = 4;
-  ({String sessionId, TrackerSnapshotAnchor anchor})? _snapshotFocus;
 
   static int _openingTab(int stored) =>
       stored < 0 || stored >= _tabCount ? 0 : stored;
@@ -91,17 +89,6 @@ class _AgenticOperationsLogDialogState
                 ? AgenticReconcilerTab(
                     sessionId: sessionId,
                     characterId: widget.characterId,
-                    onShowSnapshot: (message) {
-                      _snapshotFocus = (
-                        sessionId: sessionId,
-                        anchor: (
-                          message.id,
-                          message.swipeId,
-                          message.agentSwipeId,
-                        ),
-                      );
-                      _selectTab(3);
-                    },
                   )
                 : const SizedBox.shrink(),
             _visited.contains(1)
@@ -121,13 +108,7 @@ class _AgenticOperationsLogDialogState
                         )
                 : const SizedBox.shrink(),
             _visited.contains(3)
-                ? AgenticSnapshotsTab(
-                    active: _activeIndex == 3,
-                    focus: _snapshotFocus?.sessionId == sessionId
-                        ? _snapshotFocus?.anchor
-                        : null,
-                    onClearFocus: () => setState(() => _snapshotFocus = null),
-                  )
+                ? AgenticSnapshotsTab(active: _activeIndex == 3)
                 : const SizedBox.shrink(),
           ];
 
