@@ -254,6 +254,18 @@ void main() {
       final execute = Completer<LedgerRunResult>();
       executor.action = () => execute.future;
 
+      final predecessor = messages[8];
+      await snapshotRepo.upsert(
+        TrackerSnapshot(
+          sessionId: 'session',
+          messageId: predecessor.id,
+          swipeId: predecessor.swipeId,
+          agentSwipeId: predecessor.agentSwipeId,
+          trackers: const [],
+          committed: true,
+          createdAt: 1,
+        ),
+      );
       final future = invoke(_Operation.recoverMissing);
       expect(gate.tryApply('session'), isNull);
       await readStarted.future;

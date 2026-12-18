@@ -10,6 +10,7 @@ import '../../../core/db/repositories/tracker_snapshot_repo.dart';
 import '../../../core/llm/studio_ledger_reconciliation.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/state/db_provider.dart';
+import 'ledger_recovery_chain.dart';
 
 export '../../../core/db/repositories/ledger_debug_run_repo.dart'
     show LedgerDebugSummary;
@@ -112,7 +113,7 @@ final class ReconcilerEvidenceView {
     required this.missingLedgerTarget,
     required this.regenerationTarget,
     this.reconciliationDue = false,
-    this.canRecoverMissingLedger = true,
+    this.missingLedgerChain = const [],
   });
 
   final ReconciliationRunIntegrity integrity;
@@ -121,7 +122,7 @@ final class ReconcilerEvidenceView {
   final ChatMessage? missingLedgerTarget;
   final ReconciliationCommitSummary? regenerationTarget;
   final bool reconciliationDue;
-  final bool canRecoverMissingLedger;
+  final List<ChatMessage> missingLedgerChain;
 }
 
 class ReconcilerViewService {
@@ -220,8 +221,15 @@ class ReconcilerViewService {
           ? null
           : endpoint,
       reconciliationDue: endpoint != null,
-      canRecoverMissingLedger:
-          endpointSnapshot == null || endpoint?.id == transcript.lastOrNull?.id,
+      missingLedgerChain:
+          endpoint == null || endpointSnapshot?.committed == true
+          ? const []
+          : await readLedgerRecoveryChain(
+              snapshots: _snapshotRepo,
+              sessionId: sessionId,
+              transcript: transcript,
+              endpoint: endpoint,
+            ),
       regenerationTarget: !hasEffect
           ? null
           : (

@@ -101,7 +101,8 @@ class TrackerSnapshotRepo {
       if (message.role != 'assistant' ||
           message.isHidden ||
           message.isError ||
-          message.isTyping) {
+          message.isTyping ||
+          message.content.trim().isEmpty) {
         continue;
       }
       final row = byMessage[message.id];

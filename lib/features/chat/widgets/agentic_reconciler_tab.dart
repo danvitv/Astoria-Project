@@ -155,7 +155,11 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
     }
   }
 
-  Future<void> _rerunLedger({ChatMessage? missingTarget}) async {
+  Future<void> _rerunLedger({
+    ChatMessage? missingTarget,
+    List<ChatMessage>? missingChain,
+    Map<String, int>? messageOrdinals,
+  }) async {
     if (_runningLedger || _runningReconciliation || _regenerating) return;
     final jobs = _jobs;
     final sessionId = widget.sessionId;
@@ -171,6 +175,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         outcome = await service.rerunMissingForReconciliation(
           sessionId,
           expectedEndpoint: missingTarget,
+          expectedChain: missingChain,
         );
       } else {
         final target = await _latestAssistant(chatRepo, sessionId);
@@ -188,6 +193,13 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         context,
         result.status == 'ok'
             ? success
+            : missingTarget != null
+            ? 'agent_ops_missing_ledger_recovery_failed'.tr(
+                namedArgs: {
+                  'message': '${messageOrdinals?[outcome.target.id] ?? '?'}',
+                  'error': result.error ?? result.status,
+                },
+              )
             : 'agent_ops_ledger_rerun_failed'.tr(
                 namedArgs: {'error': result.error ?? result.status},
               ),
@@ -330,6 +342,7 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
         ? null
         : evidenceState.asData?.value;
     final missingTarget = evidence?.missingLedgerTarget;
+    final missingChain = evidence?.missingLedgerChain ?? const <ChatMessage>[];
     final evidenceIsValid = evidence?.integrity is ReconciliationRunValid;
     final checking = snapshot.isLoading || evidenceState.isLoading;
     final service = ref.watch(reconcilerViewServiceProvider);
@@ -438,12 +451,23 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                           },
                                         ),
                                       ),
+                                    if (missingTarget != null &&
+                                        missingChain.isEmpty)
+                                      Text(
+                                        'agent_ops_missing_ledger_no_basis'
+                                            .tr(),
+                                      ),
                                     if (evidence != null)
                                       GlazeActionButton(
                                         icon: Icons.replay_outlined,
+                                        maxLabelLines: missingChain.length > 1
+                                            ? null
+                                            : 1,
                                         label:
                                             (missingTarget == null
                                                     ? 'agent_ops_rerun_ledger'
+                                                    : missingChain.length > 1
+                                                    ? 'agent_ops_run_missing_ledger_chain'
                                                     : 'agent_ops_run_missing_ledger')
                                                 .tr(),
                                         busy: _runningLedger,
@@ -452,11 +476,13 @@ class _AgenticReconcilerTabState extends ConsumerState<AgenticReconcilerTab> {
                                                 (missingTarget != null &&
                                                     (!data.chainIsValid ||
                                                         !evidenceIsValid ||
-                                                        !evidence
-                                                            .canRecoverMissingLedger))
+                                                        missingChain.isEmpty))
                                             ? null
                                             : () => _rerunLedger(
                                                 missingTarget: missingTarget,
+                                                missingChain: missingChain,
+                                                messageOrdinals:
+                                                    evidence.messageOrdinals,
                                               ),
                                       ),
                                     if (evidence?.regenerationTarget

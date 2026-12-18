@@ -260,7 +260,8 @@ class LedgerTurnRunner {
                   message.role == 'assistant' &&
                   !message.isTyping &&
                   !message.isHidden &&
-                  !message.isError,
+                  !message.isError &&
+                  (!recoverEndpoint || message.content.trim().isNotEmpty),
             )
             .firstOrNull;
         if (previous == null) return !recoverEndpoint;

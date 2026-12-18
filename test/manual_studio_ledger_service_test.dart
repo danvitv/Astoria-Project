@@ -261,6 +261,7 @@ void main() {
       final messages = reconciliationMessages();
       await putSession('session', messages: messages);
       final endpoint = messages[10];
+      await commit('session', messages[8], 1);
       ledger.commitRecoveredSnapshot = (target) => commit('session', target, 1);
       final service = createService();
 
@@ -295,6 +296,7 @@ void main() {
     () async {
       final messages = reconciliationMessages();
       await putSession('session', messages: messages);
+      await commit('session', messages[8], 1);
       final gate = Completer<void>();
       ledger.beforeRunComplete = () => gate.future;
       ledger.commitRecoveredSnapshot = (target) => commit('session', target, 1);
@@ -316,6 +318,34 @@ void main() {
         ),
         isNull,
       );
+    },
+  );
+
+  test(
+    'missing Ledger chain stops on failure and resumes at the first gap',
+    () async {
+      final messages = reconciliationMessages();
+      messages.insert(
+        6,
+        const ChatMessage(id: 'blank', role: 'assistant', content: '  '),
+      );
+      await putSession('session', messages: messages);
+      await commit('session', messages[4], 1);
+      ledger.commitRecoveredSnapshot = (target) => commit('session', target, 2);
+      ledger.failTarget = 'a5';
+      final service = createService();
+
+      final failed = await service.rerunMissingForReconciliation('session');
+      expect(failed.target.id, 'a5');
+      expect(failed.result.status, 'error');
+      expect(ledger.runTargets, ['a4', 'a5']);
+
+      ledger.failTarget = null;
+      final resumed = await service.rerunMissingForReconciliation('session');
+      expect(resumed.target.id, 'a6');
+      expect(resumed.result.status, 'ok');
+      expect(ledger.runTargets, ['a4', 'a5', 'a5', 'a6']);
+      expect(ledger.reconcileCalls, 0);
     },
   );
 
@@ -477,6 +507,8 @@ class _FakeLedgerExecutor implements StudioLedgerExecutor {
   ChatMessage? lastTarget;
   String? lastExpectedRunId;
   bool lastUsedHistoricalRecovery = false;
+  final runTargets = <String>[];
+  String? failTarget;
   Future<void> Function(ChatMessage)? commitRecoveredSnapshot;
   Future<void> Function()? beforeRunComplete;
   Future<void> Function()? beforeReconcileComplete;
@@ -497,6 +529,7 @@ class _FakeLedgerExecutor implements StudioLedgerExecutor {
     FutureOr<bool> Function()? historicalRecoveryGuard,
   }) async {
     runCalls++;
+    runTargets.add(target.id);
     lastTurnConfig = turnConfig;
     lastConfig = config;
     lastRecentHistory = recentHistoryText;
@@ -507,6 +540,7 @@ class _FakeLedgerExecutor implements StudioLedgerExecutor {
     if (!runStarted.isCompleted) runStarted.complete();
     await beforeRunComplete?.call();
     if (!await isStillCurrent()) return LedgerRunResult.aborted;
+    if (target.id == failTarget) return const LedgerRunResult(status: 'error');
     if (historicalRecoveryGuard != null) {
       if (!await historicalRecoveryGuard()) return LedgerRunResult.aborted;
       await commitRecoveredSnapshot?.call(target);

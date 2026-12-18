@@ -31,6 +31,7 @@ import '../../../core/utils/time_helpers.dart';
 import '../../settings/api_list_provider.dart';
 import '../chat_session_service.dart';
 import 'game_time_message_stamp.dart';
+import 'ledger_recovery_chain.dart';
 
 final manualStudioLedgerServiceProvider = Provider<ManualStudioLedgerService>((
   ref,
@@ -373,6 +374,7 @@ class ManualStudioLedgerService {
   Future<ManualStudioLedgerResult> rerunMissingForReconciliation(
     String sessionId, {
     ChatMessage? expectedEndpoint,
+    List<ChatMessage>? expectedChain,
   }) => _withSessionMutation(sessionId, () async {
     final pipeline = readPipelineSettings();
     final activeApiConfig = readActiveApiConfig();
@@ -383,7 +385,6 @@ class ManualStudioLedgerService {
       throw StateError('No batch of five committed Ledger ranges is due');
     }
     final endpoint = plan.endMessage;
-    final historical = session.messages.lastOrNull?.id != endpoint.id;
     final startedAt = DateTime.now().millisecondsSinceEpoch;
     if (expectedEndpoint != null &&
         !_sameSelection(endpoint, expectedEndpoint)) {
@@ -398,20 +399,56 @@ class ManualStudioLedgerService {
     if (snapshot?.committed == true) {
       throw StateError('The reconciliation endpoint is already committed');
     }
-    if (historical && snapshot != null) {
+    final chain = await readLedgerRecoveryChain(
+      snapshots: snapshotRepo,
+      sessionId: sessionId,
+      transcript: session.messages,
+      endpoint: endpoint,
+    );
+    if (expectedChain != null && !_sameChain(chain, expectedChain)) {
+      return _abortedManualResult(endpoint, startedAt);
+    }
+    if (chain.isEmpty) {
       return ManualStudioLedgerResult(
         target: endpoint,
         result: LedgerRunResult.historicalTurnUnavailable,
         startedAtMs: startedAt,
       );
     }
+    String? prefixHash(List<ChatMessage> messages) {
+      final end = messages.indexWhere((message) => message.id == endpoint.id);
+      return end < 0
+          ? null
+          : computeLedgerReconciliationRangeHash(messages.take(end + 1));
+    }
 
-    Future<bool> isDueRangeCurrent() async {
+    final expectedPrefixHash = prefixHash(session.messages);
+    if (expectedPrefixHash == null) {
+      return _abortedManualResult(endpoint, startedAt);
+    }
+
+    Future<bool> isRecoveryCurrent(int index) async {
       final (current, headId) = await _readRecoveryPlan(sessionId);
-      return current != null &&
-          headId == priorHeadId &&
-          current.rangeHash == plan.rangeHash &&
-          _sameSelection(current.endMessage, endpoint);
+      if (current == null ||
+          headId != priorHeadId ||
+          current.rangeHash != plan.rangeHash ||
+          !_sameSelection(current.endMessage, endpoint)) {
+        return false;
+      }
+      final latest = await chatRepo.getById(sessionId);
+      if (latest == null ||
+          prefixHash(latest.messages) != expectedPrefixHash ||
+          (latest.messages.lastOrNull?.id == endpoint.id) !=
+              (session.messages.lastOrNull?.id == endpoint.id)) {
+        return false;
+      }
+      final remaining = await readLedgerRecoveryChain(
+        snapshots: snapshotRepo,
+        sessionId: sessionId,
+        transcript: latest.messages,
+        endpoint: endpoint,
+      );
+      return _sameChain(remaining, chain.sublist(index));
     }
 
     final turnConfig = await _loadTurnConfig(
@@ -423,35 +460,51 @@ class ManualStudioLedgerService {
     final config = turnConfig.resolveLedgerConfig(
       errorLabel: 'ledger-reconciliation-endpoint-recovery',
     );
-    final macroCtx = await _macroContext(
-      sessionId,
-      session.characterId,
-      _personaName(plan.messages),
-    );
-    if (!await isDueRangeCurrent()) {
-      return _abortedManualResult(endpoint, startedAt);
+    for (final (index, target) in chain.indexed) {
+      final historical = session.messages.lastOrNull?.id != target.id;
+      final prefix = session.messages.takeWhile((item) => item.id != target.id);
+      final messages = [...prefix, target];
+      final macroCtx = await _macroContext(
+        sessionId,
+        session.characterId,
+        _personaName(messages),
+      );
+      if (!await isRecoveryCurrent(index)) {
+        return _abortedManualResult(target, startedAt);
+      }
+      final ownsTarget = _targetOwnershipGuard(sessionId, target);
+      final result = await _runTarget(
+        sessionId: sessionId,
+        messages: messages,
+        target: target,
+        turnConfig: turnConfig,
+        config: config,
+        macroCtx: macroCtx,
+        isStillCurrent: historical
+            ? ownsTarget
+            : () async => await ownsTarget() && await isRecoveryCurrent(index),
+        historicalRecoveryGuard: historical
+            ? () => isRecoveryCurrent(index)
+            : null,
+      );
+      // Leave successfully recovered snapshots in place if a later call fails.
+      // Reconciliation remains a separate action after the endpoint is ready.
+      if (result.status != 'ok' || index == chain.length - 1) {
+        return ManualStudioLedgerResult(
+          target: target,
+          result: result,
+          startedAtMs: startedAt,
+        );
+      }
     }
-    final ownsTarget = _targetOwnershipGuard(sessionId, endpoint);
-    final result = await _runTarget(
-      sessionId: sessionId,
-      messages: plan.messages,
-      target: endpoint,
-      turnConfig: turnConfig,
-      config: config,
-      macroCtx: macroCtx,
-      isStillCurrent: historical
-          ? ownsTarget
-          : () async => await ownsTarget() && await isDueRangeCurrent(),
-      historicalRecoveryGuard: historical ? isDueRangeCurrent : null,
-    );
-    // Recovery stops at the historical snapshot. The user can run the paid
-    // reconciliation separately, or let a later turn trigger it.
-    return ManualStudioLedgerResult(
-      target: endpoint,
-      result: result,
-      startedAtMs: startedAt,
-    );
+    throw StateError('Missing Ledger recovery chain ended unexpectedly');
   });
+
+  bool _sameChain(List<ChatMessage> current, List<ChatMessage> expected) =>
+      current.length == expected.length &&
+      current.indexed.every(
+        (item) => _sameSelection(item.$2, expected[item.$1]),
+      );
 
   Future<(LedgerReconciliationPlan?, String?)> _readRecoveryPlan(
     String sessionId,
