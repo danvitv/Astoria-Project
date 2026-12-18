@@ -518,6 +518,24 @@ class AgentStreamRunner {
                   responseText: rawResponseJson ?? finalText,
                   completionReason: 'complete',
                 );
+                if (parsedAudit) {
+                  if (accumulator.usedLaterClose) {
+                    runtime?.record(
+                      captureContext,
+                      StudioRuntimeOutcome.executed,
+                      StudioRuntimeReason.auditLaterClose,
+                    );
+                  }
+                  if (!accumulator.splitDone || finalText.isEmpty) {
+                    runtime?.record(
+                      captureContext,
+                      StudioRuntimeOutcome.skipped,
+                      accumulator.splitDone
+                          ? StudioRuntimeReason.auditNoVisibleText
+                          : StudioRuntimeReason.auditUnclosed,
+                    );
+                  }
+                }
                 completer.complete(
                   AgentRunResult(
                     text: finalText,

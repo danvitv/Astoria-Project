@@ -246,6 +246,9 @@ final class SupportDiagnosticPresentation {
                     SupportStudioEvidence.stopEmpty ||
                     SupportStudioEvidence.stopFailed ||
                     SupportStudioEvidence.writerCompleted ||
+                    SupportStudioEvidence.auditLaterClose ||
+                    SupportStudioEvidence.auditUnclosed ||
+                    SupportStudioEvidence.auditNoVisibleText ||
                     SupportStudioEvidence.saveRejected ||
                     SupportStudioEvidence.appendRejected ||
                     SupportStudioEvidence.postProcessingReplaced ||
@@ -291,6 +294,18 @@ final class SupportDiagnosticPresentation {
             'получен частичный текст',
           ),
           SupportStudioEvidence.writerCancelled => ('Writer', 'вызов отменён'),
+          SupportStudioEvidence.auditLaterClose => (
+            'Разбор аудита',
+            'найдено несколько закрывающих тегов; использован последний',
+          ),
+          SupportStudioEvidence.auditUnclosed => (
+            'Разбор аудита',
+            'парсер не нашёл закрывающий тег',
+          ),
+          SupportStudioEvidence.auditNoVisibleText => (
+            'Разбор аудита',
+            'после закрывающего тега нет видимого текста',
+          ),
           SupportStudioEvidence.postProcessingReplaced => (
             'Постобработка',
             'трекер заменил текст внутри пайплайна',
@@ -353,7 +368,8 @@ final class SupportDiagnosticPresentation {
       final nextCheck = _studioNextCheck(run.values);
       yield '- Один записанный прогон Studio: '
           '${[
-            for (final stage in const ['Предгенерация', 'Повтор контроллеров', 'Writer', 'Постобработка', 'Сохранение']) '$stage — ${stages[stage]?.join(', ') ?? 'нет подтверждения'}',
+            for (final stage in const ['Предгенерация', 'Повтор контроллеров', 'Writer', 'Разбор аудита', 'Постобработка', 'Сохранение'])
+              if (stage != 'Разбор аудита' || stages.containsKey(stage)) '$stage — ${stages[stage]?.join(', ') ?? 'нет подтверждения'}',
           ].join('; ')}. '
           'Связь по прогону не доказывает причинность, показ ответа или синхронизацию.'
           '${nextCheck == null ? '' : ' $nextCheck'}';
@@ -389,6 +405,17 @@ final class SupportDiagnosticPresentation {
           outcome,
           'проверь, какой вариант сообщения сейчас выбран и что в нём '
           'действительно записано; причина отклонения этой записью не установлена.',
+        );
+      }
+    }
+    for (final outcome in const [
+      SupportStudioEvidence.auditUnclosed,
+      SupportStudioEvidence.auditNoVisibleText,
+    ]) {
+      if (evidence.containsKey(outcome)) {
+        return check(
+          outcome,
+          'сопоставь границу аудита и видимый текст в ответе Writer этого вызова, если его захват сохранился.',
         );
       }
     }

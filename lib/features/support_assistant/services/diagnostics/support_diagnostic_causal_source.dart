@@ -174,6 +174,30 @@ abstract final class SupportDiagnosticCausalSource {
       ) =>
         SupportStudioEvidence.writerCancelled,
       (
+        'studio.final',
+        'writer_audit_split_decision',
+        'executed',
+        'writer_audit_used_later_close',
+        1,
+      ) =>
+        SupportStudioEvidence.auditLaterClose,
+      (
+        'studio.final',
+        'writer_audit_split_decision',
+        'skipped',
+        'writer_audit_unclosed',
+        1,
+      ) =>
+        SupportStudioEvidence.auditUnclosed,
+      (
+        'studio.final',
+        'writer_audit_split_decision',
+        'skipped',
+        'writer_audit_no_visible_text',
+        1,
+      ) =>
+        SupportStudioEvidence.auditNoVisibleText,
+      (
         'studio.post_processing',
         'post_processing_selection_decision',
         'executed',
@@ -300,6 +324,9 @@ enum SupportStudioEvidence {
   writerFailed,
   writerPartial,
   writerCancelled,
+  auditLaterClose,
+  auditUnclosed,
+  auditNoVisibleText,
   postProcessingReplaced,
   postProcessingKept,
   postProcessingBlocked,

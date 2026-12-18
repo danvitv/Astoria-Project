@@ -61,6 +61,11 @@ abstract final class RecordedStudioRuntime {
       ) => stage == 'studio.post_processing',
       ('blocking_failure', 'post_processing_retries_exhausted') =>
         stage == 'studio.post_processing' && attempt == 3,
+      ('executed', 'writer_audit_used_later_close') ||
+      (
+        'skipped',
+        'writer_audit_unclosed' || 'writer_audit_no_visible_text',
+      ) => stage == 'studio.final' && attempt == 1,
       ('executed', 'chat_response_committed') ||
       ('skipped', 'chat_response_commit_rejected') ||
       ('failed', 'chat_response_commit_failed') ||
@@ -91,6 +96,12 @@ abstract final class RecordedStudioRuntime {
       _ => false,
     };
     if (!valid) return null;
+    final auditDecision = switch (reason) {
+      'writer_audit_used_later_close' => 'used_later_closing_tag',
+      'writer_audit_unclosed' => 'missing_closing_tag',
+      'writer_audit_no_visible_text' => 'no_visible_text_after_audit',
+      _ => null,
+    };
     final responseCommit = switch (reason) {
       'chat_response_committed' => 'committed_to_local_chat',
       'chat_response_commit_rejected' => 'local_chat_commit_rejected',
@@ -173,6 +184,8 @@ abstract final class RecordedStudioRuntime {
           ? 'controller_cache_decision'
           : reason == 'batch_results_rejected_retry'
           ? 'controller_batch_retry_decision'
+          : auditDecision != null
+          ? 'writer_audit_split_decision'
           : postProcessingDecision != null
           ? 'post_processing_selection_decision'
           : responseCommit != null
@@ -188,6 +201,7 @@ abstract final class RecordedStudioRuntime {
       'transportEvidence': 'not_proven_by_runtime_event',
       'runCompleteness': 'not_proven_by_retained_events',
       'automaticRepair': false,
+      'auditDecision': ?auditDecision,
       'responseSelection': ?postProcessingDecision,
       'responseCommit': ?responseCommit,
       'continuationOutcome': ?continuationOutcome,

@@ -15,6 +15,7 @@ class StreamAccumulator {
   StringBuffer _variantCandidate = StringBuffer();
   bool _hasExternalReasoning = false;
   bool _splitDone = false;
+  bool _usedLaterClose = false;
   _ParsePhase _phase = _ParsePhase.beforeReasoning;
   List<bool> _variantOpenPossible = const [];
   List<bool> _variantClosePossible = const [];
@@ -262,6 +263,7 @@ class StreamAccumulator {
     final endTag = tagEnd!;
     final lastClose = tail.lastIndexOf(endTag);
     if (lastClose >= 0) {
+      _usedLaterClose = true;
       _inlineReasoning.write(endTag);
       _inlineReasoning.write(tail.substring(0, lastClose));
     }
@@ -297,6 +299,7 @@ class StreamAccumulator {
   bool get hasExternalReasoning => _hasExternalReasoning;
   bool get hasInlineReasoning => _phase != _ParsePhase.beforeReasoning;
   bool get splitDone => _splitDone;
+  bool get usedLaterClose => _usedLaterClose;
 
   String get raw =>
       _parsesInline ? '${_raw.toString()}${_variantCandidate.toString()}' : '';
@@ -311,6 +314,7 @@ class StreamAccumulator {
     _clearVariantCandidate();
     _hasExternalReasoning = false;
     _splitDone = false;
+    _usedLaterClose = false;
     _phase = _ParsePhase.beforeReasoning;
   }
 }
