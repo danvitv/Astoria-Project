@@ -269,6 +269,28 @@ void main() {
       expect(restarted.items.first.endMessageNumber, 25);
       expect(restarted.remaining, 21);
       expect(probe.legacyReads, rowBacked ? 0 : 2);
+
+      await add('m16', swipe: 1);
+      await add('m16', swipe: 1, agent: 1);
+      final focused = await pager.next(startAt: ('m16', 1, 0));
+      final target = focused.items.first;
+      expect(target.snapshot.messageId, 'm16');
+      expect(target.snapshot.swipeId, 1);
+      expect(target.snapshot.agentSwipeId, 0);
+      expect(focused.items[1].snapshot.swipeId, 0);
+      expect(focused.skippedNewer, 13);
+      final older = await pager.next();
+      expect(
+        older.items.first.endMessageNumber,
+        lessThan(focused.items.last.endMessageNumber!),
+      );
+      expect(older.items, hasLength(focused.remaining));
+
+      for (final unavailable in ['missing', 'dup']) {
+        final fallback = await pager.next(startAt: (unavailable, 0, 0));
+        expect(fallback.items.first.snapshot.messageId, 'm26');
+        expect(fallback.skippedNewer, 0);
+      }
     });
   }
 }

@@ -18,8 +18,11 @@ typedef TrackerSnapshotListItem = ({
 typedef TrackerSnapshotPage = ({
   List<TrackerSnapshotListItem> items,
   int remaining,
+  int skippedNewer,
   bool restarted,
 });
+
+typedef TrackerSnapshotAnchor = (String, int, int);
 
 typedef _HistoryVersion = ({int incarnation, int revision, int? generation});
 typedef _SnapshotKey = (int, int, int, int, String);
@@ -82,13 +85,18 @@ final class TrackerSnapshotPager {
   Future<TrackerSnapshotPage> next({
     bool refresh = false,
     int visibleCount = 0,
+    TrackerSnapshotAnchor? startAt,
   }) async {
     if (_busy) throw StateError('Snapshot page already in flight');
     _busy = true;
     try {
       for (var attempt = 0; ; attempt++) {
         try {
-          return await _readPage(refresh: refresh, visibleCount: visibleCount);
+          return await _readPage(
+            refresh: refresh,
+            visibleCount: visibleCount,
+            startAt: startAt,
+          );
         } on _SnapshotSourceChanged {
           if (attempt >= 1) rethrow;
         }
@@ -101,6 +109,7 @@ final class TrackerSnapshotPager {
   Future<TrackerSnapshotPage> _readPage({
     required bool refresh,
     required int visibleCount,
+    required TrackerSnapshotAnchor? startAt,
   }) async {
     final db = _repo.db;
     final version = await _readVersion();
@@ -137,6 +146,7 @@ final class TrackerSnapshotPager {
         return (
           items: <TrackerSnapshotListItem>[],
           remaining: 0,
+          skippedNewer: 0,
           restarted: restarted,
         );
       }
@@ -144,7 +154,9 @@ final class TrackerSnapshotPager {
           (!refresh || visibleCount > 0) &&
           _version != null &&
           _version != version;
-      final cursor = refresh || _version != version ? null : _last;
+      final cursor = refresh || startAt != null || _version != version
+          ? null
+          : _last;
 
       final positions = version.generation == null
           ? '''
@@ -187,13 +199,25 @@ final class TrackerSnapshotPager {
               coalesce(p.hits, 0) AS hits
             FROM tracker_snapshots s LEFT JOIN positions p USING (message_id)
             WHERE s.session_id = ?
-          ), page AS MATERIALIZED (
-            SELECT *, count(*) OVER () AS eligible FROM ranked
-            ${cursor == null ? '' : 'WHERE (end_pos, start_pos, swipe_id, agent_swipe_id, message_id) < (?, ?, ?, ?, ?)'}
+           )${startAt == null ? '' : ''', focus AS (
+             SELECT end_pos, start_pos, swipe_id, agent_swipe_id, message_id
+             FROM ranked WHERE (message_id, swipe_id, agent_swipe_id) = (?, ?, ?)
+               AND end_pos > 0
+           )'''}, page AS MATERIALIZED (
+             SELECT *, count(*) OVER () AS eligible FROM ranked
+             ${cursor != null
+                ? 'WHERE (end_pos, start_pos, swipe_id, agent_swipe_id, message_id) < (?, ?, ?, ?, ?)'
+                : startAt != null
+                ? '''WHERE NOT EXISTS (SELECT 1 FROM focus) OR
+               (end_pos, start_pos, swipe_id, agent_swipe_id, message_id) <=
+                 (SELECT end_pos, start_pos, swipe_id, agent_swipe_id, message_id FROM focus)'''
+                : ''}
             ORDER BY end_pos DESC, start_pos DESC, swipe_id DESC, agent_swipe_id DESC, message_id DESC
             LIMIT ?
           )
-          SELECT s.*, p.end_pos, p.start_pos, p.hits, p.eligible FROM page p
+           SELECT s.*, p.end_pos, p.start_pos, p.hits, p.eligible,
+             ${startAt == null ? '0' : '(SELECT count(*) FROM ranked) - p.eligible'} AS skipped_newer
+           FROM page p
           JOIN tracker_snapshots s ON s.rowid = p.snapshot_rowid
           ORDER BY p.end_pos DESC, p.start_pos DESC, p.swipe_id DESC, p.agent_swipe_id DESC, p.message_id DESC
           ''',
@@ -205,6 +229,11 @@ final class TrackerSnapshotPager {
                 Variable.withInt(version.generation!),
               ],
               Variable.withString(sessionId),
+              if (startAt != null) ...[
+                Variable.withString(startAt.$1),
+                Variable.withInt(startAt.$2),
+                Variable.withInt(startAt.$3),
+              ],
               if (cursor != null) ...[
                 Variable.withInt(cursor.$1),
                 Variable.withInt(cursor.$2),
@@ -234,6 +263,7 @@ final class TrackerSnapshotPager {
         remaining: rows.isEmpty
             ? 0
             : rows.first.read<int>('eligible') - rows.length,
+        skippedNewer: rows.isEmpty ? 0 : rows.first.read<int>('skipped_newer'),
         restarted: restarted,
       );
     });

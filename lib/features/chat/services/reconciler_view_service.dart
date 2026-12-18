@@ -114,6 +114,7 @@ final class ReconcilerEvidenceView {
     required this.regenerationTarget,
     this.reconciliationDue = false,
     this.missingLedgerChain = const [],
+    this.readyLedgerEndpoint,
   });
 
   final ReconciliationRunIntegrity integrity;
@@ -123,6 +124,7 @@ final class ReconcilerEvidenceView {
   final ReconciliationCommitSummary? regenerationTarget;
   final bool reconciliationDue;
   final List<ChatMessage> missingLedgerChain;
+  final ChatMessage? readyLedgerEndpoint;
 }
 
 class ReconcilerViewService {
@@ -221,6 +223,9 @@ class ReconcilerViewService {
           ? null
           : endpoint,
       reconciliationDue: endpoint != null,
+      readyLedgerEndpoint: endpointSnapshot?.committed == true
+          ? endpoint
+          : null,
       missingLedgerChain:
           endpoint == null || endpointSnapshot?.committed == true
           ? const []
