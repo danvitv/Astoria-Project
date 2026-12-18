@@ -259,6 +259,11 @@ void main() {
     'missing Ledger recovery repairs a historical gap even with a ready endpoint',
     () async {
       final messages = reconciliationMessages();
+      messages[6] = messages[6].copyWith(
+        agentSwipes: [
+          const AgentSwipe(content: 'Historical assistant variant'),
+        ],
+      );
       await putSession('session', messages: messages);
       final gap = messages[8];
       await commit('session', messages[6], 1);

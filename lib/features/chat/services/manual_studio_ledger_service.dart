@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../../../core/llm/canon_evidence_text.dart';
 
@@ -382,8 +383,11 @@ class ManualStudioLedgerService {
     final session = await chatRepo.getById(sessionId);
     if (session == null) throw StateError('Session not found');
     final lastTargetId = expectedChain.last.id;
-    List<ChatMessage> prefixBeforeLastTarget(List<ChatMessage> transcript) =>
-        transcript.takeWhile((message) => message.id != lastTargetId).toList();
+    // Nested AgentSwipe and TriggeredEntry objects have identity equality.
+    // Compare persisted values across independent transcript reads.
+    String prefixBeforeLastTarget(List<ChatMessage> transcript) => jsonEncode(
+      transcript.takeWhile((message) => message.id != lastTargetId).toList(),
+    );
     final initialPrefix = prefixBeforeLastTarget(session.messages);
 
     Future<bool> isRecoveryCurrent(int index) =>
@@ -401,7 +405,7 @@ class ManualStudioLedgerService {
             snapshots: await snapshotRepo.readAnchorCommitStates(sessionId),
           );
           return _sameChain(remaining, expectedChain.sublist(index)) &&
-              listEquals(initialPrefix, prefixBeforeLastTarget(transcript));
+              initialPrefix == prefixBeforeLastTarget(transcript);
         });
 
     if (!await isRecoveryCurrent(0)) {
