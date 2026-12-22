@@ -374,6 +374,12 @@ Map<String, dynamic> serializeMemoryScore(MemoryCandidateScore score) => {
   'vectorMatchedChunks': score.vectorMatchedChunks,
   'excludedBySourceWindow': score.excludedBySourceWindow,
   'exclusionReason': score.exclusionReason,
+  'isCore': score.isCore,
+  'salienceScore': score.salienceScore,
+  'emotionalScore': score.emotionalScore,
+  'entityScore': score.entityScore,
+  'emotionalTags': score.emotionalTags,
+  'narrativeFlags': score.narrativeFlags,
 };
 
 MemorySelection? deserializeMemorySelection(Map<String, dynamic>? json) {
@@ -423,6 +429,12 @@ MemoryCandidateScore deserializeMemoryScore(Map<String, dynamic> json) =>
           .cast<String>(),
       excludedBySourceWindow: json['excludedBySourceWindow'] as bool? ?? false,
       exclusionReason: json['exclusionReason'] as String?,
+      isCore: json['isCore'] as bool? ?? false,
+      salienceScore: (json['salienceScore'] as num?)?.toDouble() ?? 0,
+      emotionalScore: (json['emotionalScore'] as num?)?.toDouble() ?? 0,
+      entityScore: (json['entityScore'] as num?)?.toDouble() ?? 0,
+      emotionalTags: (json['emotionalTags'] as List? ?? []).cast<String>(),
+      narrativeFlags: (json['narrativeFlags'] as List? ?? []).cast<String>(),
     );
 
 /// Translates the legacy `summary_block` / `summary_macro` enum values

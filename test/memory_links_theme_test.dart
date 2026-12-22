@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/llm/memory_selector.dart';
+import 'package:glaze_flutter/core/llm/prompt_worker_codec.dart';
 import 'package:glaze_flutter/core/llm/prompt/memory_context_resolver.dart';
 import 'package:glaze_flutter/core/llm/prompt/memory_prompt_packer.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
@@ -12,6 +13,37 @@ const _entries = [
 ];
 
 void main() {
+  test('worker retains ranking evidence and reads older candidates', () {
+    final wire = serializeMemorySelection(
+      MemorySelection(
+        entries: [_entries.first],
+        allScores: [
+          MemoryCandidateScore(
+            entry: _entries.first,
+            score: 4,
+            isCore: true,
+            salienceScore: 0.7,
+            emotionalScore: 0.3,
+            entityScore: 1,
+            emotionalTags: const ['joy'],
+            narrativeFlags: const ['promise'],
+          ),
+        ],
+      ),
+    );
+    final candidate = deserializeMemorySelection(wire)!.allScores.single;
+    expect(candidate.isCore, isTrue);
+    expect(candidate.salienceScore, 0.7);
+    expect(candidate.emotionalScore, 0.3);
+    expect(candidate.entityScore, 1);
+    expect(candidate.emotionalTags, ['joy']);
+    expect(candidate.narrativeFlags, ['promise']);
+    final old = deserializeMemoryScore({'entry': {'id': 'old'}, 'score': 2});
+    expect(old.isCore, isFalse);
+    expect(old.narrativeFlags, isEmpty);
+    expect(old.score, 2);
+  });
+
   test('resolved prompt counts summary once and prioritizes distinct themes', () {
     final result = const MemoryContextResolver().resolve(
       selection: const MemorySelection(
