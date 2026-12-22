@@ -20,6 +20,34 @@ import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/llm/prompt/memory_context_resolver.dart';
 import 'package:glaze_flutter/core/llm/prompt_worker_codec.dart';
+import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
+import 'package:glaze_flutter/core/llm/embedding_service.dart';
+import 'package:glaze_flutter/core/llm/memory_injection_service.dart';
+import 'package:glaze_flutter/core/llm/message_recall_service.dart';
+import 'package:glaze_flutter/core/llm/prompt_builder.dart' show buildPrompt;
+import 'package:glaze_flutter/core/llm/studio/studio_context.dart';
+import 'package:glaze_flutter/core/llm/studio/studio_context_preparer.dart';
+import 'package:glaze_flutter/core/state/lorebook_embedding_provider.dart';
+import 'package:glaze_flutter/core/state/summary_providers.dart';
+import 'package:glaze_flutter/core/state/memory_settings_provider.dart';
+import 'package:glaze_flutter/core/utils/cast_helpers.dart';
+
+class _SyntheticEmbedding extends EmbeddingService {
+  final queries = <String>[];
+
+  @override
+  Future<List<EmbeddingChunk>> getEmbeddingsWithChunks(
+    List<String> texts,
+    EmbeddingConfig config, {
+    cancelToken,
+    captureContext,
+  }) async {
+    queries.addAll(texts);
+    return const [
+      EmbeddingChunk(text: 'query', vector: [1, 0]),
+    ];
+  }
+}
 
 void main() {
   late AppDatabase db;
@@ -36,12 +64,14 @@ void main() {
 
   Future<(MemoryEntry, List<ChatMessage>)> seed({
     String content = 'The key will be returned tomorrow.',
+    String raw = 'We agreed to return the key.',
+    bool insertSession = true,
   }) async {
     final history = [
-      const ChatMessage(
+      ChatMessage(
         id: 'message-1',
         role: 'assistant',
-        content: 'We agreed to return the key.',
+        content: raw,
         swipeId: 2,
         agentSwipeId: 3,
       ),
@@ -69,18 +99,20 @@ void main() {
       activeRevisionId: revision.id,
       revisions: [revision],
     );
-    await db
-        .into(db.chatSessions)
-        .insert(
-          ChatSessionsCompanion.insert(
-            sessionId: 'session-1',
-            characterId: 'character-1',
-            sessionIndex: 0,
-            messagesJson: jsonEncode(
-              history.map((item) => item.toJson()).toList(),
+    if (insertSession) {
+      await db
+          .into(db.chatSessions)
+          .insert(
+            ChatSessionsCompanion.insert(
+              sessionId: 'session-1',
+              characterId: 'character-1',
+              sessionIndex: 0,
+              messagesJson: jsonEncode(
+                history.map((item) => item.toJson()).toList(),
+              ),
             ),
-          ),
-        );
+          );
+    }
     await db
         .into(db.memoryBookRows)
         .insert(
@@ -318,6 +350,216 @@ void main() {
             }
           }
         }
+      }
+    },
+  );
+
+  test(
+    'denied speech stays out of ordinary and Studio sources including indexed neighbors',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final (entry, history) = await seed(
+        raw: 'Private ORCHID answer.',
+        insertSession: false,
+        content: 'Alice told Bob in Elvish: ORCHID. Karl did not understand.',
+      );
+      final embedder = _SyntheticEmbedding();
+      final container = ProviderContainer(
+        overrides: [
+          appDbProvider.overrideWithValue(db),
+          memoryInjectionServiceProvider.overrideWith(
+            (ref) => MemoryInjectionService(
+              ref.read(memoryBookRepoProvider),
+              ref.read(embeddingRepoProvider),
+              ref.read(memoryCatalogRepoProvider),
+              embedder,
+              () => ref.read(memoryGlobalSettingsProvider),
+            ),
+          ),
+          embeddingConfigProvider.overrideWithValue(
+            const EmbeddingConfig(endpoint: 'fixture'),
+          ),
+          messageRecallServiceProvider.overrideWith(
+            (ref) =>
+                MessageRecallService(ref.read(embeddingRepoProvider), embedder),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      const api = ApiConfig(id: 'api');
+      final builder = container.read(
+        Provider((ref) {
+          Future<void> initialize() async {}
+          Future<List<ChatMessage>> inject({
+            required String sessionId,
+            required List<ChatMessage> messages,
+          }) async => messages;
+          return PromptPayloadBuilder(
+            ref,
+            inputsCollector: PromptInputsCollector(
+              ref,
+              initializeApiConfigs: initialize,
+              readActiveApiConfig: () => api,
+              injectHistory: inject,
+              readRuntimePromptBlocks: (_) => const [],
+            ),
+            initializeApiConfigs: initialize,
+            readActiveApiConfig: () => api,
+            injectHistory: inject,
+            readRuntimePromptBlocks: (_) => const [],
+          );
+        }),
+      );
+      const sid = 'session-1';
+      const cid = 'character-1';
+      final chats = ChatRepo(db);
+      const anchor = ChatMessage(
+        id: 'anchor',
+        role: 'user',
+        content: 'Bob Karl open the sapphire treasure chest',
+      );
+      await chats.insertIfAbsent(
+        ChatSession(
+          id: sid,
+          characterId: cid,
+          sessionIndex: 0,
+          updatedAt: 1,
+          messages: [anchor, ...history],
+        ),
+      );
+      var tick = 1;
+      final books = container.read(memoryBookRepoProvider);
+      final book = (await books.getBySessionId(sid))!;
+      await books.put(
+        book.copyWith(
+          settings: const MemoryBookSettings(memoryMode: 'memory_links'),
+        ),
+      );
+      await acceptLinkedEvents(entry, speech: true);
+      final summary = container.read(summaryServiceProvider);
+      await summary.setSummary(
+        sessionId: sid,
+        content: 'Aggregate ORCHID',
+        messageCount: 2,
+      );
+      for (final m in [anchor, ...history]) {
+        final text = '${m.role}: ${m.content}';
+        await container
+            .read(embeddingRepoProvider)
+            .putEmbeddingVector(
+              entryId: m.id,
+              sourceType: 'chat_message',
+              sourceId: sid,
+              vectors: const [
+                [1, 0],
+              ],
+              textHash: computeHash(text),
+              retrievalMetadata: {
+                'messageIds': [m.id],
+                'chunks': [
+                  {'index': 0, 'text': text},
+                ],
+              },
+            );
+      }
+      for (final (name, links) in [
+        ('Karl', true),
+        ('Bob', true),
+        ('Karl', false),
+      ]) {
+        if (!links) {
+          await books.put(
+            book.copyWith(
+              settings: const MemoryBookSettings(memoryMode: 'balanced'),
+            ),
+          );
+        }
+        final character = Character(id: cid, name: name);
+        await container.read(characterRepoProvider).put(character);
+        final appended = (await chats.appendUserMessageAndClearDraft(
+          sessionId: sid,
+          message: ChatMessage(
+            id: 'latest-$tick',
+            role: 'user',
+            content: 'Bob Karl open the sapphire treasure chest again',
+          ),
+          updatedAt: ++tick,
+        ))!;
+        expect(ChatRepo.appendedStorageFor(db, appended), isNotNull);
+        expect(await ChatRepo.isAppendedStorageCurrent(db, appended), isTrue);
+        final allowed = name == 'Bob' || !links;
+        for (final session in [
+          appended,
+          appended.copyWith(draft: 'non-indexed'),
+        ]) {
+          embedder.queries.clear();
+          final inputs = await builder.collectGenerationContext(
+            charId: cid,
+            session: session,
+            apiConfigOverride: api,
+            skipVectorSearch: true,
+          );
+          expect(embedder.queries, isNotEmpty);
+          if (!allowed) {
+            expect(embedder.queries.join(), isNot(contains('ORCHID')));
+          }
+          expect(
+            inputs.history.map((m) => m.id).contains('message-1'),
+            allowed,
+          );
+          expect(inputs.summaryContent != null, allowed);
+          expect(inputs.recalledMessagesContent, contains('sapphire'));
+          expect(inputs.recalledMessagesContent!.contains('ORCHID'), allowed);
+          expect(
+            inputs.recalledMessageChunks.any((c) => c.messageIds.length == 2),
+            allowed,
+          );
+          final ordinary = buildPrompt(
+            await builder.buildOrdinaryFromGenerationContext(inputs),
+          );
+          final studio = const StudioContextPreparer().prepare(
+            inputs: inputs,
+            visibleMessageIds: {appended.messages.last.id},
+          );
+          expect(
+            studio.join(StudioContextSlot.recalledMessages),
+            contains('sapphire'),
+          );
+          for (final messages in [
+            ordinary.messages,
+            [...studio.dynamicContext, ...studio.history],
+          ]) {
+            final text = messages.map((m) => m.content).join();
+            expect(text, contains('sapphire'));
+            expect(text.contains('ORCHID'), allowed);
+          }
+        }
+        final fast = await builder.collectInputs(
+          charId: cid,
+          session: appended,
+        );
+        expect(fast.summaryContent != null, allowed);
+        expect(fast.memoryEntries.isNotEmpty, allowed);
+        final prefetched = await builder.buildFromPreFetched(
+          charId: cid,
+          session: appended,
+          character: character,
+          chatApi: api,
+          preset: null,
+          persona: null,
+          lorebooks: const [],
+          summaryContent: 'ORCHID',
+          recalledMessagesContent: 'ORCHID',
+          memoryContent: 'ORCHID',
+        );
+        expect(prefetched.summaryContent != null, allowed);
+        expect(prefetched.recalledMessagesContent != null, allowed);
+        expect(prefetched.memoryContent != null, allowed);
+        for (final projected in [fast.history, prefetched.history]) {
+          expect(projected.map((m) => m.id).contains('message-1'), allowed);
+        }
+        expect((await chats.getById(sid))!.messages, appended.messages);
+        expect(await summary.getSummary(sid), 'Aggregate ORCHID');
       }
     },
   );

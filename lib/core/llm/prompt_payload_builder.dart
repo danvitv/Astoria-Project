@@ -317,13 +317,24 @@ class PromptPayloadBuilder {
     );
 
     if (session != null) {
-      history = await _injectHistory(sessionId: session.id, messages: history);
+      final exclusions = await _inputsCollector.knowledgeFor(
+        memoryBook,
+        character.name,
+      );
+      throwIfAborted();
+      // Keep the session intact for provenance validation and indexed Send's
+      // identity proof. Only the projected transcript may feed prompt queries.
+      final narrative = exclusions.filter(session.messages);
+      history = exclusions.filter(
+        await _injectHistory(sessionId: session.id, messages: narrative),
+      );
       traceCollection('history injected');
       throwIfAborted();
       runtimePromptBlocks = _readRuntimePromptBlocks(session.id);
 
       final summaryService = _ref.read(summaryServiceProvider);
-      summaryContent = historicalWindow == null
+      // Summary has no per-claim provenance, including prior summary carryover.
+      summaryContent = historicalWindow == null && exclusions.entryIds.isEmpty
           ? await summaryService.getSummary(session.id)
           : null;
       traceCollection('summary loaded');
@@ -331,7 +342,7 @@ class PromptPayloadBuilder {
 
       final memoryService = _ref.read(memoryInjectionServiceProvider);
       final embeddingConfig = _ref.read(embeddingConfigProvider);
-      final currentText = session.messages.lastOrNull?.content ?? '';
+      final currentText = narrative.lastOrNull?.content ?? '';
 
       // Run memory candidate collection and lorebook vector search in
       // parallel. They hit different data sources and are independent;
@@ -343,7 +354,7 @@ class PromptPayloadBuilder {
       final lorebookFuture = (!skipVectorSearch && allowRemoteRetrieval)
           ? _vectorSearcher
                 .search(
-                  session.messages,
+                  narrative,
                   currentText,
                   character.world,
                   character,
@@ -355,16 +366,14 @@ class PromptPayloadBuilder {
                 .timeout(const Duration(seconds: 30), onTimeout: () => const [])
           : Future<List<LorebookEntry>>.value(const []);
 
-      final memorySessionId = session.id;
       final memoryFuture =
           allowRemoteRetrieval && memoryGraphEnabled && memoryBook != null
           ? memoryService.buildCandidatesWithDiagnostics(
-              excludedByKnowledge: (entries) =>
-                  MemoryEventPromptAnnotationLoader(
-                    _ref.read(appDbProvider),
-                  ).excludedSources(memorySessionId, character.name, entries),
+              bookSnapshot: memoryBook,
+              provenanceHistory: session.messages,
+              excludedByKnowledge: (_) async => exclusions.entryIds,
               sessionId: session.id,
-              history: session.messages,
+              history: narrative,
               currentText: currentText,
               embeddingConfig: embeddingConfig,
               shouldAbort: shouldAbort,
@@ -507,10 +516,12 @@ class PromptPayloadBuilder {
                   sessionId: session.id,
                   currentText: currentText,
                   config: embeddingConfig,
-                  recentHistory: session.messages,
+                  recentHistory: narrative,
                   cancelToken: cancelToken,
                   shouldAbort: shouldAbort,
-                  allowedSourceMessageIds: historicalWindow?.byId.keys.toSet(),
+                  allowedSourceMessageIds: exclusions.messageIds.isEmpty
+                      ? historicalWindow?.byId.keys.toSet()
+                      : {for (final m in narrative) m.id},
                   sourceMessages: recallState != null
                       ? null
                       : {
@@ -535,7 +546,7 @@ class PromptPayloadBuilder {
                     reason: MessageRecallReason.timeout,
                     query: MessageRecallQuery.build(
                       currentText: currentText,
-                      history: session!.messages,
+                      history: narrative,
                     ),
                   ),
                 )
@@ -544,7 +555,7 @@ class PromptPayloadBuilder {
                 reason: MessageRecallReason.remoteDisabled,
                 query: MessageRecallQuery.build(
                   currentText: currentText,
-                  history: session.messages,
+                  history: narrative,
                 ),
               ),
             );
@@ -895,10 +906,38 @@ class PromptPayloadBuilder {
               );
     final effectiveLorebooks = effectiveLorebookSet.lorebooks;
 
+    final memSettings = _ref.read(memoryGlobalSettingsProvider);
+    MemoryBook? memoryBook;
+    var memoryGraphEnabled = memSettings.enabled;
+    if (memoryGraphEnabled && session != null) {
+      memoryBook = await _ref
+          .read(memoryBookRepoProvider)
+          .getBySessionId(session.id);
+      memoryGraphEnabled = memoryBook?.settings.enabled ?? true;
+    }
+    final exclusions = await _inputsCollector.knowledgeFor(
+      memoryBook,
+      effectiveCharacter.name,
+    );
+    if (exclusions.entryIds.isNotEmpty) {
+      // Pre-rendered strings cannot be attributed to individual sources.
+      summaryContent = memoryContent = memoryMacroContent =
+          recalledMessagesContent = null;
+      memoryCoverage = const {};
+      triggeredMemories = triggeredMemories
+          .where((e) => !exclusions.entryIds.contains(e.id))
+          .toList();
+    }
+
     List<LorebookEntry> vectorEntries = [];
     List<ChatMessage> history = session?.messages ?? [];
     if (session != null) {
-      history = await _injectHistory(sessionId: session.id, messages: history);
+      history = exclusions.filter(
+        await _injectHistory(
+          sessionId: session.id,
+          messages: exclusions.filter(history),
+        ),
+      );
     }
     if (!skipVectorSearch && session != null) {
       vectorEntries = await _vectorSearcher.search(
@@ -912,15 +951,6 @@ class PromptPayloadBuilder {
       );
     }
 
-    final memSettings = _ref.read(memoryGlobalSettingsProvider);
-    MemoryBook? memoryBook;
-    var memoryGraphEnabled = memSettings.enabled;
-    if (memoryGraphEnabled && session != null) {
-      memoryBook = await _ref
-          .read(memoryBookRepoProvider)
-          .getBySessionId(session.id);
-      memoryGraphEnabled = memoryBook?.settings.enabled ?? true;
-    }
     const policy = disabledLedgerPromptInjectionPolicy;
     final materialized = projection == null || session == null
         ? null
@@ -934,7 +964,7 @@ class PromptPayloadBuilder {
                 for (final message in history) message.id: message.swipeId,
               },
               focalUserName:
-                  session.messages.reversed
+                  history.reversed
                       .map((message) => message.personaName?.trim())
                       .firstWhere(
                         (name) => name != null && name.isNotEmpty,

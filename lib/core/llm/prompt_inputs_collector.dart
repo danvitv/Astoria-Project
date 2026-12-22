@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_config.dart';
+import '../db/repositories/memory_event_prompt_annotation_loader.dart';
+import 'memory_retrieval_mode.dart';
 import '../models/chat_message.dart';
 import '../models/memory_book.dart';
 import '../models/memory_entry_revisions.dart';
@@ -30,6 +32,23 @@ class PromptInputsCollector {
   final ActiveApiConfigReader _readActiveApiConfig;
   final PromptHistoryInjector _injectHistory;
   final RuntimePromptBlocksReader _readRuntimePromptBlocks;
+
+  Future<PromptKnowledgeExclusions> knowledgeFor(
+    MemoryBook? book,
+    String characterName,
+  ) async {
+    if (book == null ||
+        !book.settings.enabled ||
+        !_ref.read(memoryGlobalSettingsProvider).enabled ||
+        !MemoryRetrievalMode.fromValue(
+          book.settings.memoryMode,
+        ).isConsolidationMode) {
+      return PromptKnowledgeExclusions.none;
+    }
+    return MemoryEventPromptAnnotationLoader(
+      _ref.read(appDbProvider),
+    ).knowledgeExclusions(book.sessionId, characterName, book.entries);
+  }
 
   factory PromptInputsCollector(
     Ref ref, {
@@ -65,7 +84,9 @@ class PromptInputsCollector {
     final personaRepo = _ref.read(personaRepoProvider);
     final lorebookRepo = _ref.read(lorebookRepoProvider);
 
-    final sourceCharacter = await charRepo.getById(charId);
+    final sourceCharacter = await charRepo.getById(
+      session?.characterId ?? charId,
+    );
     if (sourceCharacter == null) {
       throw StateError('Character not found: $charId');
     }
@@ -110,18 +131,17 @@ class PromptInputsCollector {
     final lorebookSettings = _ref.read(lorebookSettingsProvider);
     final lorebookActivations = _ref.read(lorebookActivationsProvider);
 
-    String? summaryContent;
-    if (session != null) {
-      final summaryService = _ref.read(summaryServiceProvider);
-      summaryContent = await summaryService.getSummary(session.id);
-    }
-
     final memoryBook = session != null
         ? await _ref.read(memoryBookRepoProvider).getBySessionId(session.id)
+        : null;
+    final exclusions = await knowledgeFor(memoryBook, character.name);
+    final summaryContent = session != null && exclusions.entryIds.isEmpty
+        ? await _ref.read(summaryServiceProvider).getSummary(session.id)
         : null;
     final memoryEntries = memoryBook == null || session == null
         ? const <MemoryEntry>[]
         : memoryBook.entries
+              .where((entry) => !exclusions.entryIds.contains(entry.id))
               .where(
                 (entry) =>
                     !MemoryEntryRevisions.isInherited(entry, session.id) ||
@@ -134,10 +154,11 @@ class PromptInputsCollector {
 
     final memorySettings = _ref.read(memoryGlobalSettingsProvider);
 
-    var history = session?.messages ?? [];
+    var history = exclusions.filter(session?.messages ?? []);
     var runtimePromptBlocks = const <RuntimePromptBlock>[];
     if (session != null) {
       history = await _injectHistory(sessionId: session.id, messages: history);
+      history = exclusions.filter(history);
       runtimePromptBlocks = _readRuntimePromptBlocks(session.id);
     }
 

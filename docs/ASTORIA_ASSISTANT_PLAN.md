@@ -73,8 +73,10 @@ Build on the accepted event-registry, consolidation-job, sync and Recall owners.
 Memory + Links can attach reviewed episode evidence for participants, subjects,
 witnesses, language and explicit understanding. Memory + Links filters structured
 episodes for the effective character before ranking. Speech requires explicit
-understanding; witness status alone does not grant it. This covers Memory Book
-injection. Independent history, Recall and summaries have separate sources. Live
+understanding; witness status alone does not grant it. Prompt assembly also
+excludes the restricted source messages from history and Recall, and omits
+unattributable summaries for restricted requests. Independent retellings
+in unrelated messages are outside this source-based filter. Live
 model validation remains open. Follow the [cloud upgrade procedure](CLOUD_SYNC_PAYLOADS.md#compatibility-and-deployment)
 before syncing a registry with structured events or replacement history. A
 standalone clear now refuses a cloud entry without a matching accepted manifest

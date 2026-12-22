@@ -94,8 +94,13 @@ Runtime verification is pending.
   character. A synthetic SQLite scenario checks the context collector, worker
   codec and full/chunk-first packing for both block and macro output. It keeps
   a public result while withholding private speech from an uncomprehending
-  witness and an absent character. This does not filter independent history,
-  summaries or Recall. Mixed-version sync of structured registries is unsupported.
+  witness and an absent character. The shared generation context filters source
+  message IDs from history, retrieval queries, Recall hits and neighbors. Fast
+  and prefetched assembly apply the same restrictions. When restrictions apply,
+  summaries and unattributable prefetched strings are omitted for this request;
+  stored data stays intact. Synthetic tests cover indexed and in-memory Recall
+  and the Balanced mode control. Independent retellings in unrelated messages
+  can still appear. Mixed-version sync of structured registries is unsupported.
 - **Memory + Links — bounded follow-up.** On the custom Memory API, the app
   offers a bounded list of same-branch candidates. The model may choose one
   batch of full sources, with at most two POSTs on the follow-up path. Review

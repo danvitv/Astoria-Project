@@ -131,6 +131,8 @@ class MemoryInjectionService {
   }
 
   Future<MemoryCandidateBuildResult> buildCandidatesWithDiagnostics({
+    MemoryBook? bookSnapshot,
+    List<ChatMessage>? provenanceHistory,
     Future<Set<String>> Function(List<MemoryEntry>)? excludedByKnowledge,
     required String sessionId,
     required List<ChatMessage> history,
@@ -229,7 +231,7 @@ class MemoryInjectionService {
     if (isAborted()) {
       return finish(const MemorySelection());
     }
-    final book = await _repo.getBySessionId(sessionId);
+    final book = bookSnapshot ?? await _repo.getBySessionId(sessionId);
     if (isAborted()) {
       return finish(const MemorySelection());
     }
@@ -254,7 +256,10 @@ class MemoryInjectionService {
                   e.messageIds.every(allowedSourceMessageIds.contains)) &&
               (allowedSourceMessageIds == null &&
                       !MemoryEntryRevisions.isInherited(e, sessionId) ||
-                  MemoryEntryRevisions.verifiesStoryAt(e, history)),
+                  MemoryEntryRevisions.verifiesStoryAt(
+                    e,
+                    provenanceHistory ?? history,
+                  )),
         )
         .toList();
     if (activeEntries.isEmpty) return finish(const MemorySelection());

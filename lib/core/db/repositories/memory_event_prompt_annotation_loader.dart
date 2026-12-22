@@ -14,6 +14,20 @@ import '../../models/session_branch_identity.dart';
 import '../app_db.dart';
 import 'memory_event_registry_repo.dart';
 
+/// Entry restrictions are revision-specific. A public entry may cite the same
+/// message, but that doesn't make the raw message safe to reproduce.
+class PromptKnowledgeExclusions {
+  final Set<String> entryIds;
+  final Set<String> messageIds;
+
+  const PromptKnowledgeExclusions(this.entryIds, this.messageIds);
+  static const none = PromptKnowledgeExclusions({}, {});
+
+  List<ChatMessage> filter(List<ChatMessage> messages) => messageIds.isEmpty
+      ? messages
+      : messages.where((m) => !messageIds.contains(m.id)).toList();
+}
+
 /// Main-isolate verifier that turns accepted registry rows into plain prompt
 /// annotations. It performs no prompt formatting or token-budget decisions.
 class MemoryEventPromptAnnotationLoader {
@@ -24,6 +38,13 @@ class MemoryEventPromptAnnotationLoader {
   /// Apply restrictions to the exact source revision even if other sources
   /// or the event itself cannot be shown at the requested story boundary.
   Future<Set<String>> excludedSources(
+    String sessionId,
+    String characterName,
+    List<MemoryEntry> entries,
+  ) async =>
+      (await knowledgeExclusions(sessionId, characterName, entries)).entryIds;
+
+  Future<PromptKnowledgeExclusions> knowledgeExclusions(
     String sessionId,
     String characterName,
     List<MemoryEntry> entries,
@@ -43,6 +64,7 @@ class MemoryEventPromptAnnotationLoader {
         events.semanticsJson,
         sources.memoryEntryId,
         sources.revisionId,
+        sources.messageIdsJson,
       ])
       ..where(
         events.sessionId.equals(sessionId) &
@@ -55,6 +77,7 @@ class MemoryEventPromptAnnotationLoader {
     final revisions = {for (final e in entries) e.id: e.activeRevisionId};
     final denied = <String, bool>{};
     final excluded = <String>{};
+    final messages = <String>{};
     for (final row in await query.get()) {
       final entryId = row.read(sources.memoryEntryId)!;
       if (revisions[entryId] != row.read(sources.revisionId)) continue;
@@ -69,9 +92,21 @@ class MemoryEventPromptAnnotationLoader {
         }
       })) {
         excluded.add(entryId);
+        messages.addAll(
+          _decodeStringList(row.read(sources.messageIdsJson)!) ?? const [],
+        );
       }
     }
-    return excluded;
+    // Preserve the restriction even if a registry row lost its ID list.
+    for (final entry in entries.where((e) => excluded.contains(e.id))) {
+      messages.addAll(entry.messageIds);
+      for (final revision in entry.revisions) {
+        if (revision.id == entry.activeRevisionId) {
+          messages.addAll(revision.messageIds);
+        }
+      }
+    }
+    return PromptKnowledgeExclusions(excluded, messages);
   }
 
   Future<Map<String, List<MemoryEventPromptAnnotation>>> load({
