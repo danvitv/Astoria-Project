@@ -76,6 +76,20 @@ Keep provenance checks on the complete, unfiltered history.
 | A later correction changes Karl's belief | Use the applicable Ledger state. Do not rewrite the historical episode or present a belief as narrator truth. |
 | Two records use similar words but have different owners, sources or qualifications | Preserve the distinction. Text similarity alone proves neither duplication nor access. |
 
+### What the shared projection can prove
+
+In Memory + Links, the prompt projection checks Ledger facts against the
+selected message, swipe and agent swipe. Private knowledge requires a single
+matching owner. A group does not inherit each member's private facts. Ledger
+trackers with a recorded source and the transitions that depend on denied
+facts or tracker keys are filtered before packing. Manual canon controls and
+legacy state without a source anchor cannot be attributed to a hidden episode.
+
+Deduplication requires an observed or confirmed fact actually packed into the
+prompt, identical text and one matching source with both swipe IDs. Preserve
+the episode's time, links and other annotations. If the Ledger fact misses
+the budget, keep the eligible Memory account. A heard claim is not proof.
+
 ## Regeneration boundary
 
 When a regeneration target is supplied, the durable session determines the

@@ -1,4 +1,6 @@
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
 import 'package:glaze_flutter/core/db/repositories/applied_canon_transition_repo.dart';
@@ -14,6 +16,8 @@ import 'package:glaze_flutter/core/models/character_knowledge_fact.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/ledger_prompt_injection_mode.dart';
 import 'package:glaze_flutter/core/models/ledger_raw_tracker_state.dart';
+import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/models/pipeline_settings.dart';
 import 'package:glaze_flutter/core/models/studio_config.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/effective_canon_context_loader.dart';
@@ -26,9 +30,15 @@ void main() {
   late CharacterKnowledgeFactRepo facts;
   late CharacterRevisionRepo revisions;
   late CurrentLedgerInjectionPreviewService service;
+  late ProviderContainer container;
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
+    SharedPreferences.setMockInitialValues({});
+    container = ProviderContainer(
+      overrides: [appDbProvider.overrideWithValue(db)],
+    );
+    addTearDown(container.dispose);
     chats = ChatRepo(db);
     characters = CharacterRepo(db);
     facts = CharacterKnowledgeFactRepo(db);
@@ -86,6 +96,7 @@ void main() {
       chats,
       characters,
       loader,
+      container.read(previewKnowledgeResolverProvider),
       (_) async => StudioTurnConfigSnapshot(
         config: const StudioConfig(sessionId: 's', enabled: true),
         preset: const StudioPreset(id: 'preset'),
@@ -99,6 +110,75 @@ void main() {
   });
 
   tearDown(() => db.close());
+
+  test(
+    'Memory + Links hides private facts before either mode selects groups',
+    () async {
+      final books = container.read(memoryBookRepoProvider);
+      await books.put(
+        const MemoryBook(
+          id: 'book',
+          sessionId: 's',
+          settings: MemoryBookSettings(
+            memoryMode: 'memory_links',
+            knowledgeViewpoint: 'Bob',
+          ),
+        ),
+      );
+      final denied = await service.load(sessionId: 's');
+      for (final mode in [denied.legacy, denied.gapFiller]) {
+        expect(mode.value.filteredProjection.facts, isEmpty);
+        expect(mode.value.diagnostics, isEmpty);
+        expect(
+          mode.value.characterKnowledgeContent ?? '',
+          isNot(contains('hidden')),
+        );
+      }
+      await books.updateSettings(
+        's',
+        const MemoryBookSettings(memoryMode: 'memory_links'),
+      );
+      final allowed = await service.load(sessionId: 's');
+      expect(
+        allowed.legacy.value.characterKnowledgeContent,
+        contains('hidden'),
+      );
+      expect(
+        allowed.gapFiller.value.diagnostics.single.reason.name,
+        'visibleSourceEvidence',
+      );
+    },
+  );
+
+  test(
+    'Memory + Links requires the exact selected source in the snapshot',
+    () async {
+      await container
+          .read(memoryBookRepoProvider)
+          .put(
+            const MemoryBook(
+              id: 'book',
+              sessionId: 's',
+              settings: MemoryBookSettings(memoryMode: 'memory_links'),
+            ),
+          );
+      final session = (await chats.getById('s'))!;
+      final source = session.messages.single;
+      for (final messages in <List<ChatMessage>>[
+        [],
+        [source.copyWith(swipeId: 1)],
+        [source.copyWith(agentSwipeId: 1)],
+        [source],
+      ]) {
+        await chats.put(session.copyWith(messages: messages));
+        final preview = await service.load(sessionId: 's');
+        expect(
+          preview.legacy.value.filteredProjection.facts.map((f) => f.id),
+          messages.singleOrNull == source ? ['f1'] : <String>[],
+        );
+      }
+    },
+  );
 
   test(
     'compares legacy and gap filler against the current visible window',
@@ -146,6 +226,7 @@ void main() {
         loadRawTrackerState: (_) async =>
             LedgerRawTrackerState(committedTrackers: [], manualControls: []),
       ),
+      container.read(previewKnowledgeResolverProvider),
       (_) async => StudioTurnConfigSnapshot(
         config: const StudioConfig(sessionId: 's', enabled: true),
         preset: const StudioPreset(id: 'preset'),

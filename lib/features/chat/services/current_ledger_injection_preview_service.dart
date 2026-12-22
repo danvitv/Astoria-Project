@@ -1,8 +1,10 @@
+import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/repositories/character_repo.dart';
 import '../../../core/db/repositories/chat_repo.dart';
-import '../../../core/llm/prompt/effective_canon_prompt_formatter.dart';
+import '../../../core/db/repositories/memory_event_prompt_annotation_loader.dart';
+import '../../../core/llm/knowledge/prompt_knowledge.dart';
 import '../../../core/llm/prompt/effective_canon_prompt_materializer.dart';
 import '../../../core/llm/prompt/selective_ledger_projection_filter.dart';
 import '../../../core/llm/studio/studio_history_limiter.dart';
@@ -14,9 +16,30 @@ import '../../../core/models/ledger_prompt_injection_policy.dart';
 import '../../../core/services/card_rewriter/effective_canon_context_loader.dart';
 import '../../../core/state/active_selection_provider.dart';
 import '../../../core/state/db_provider.dart';
+import '../../../core/state/memory_settings_provider.dart';
 import '../../../core/state/persona_resolution.dart';
 import '../../../core/state/studio_turn_config_resolver.dart';
 import '../../extensions/services/ext_blocks_prompt_injection.dart';
+import '../providers/prompt_build_providers.dart';
+
+typedef PreviewKnowledgeResolver =
+    Future<(List<String>, PromptKnowledgeExclusions)> Function(
+      String sessionId,
+      EffectiveCanonContext canon,
+    );
+
+final previewKnowledgeResolverProvider = Provider<PreviewKnowledgeResolver>((
+  ref,
+) {
+  final collector = ref.watch(promptInputsCollectorProvider);
+  final books = ref.watch(memoryBookRepoProvider);
+  return (sessionId, canon) async {
+    final book = ref.read(memoryGlobalSettingsProvider).enabled
+        ? await books.getBySessionId(sessionId)
+        : null;
+    return collector.knowledgeFor(book, canon.character, context: canon);
+  };
+});
 
 final class LedgerInjectionModePreview {
   const LedgerInjectionModePreview({required this.mode, required this.value});
@@ -56,6 +79,7 @@ final class CurrentLedgerInjectionPreviewService {
     this._chatRepo,
     this._characterRepo,
     this._canonLoader,
+    this._resolveKnowledge,
     this._resolveTurnConfig,
     this._injectHistory,
     this._resolvePersonaName,
@@ -64,6 +88,7 @@ final class CurrentLedgerInjectionPreviewService {
   final ChatRepo _chatRepo;
   final CharacterRepo _characterRepo;
   final EffectiveCanonContextLoader _canonLoader;
+  final PreviewKnowledgeResolver _resolveKnowledge;
   final Future<StudioTurnConfigSnapshot> Function(String sessionId)
   _resolveTurnConfig;
   final Future<List<ChatMessage>> Function(
@@ -114,7 +139,18 @@ final class CurrentLedgerInjectionPreviewService {
       sessionId: sessionId,
       sourceCharacter: character,
     );
-    final history = await _injectHistory(sessionId, session.messages);
+    final (subjects, exclusions) = await _resolveKnowledge(sessionId, canon);
+    // Validate anchors against the selected story, before extension injection
+    // and Studio's display/selection windows can remove or add messages.
+    final projection = projectPromptKnowledge(
+      canon,
+      subjects: subjects,
+      exclusions: exclusions,
+      messages: session.messages,
+    );
+    final history = exclusions.filter(
+      await _injectHistory(sessionId, exclusions.filter(session.messages)),
+    );
     final settings = turnConfig.pipelineSettings.studioAgent;
     var responderConfig = turnConfig.activeApiConfig;
     final responderConfigId = preset.expensiveApiConfigId;
@@ -171,7 +207,22 @@ final class CurrentLedgerInjectionPreviewService {
       throw const _PreviewChanged();
     }
 
-    final projection = EffectiveCanonPromptProjection.fromContext(canon);
+    // The canon stamp does not cover Memory Book or event visibility edits.
+    final (freshSubjects, freshExclusions) = await _resolveKnowledge(
+      sessionId,
+      canon,
+    );
+    if (!const ListEquality<String>().equals(subjects, freshSubjects) ||
+        !const SetEquality<String>().equals(
+          exclusions.messageIds,
+          freshExclusions.messageIds,
+        ) ||
+        !const SetEquality<String>().equals(
+          exclusions.entryIds,
+          freshExclusions.entryIds,
+        )) {
+      throw const _PreviewChanged();
+    }
     final selectedSwipes = {
       for (final message in selectionWindow) message.id: message.swipeId,
     };
@@ -241,6 +292,7 @@ final currentLedgerInjectionPreviewServiceProvider =
         ref.watch(chatRepoProvider),
         ref.watch(characterRepoProvider),
         ref.watch(effectiveCanonContextLoaderProvider),
+        ref.watch(previewKnowledgeResolverProvider),
         ref.watch(studioTurnConfigResolverProvider).resolve,
         (sessionId, messages) => ref
             .read(extBlocksPromptInjectionProvider)
