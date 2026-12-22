@@ -417,7 +417,7 @@ jobs:
   build-ios:
     needs: metadata
     if: ${{ github.event.inputs.reuse_run_id == '' && github.event.inputs.build_ios == 'true' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
