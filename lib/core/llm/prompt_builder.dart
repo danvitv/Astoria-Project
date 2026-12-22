@@ -921,13 +921,11 @@ PromptResult _assembleMessages({
   // Skip the hard block if the preset already handles studio state via the
   // {{studio_state}} macro — the expanded content carries the
   // <studio_session_state> marker. (Mirrors the {{memory}} dedup at INV-PS5.)
-  var stateRouting = 'no_state_content';
   if (payload.studioSessionStateContent != null &&
       payload.studioSessionStateContent!.isNotEmpty) {
     final hasStudioStateBlock = messages.any(
       (m) => m.content.contains('<studio_session_state>'),
     );
-    stateRouting = hasStudioStateBlock ? 'existing_marker_skip' : 'hard_block';
     if (!hasStudioStateBlock) {
       injectStudioSessionStateBlock(
         messages,
@@ -1137,7 +1135,7 @@ PromptResult _assembleMessages({
     recordedRecallFacts: RecordedRecallFacts.fromPacking(
       memoryDecisions: RecordedMemoryDecisions.capture(
         finalMemoryCoverage,
-        stateRouting: stateRouting,
+        mode: MemoryDecisionMode.ordinary,
         budgetTokens: finalMemorySelection?.budgetTokens,
       ),
       recall: payload.memoryCoverage['rawRecall'],

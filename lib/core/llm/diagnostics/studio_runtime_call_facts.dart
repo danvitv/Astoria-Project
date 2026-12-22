@@ -309,6 +309,11 @@ abstract final class StudioRuntimeCallFacts {
       if (child is List) return false;
       if (child is! Map) continue;
       for (final leaf in child.entries) {
+        if (entry.key == 'studioRecallRouting' &&
+            value[versionKey] == 6 &&
+            leaf.key == 'memoryDecisions') {
+          continue;
+        }
         if (entry.key == 'recallPacking' &&
             ((leaf.key == 'memoryDecisions' &&
                     (value[versionKey] == 5 || value[versionKey] == 7)) ||

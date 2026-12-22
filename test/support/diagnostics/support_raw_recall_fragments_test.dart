@@ -145,7 +145,7 @@ void main() {
         final packing = RecordedRecallFacts.fromPacking(
           memoryDecisions: diagnosis && readRetrieval
               ? const {
-                  'viewpoint': 'ledger_present_focus',
+                  'viewpoint': 'manual',
                   'subjects': 1,
                   'deniedEvents': 1,
                   'deniedSpeech': 1,
@@ -160,13 +160,7 @@ void main() {
                   'budgetUnits': 256,
                   'budgetTrimmed': true,
                   'memoryMacroMissing': false,
-                  'stateRouting': 'existing_marker_skip',
-                  'canonSelected': 2,
-                  'canonDeferred': 1,
-                  'canonDeduped': 3,
-                  'canonUsedUnits': 500,
-                  'canonNominalUnits': 512,
-                  'recallReclaimedUnits': 0,
+                  'stateRouting': 'no_state_content',
                 }
               : null,
           recall: readRetrieval
@@ -357,6 +351,11 @@ void main() {
             final payload =
                 pieces('details').single['payload'] as Map<String, dynamic>;
             if (diagnosis) {
+              expect(payload['mode'], 'ordinary');
+              expect(
+                jsonEncode(payload),
+                isNot(matches('ledger|canon|stateRouting')),
+              );
               expect(
                 payload['exactRecallCandidatePositions'],
                 exactCapture ? [1] : isEmpty,
@@ -378,7 +377,6 @@ void main() {
                   payload['hypotheses'],
                   containsAll([
                     'memory_budget_pressure',
-                    'canon_duplicate_suppression',
                     'viewpoint_filter_may_explain_omission',
                   ]),
                 );

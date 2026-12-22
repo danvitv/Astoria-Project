@@ -74,12 +74,16 @@ Runtime verification is pending.
 
 Ordinary preset-based generation can now retain `memoryDecisions` alongside
 Recall packing. The existing Assistant reader exposes `recordedMemoryDiagnosis`
-with viewpoint reason, exclusion and packing counts, available Ledger decisions,
-hypotheses, unknowns, alternatives and the next check. Only verified offsets in
+with viewpoint reason, exclusion and packing counts, hypotheses, unknowns,
+alternatives and the next check. Ledger is Studio-only. Its absence in ordinary
+chat is expected, even in a session previously used for Studio. Only verified offsets in
 the matching retained capture link Recall to text. The aggregate does not identify
-a character, a secret, or the provider's reasoning. Missing decisions remain
-unknown, including older records, Studio and no-preset assembly. Synthetic
-ordinary Assistant Send tests cover matching, mismatched and absent evidence.
+a character, a secret, or the provider's reasoning. Ordinary no-preset assembly
+reports `no_preset` and the absent Memory block without inventing packing counts.
+Studio records preparation decisions per call through `studioRecallRouting`;
+these do not prove delivery to the provider. Missing or incompatible historical
+Memory decisions remain unknown without discarding valid Recall evidence.
+Synthetic ordinary Assistant Send tests cover matching, mismatched and absent evidence.
 
 - **Committed — consolidation queue (`7e2bbe2c`).** In `applicationData` →
   **Maintenance status** → **Saved Memory consolidation packages**, read local

@@ -1,3 +1,5 @@
+import 'recorded_memory_decisions.dart';
+
 /// Transient provenance for the dedicated Recall slot, never serialized into
 /// a provider request. Positions are collected as the builder emits messages.
 final class StudioRecallRouting {
@@ -21,12 +23,19 @@ final class StudioRecallRouting {
     final recall = coverage['rawRecall'];
     final packing = recall is Map ? recall['finalPacking'] : null;
     if (packing is! Map || packing['selected'] is! List) return null;
+    final budget = coverage['budgetTokens'];
+    final memory = RecordedMemoryDecisions.capture(
+      coverage,
+      mode: MemoryDecisionMode.studio,
+      budgetTokens: budget is int ? budget : null,
+    );
     if (batchBlockCount case final count?) {
       if (lane != 'controller_batch' ||
           request.firstOrNull?['role'] != 'system') {
         return null;
       }
       return validate({
+        'memoryDecisions': ?memory,
         'lane': lane,
         'candidateCount': packing['candidates'],
         'packedFragmentCount': (packing['selected'] as List).length,
@@ -50,6 +59,7 @@ final class StudioRecallRouting {
       }
     }
     return validate({
+      'memoryDecisions': ?memory,
       'candidateCount': packing['candidates'],
       'packedFragmentCount': (packing['selected'] as List).length,
       'packingReason': packing['reason'],
@@ -63,7 +73,8 @@ final class StudioRecallRouting {
     if (value is! Map<String, Object?>) return null;
     final batch = value['lane'] == 'controller_batch';
     final unverifiedBatch = batch && !value.containsKey('unchangedBlockCount');
-    if (value.length !=
+    final hasMemory = value.containsKey('memoryDecisions');
+    if (value.length - (hasMemory ? 1 : 0) !=
             (value.containsKey('lane') && !unverifiedBatch ? 6 : 5) ||
         (value.containsKey('lane') &&
             !const {
@@ -105,6 +116,14 @@ final class StudioRecallRouting {
         (routed > 0 && reason != 'success' && reason != 'legacyContent')) {
       return null;
     }
-    return Map.unmodifiable(value);
+    if (!hasMemory) return Map.unmodifiable(value);
+    return Map.unmodifiable({
+      for (final entry in value.entries)
+        if (entry.key != 'memoryDecisions') entry.key: entry.value,
+      'memoryDecisions': ?RecordedMemoryDecisions.validate(
+        value['memoryDecisions'],
+        mode: MemoryDecisionMode.studio,
+      ),
+    });
   }
 }

@@ -380,7 +380,16 @@ void main() {
         'before',
         'question',
       ]);
-      expect(historical.gameDay, '12');
+      expect(historical.gameDay, isNull);
+      final studio = await builder.collectGenerationContext(
+        charId: 'c1',
+        session: session,
+        apiConfigOverride: const ApiConfig(id: 'api'),
+        excludeSnapshotMessageId: 'target',
+        allowRemoteRetrieval: false,
+        includeEffectiveCanon: true,
+      );
+      expect(studio.gameDay, '12');
       expect(historical.summaryContent, isNull);
       expect(historical.entitiesContent, isNull);
       expect(historical.studioSessionStateContent, isNull);

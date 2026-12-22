@@ -206,6 +206,22 @@ void main() {
 
   test('saved Studio Recall routing requires an exact lane and stage pair', () {
     const counts = {
+      'memoryDecisions': {
+        'mode': 'studio',
+        'viewpoint': 'ledger_present_focus',
+        'subjects': 1,
+        'deniedEvents': 0,
+        'deniedSpeech': 0,
+        'invalidEvents': 0,
+        'excludedEntries': 0,
+        'restrictedSourceIds': 0,
+        'historyRemoved': 0,
+        'recallSourceFence': false,
+        'scored': 1,
+        'sourceWindowExcluded': 0,
+        'packedEntries': 1,
+        'budgetTrimmed': false,
+      },
       'candidateCount': 1,
       'packedFragmentCount': 1,
       'packingReason': 'success',

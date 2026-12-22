@@ -1,3 +1,4 @@
+import 'package:glaze_flutter/core/llm/diagnostics/studio_recall_routing.dart';
 import 'dart:convert';
 
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -505,7 +506,7 @@ void main() {
         name: 'scene.$key',
         value: value,
       );
-      for (final (name, npc, links, present, focus, allowed) in [
+      for (final (name, npc, links, present, focus, studioAllowed) in [
         ('Bob', '', true, '', '', true),
         ('Narrator', '', true, 'Bob', '', true),
         ('Bob', '', true, 'Karl', '', false),
@@ -537,7 +538,9 @@ void main() {
             swipeId: 4,
             committed: false,
             createdAt: tick + 1,
-            trackers: [scene('present_entities', allowed ? 'Karl' : 'Bob')],
+            trackers: [
+              scene('present_entities', studioAllowed ? 'Karl' : 'Bob'),
+            ],
           ),
         );
         await books.updateSettings(
@@ -547,6 +550,8 @@ void main() {
             knowledgeViewpoint: npc,
           ),
         );
+        final allowed =
+            !links || (npc.isEmpty ? name : npc).trim().toLowerCase() == 'bob';
         final character = Character(id: cid, name: name);
         await container.read(characterRepoProvider).put(character);
         final appended = (await chats.appendUserMessageAndClearDraft(
@@ -617,8 +622,53 @@ void main() {
           );
           final decisions =
               assembled.recordedRecallFacts?['memoryDecisions'] as Map;
+          expect(decisions['mode'], 'ordinary');
           expect(
             decisions['viewpoint'],
+            !links
+                ? 'links_filter_inactive'
+                : npc.isNotEmpty
+                ? 'manual'
+                : 'character_fallback',
+          );
+          final fallback = buildPrompt(
+            PromptPayload.fromGenerationContext(inputs, preset: null),
+          );
+          expect(fallback.recordedRecallFacts?['packingOutcome'], 'no_preset');
+          expect(
+            (fallback.recordedRecallFacts?['memoryDecisions']
+                as Map)['viewpoint'],
+            decisions['viewpoint'],
+          );
+          expect(decisions['deniedSpeech'], allowed ? 0 : 1);
+          expect(decisions['historyRemoved'], allowed ? 0 : 1);
+          expect(decisions['recallSourceFence'], !allowed);
+          expect(
+            jsonEncode(decisions),
+            isNot(matches('ORCHID|Bob|Karl|message-1')),
+          );
+          final studioInputs = await builder.collectGenerationContext(
+            charId: cid,
+            session: session,
+            apiConfigOverride: api,
+            skipVectorSearch: true,
+            includeEffectiveCanon: true,
+            readOnlyEffectiveCanon: true,
+          );
+          final studio = const StudioContextPreparer().prepare(
+            inputs: studioInputs,
+            visibleMessageIds: {appended.messages.last.id},
+          );
+          final routed = StudioRecallRouting(
+            studio.diagnostics.memoryCoverage,
+            null,
+            const [],
+          ).observe(const []);
+          final observed = routed?['memoryDecisions'] as Map;
+          expect(observed['mode'], 'studio');
+          expect(observed['deniedSpeech'], studioAllowed ? 0 : 1);
+          expect(
+            observed['viewpoint'],
             !links
                 ? 'links_filter_inactive'
                 : npc.isNotEmpty
@@ -631,29 +681,21 @@ void main() {
                 ? 'ledger_present_focus'
                 : 'ledger_unresolved_focus_all_present',
           );
-          expect(decisions['deniedSpeech'], allowed ? 0 : 1);
-          expect(decisions['historyRemoved'], allowed ? 0 : 1);
-          expect(decisions['recallSourceFence'], !allowed);
-          expect(
-            jsonEncode(decisions),
-            isNot(matches('ORCHID|Bob|Karl|message-1')),
-          );
-          final studio = const StudioContextPreparer().prepare(
-            inputs: inputs,
-            visibleMessageIds: {appended.messages.last.id},
-          );
           expect(
             studio.join(StudioContextSlot.recalledMessages),
             contains('sapphire'),
           );
-          for (final messages in [
-            ordinary.messages,
-            [...studio.dynamicContext, ...studio.history],
-          ]) {
-            final text = messages.map((m) => m.content).join();
-            expect(text, contains('sapphire'));
-            expect(text.contains('ORCHID'), allowed);
-          }
+          expect(
+            [
+              ...studio.dynamicContext,
+              ...studio.history,
+            ].map((m) => m.content).join().contains('ORCHID'),
+            studioAllowed,
+          );
+          expect(
+            ordinary.messages.map((m) => m.content).join().contains('ORCHID'),
+            allowed,
+          );
         }
         final fast = await builder.collectInputs(
           charId: cid,
@@ -695,6 +737,7 @@ void main() {
             session: appended,
             apiConfigOverride: api,
             skipVectorSearch: true,
+            includeEffectiveCanon: true,
             excludeSnapshotMessageId: appended.messages.last.id,
           );
           expect(

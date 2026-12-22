@@ -1,4 +1,6 @@
-/// One ordinary assembly pass. Never serialize subjects, claims, item IDs,
+enum MemoryDecisionMode { ordinary, studio }
+
+/// One assembly pass. Never serialize subjects, claims, item IDs,
 /// tracker values, selection identities, or a copy of the coverage map.
 abstract final class RecordedMemoryDecisions {
   static const _counts = {
@@ -34,25 +36,30 @@ abstract final class RecordedMemoryDecisions {
 
   static Map<String, Object?>? capture(
     Map<String, dynamic> coverage, {
-    required String stateRouting,
+    required MemoryDecisionMode mode,
+    bool fallback = false,
     required int? budgetTokens,
   }) {
     final knowledge = coverage['knowledgeFilter'];
     final entries = coverage['entryIds'];
     if (knowledge is! Map<String, Object?> || entries is! List) return null;
-    final canon = coverage['effectiveCanonPacking'];
+    final canon = mode == MemoryDecisionMode.studio
+        ? coverage['effectiveCanonPacking']
+        : null;
     final decisions = canon is Map ? canon['decisions'] : null;
     int count(List<dynamic> rows, String reason) =>
         rows.where((row) => row is Map && row['reason'] == reason).length;
     return validate({
       ...knowledge,
-      'stateRouting': stateRouting,
+      'mode': mode.name,
+      if (fallback) 'assembly': 'no_preset',
       'scored': coverage['candidatesTotal'],
-      'sourceWindowExcluded': coverage['excludedBySourceWindow'],
-      'packedEntries': entries.length,
+      if (!fallback) 'sourceWindowExcluded': coverage['excludedBySourceWindow'],
+      if (!fallback) 'packedEntries': entries.length,
       'budgetUnits': ?budgetTokens,
-      'budgetTrimmed': coverage['budgetTrimmed'],
-      'memoryMacroMissing': coverage['memoryMacroMissing'],
+      if (!fallback) 'budgetTrimmed': coverage['budgetTrimmed'],
+      if (!fallback && mode == MemoryDecisionMode.ordinary)
+        'memoryMacroMissing': coverage['memoryMacroMissing'],
       if (canon is Map && decisions is List) ...{
         'canonSelected': count(decisions, 'selected'),
         'canonDeferred': count(decisions, 'budgetDeferred'),
@@ -61,30 +68,44 @@ abstract final class RecordedMemoryDecisions {
         'canonNominalUnits': canon['nominalTokens'],
         'recallReclaimedUnits': canon['reclaimedRecallBudgetTokens'],
       },
-    });
+    }, mode: mode);
   }
 
-  static Map<String, Object?>? validate(Object? value) {
+  static Map<String, Object?>? validate(
+    Object? value, {
+    MemoryDecisionMode mode = MemoryDecisionMode.ordinary,
+  }) {
     if (value is! Map<String, Object?>) return null;
+    final studio = mode == MemoryDecisionMode.studio;
+    // Old ordinary records may contain scene-derived decisions. Drop that
+    // optional unit rather than relabelling its viewpoint or losing Recall.
+    final legacy = !value.containsKey('mode');
+    if (legacy
+        ? studio || value['stateRouting'] != 'no_state_content'
+        : value['mode'] != mode.name) {
+      return null;
+    }
+    final fallback = !studio && !legacy && value['assembly'] == 'no_preset';
     final counts = {
       ..._counts,
-      if (value.containsKey('excludedFacts')) ..._projection,
-      if (value.containsKey('canonSelected')) ..._canon,
+      if (studio && value.containsKey('excludedFacts')) ..._projection,
+      if (studio && value.containsKey('canonSelected')) ..._canon,
       if (value.containsKey('budgetUnits')) 'budgetUnits',
     };
-    if (value.length != counts.length + _flags.length + 2 ||
-        !_flags.every((k) => value[k] is bool) ||
+    final flags = {..._flags};
+    if (studio || fallback) flags.remove('memoryMacroMissing');
+    if (fallback) {
+      flags.remove('budgetTrimmed');
+      counts.removeAll({'sourceWindowExcluded', 'packedEntries'});
+    }
+    if (value.length != counts.length + flags.length + (fallback ? 3 : 2) ||
+        !flags.every((k) => value[k] is bool) ||
         !counts.every(
           (k) => switch (value[k]) {
             int n => n >= 0 && n <= 16777216,
             _ => false,
           },
-        ) ||
-        !const {
-          'no_state_content',
-          'existing_marker_skip',
-          'hard_block',
-        }.contains(value['stateRouting'])) {
+        )) {
       return null;
     }
     int n(String key) => value[key] as int;
@@ -94,11 +115,10 @@ abstract final class RecordedMemoryDecisions {
         subjects == 0 &&
             n('deniedEvents') == 0 &&
             !value.containsKey('excludedFacts'),
-      'manual' ||
-      'ledger_present_focus' ||
-      'character_fallback' => subjects == 1,
+      'ledger_present_focus' => studio && subjects == 1,
+      'manual' || 'character_fallback' => subjects == 1,
       'ledger_all_present' ||
-      'ledger_unresolved_focus_all_present' => subjects > 0,
+      'ledger_unresolved_focus_all_present' => studio && subjects > 0,
       _ => false,
     };
     if (!valid ||
@@ -109,18 +129,24 @@ abstract final class RecordedMemoryDecisions {
             (n('historyRemoved') != 0 || value['recallSourceFence'] == true)) ||
         (counts.contains('recallReclaimedUnits') &&
             n('recallReclaimedUnits') > 5000) ||
-        n('sourceWindowExcluded') > n('scored')) {
+        (!fallback && n('sourceWindowExcluded') > n('scored'))) {
       return null;
     }
-    return Map.unmodifiable(value);
+    return Map.unmodifiable({
+      'mode': mode.name,
+      'viewpoint': value['viewpoint'],
+      if (fallback) 'assembly': 'no_preset',
+      for (final key in [...counts, ...flags]) key: value[key],
+    });
   }
 
   /// Only accepts the same validated call's packing and exact-offset projection.
   static Map<String, Object?> assessment(
     Map<String, Object?> packing,
-    Map<String, Object?>? fragments,
-  ) {
-    final memory = validate(packing['memoryDecisions']);
+    Map<String, Object?>? fragments, {
+    MemoryDecisionMode mode = MemoryDecisionMode.ordinary,
+  }) {
+    final memory = validate(packing['memoryDecisions'], mode: mode);
     final rows = (fragments?['fragments'] as List?)
         ?.cast<Map<String, Object?>>();
     final exact = [
@@ -129,6 +155,10 @@ abstract final class RecordedMemoryDecisions {
     ];
     bool positive(String key) => ((memory?[key] as int?) ?? 0) > 0;
     return {
+      'mode': mode.name,
+      'scope': mode == MemoryDecisionMode.studio
+          ? 'prepared_context_only'
+          : 'local_assembly_only',
       'observations': ?memory,
       'exactRecallCandidatePositions': exact,
       'hypotheses': [
@@ -144,7 +174,9 @@ abstract final class RecordedMemoryDecisions {
       ],
       'unknown': [
         if (memory == null) 'memory_decisions_unavailable',
-        if (memory?['canonSelected'] == null) 'canon_packing_unavailable',
+        if (mode == MemoryDecisionMode.studio &&
+            memory?['canonSelected'] == null)
+          'canon_packing_unavailable',
         if (rows == null || fragments?['omittedCount'] != 0)
           'fragment_coverage_incomplete',
         if (exact.isEmpty) 'no_exact_captured_fragment_link',

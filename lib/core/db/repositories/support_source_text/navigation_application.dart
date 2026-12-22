@@ -823,6 +823,20 @@ extension _NavApplication on SupportSourceNavigationRepo {
         if (encoded != null &&
             _projectionPolicy!.redactText(encoded) == encoded) {
           emit(summary, 'recordedStudioRuntime');
+          final facts = runtime['callFacts'];
+          final routing = facts is Map ? facts['studioRecallRouting'] : null;
+          if (routing is Map<String, Object?> &&
+              routing.containsKey('memoryDecisions')) {
+            final diagnosis = RecordedMemoryDecisions.assessment(
+              routing,
+              null,
+              mode: MemoryDecisionMode.studio,
+            );
+            final text = jsonEncode(diagnosis);
+            if (_projectionPolicy!.redactText(text) == text) {
+              emit(diagnosis, 'recordedMemoryDiagnosis');
+            }
+          }
         }
       }
       final observation = RecordedCallFailure.fromColumns(row);

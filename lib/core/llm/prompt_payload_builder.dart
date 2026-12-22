@@ -9,7 +9,6 @@ import '../db/repositories/chat_message_storage_repo.dart';
 import '../models/character.dart';
 import '../models/chat_message.dart';
 import '../models/historical_message_window.dart';
-import '../db/repositories/ledger_raw_tracker_state_reader.dart';
 import '../db/repositories/memory_event_prompt_annotation_loader.dart';
 import 'message_recall_source_clock.dart';
 import '../utils/cast_helpers.dart';
@@ -214,8 +213,7 @@ class PromptPayloadBuilder {
       session = session.copyWith(messages: historicalWindow.messages);
       traceCollection('historical window loaded');
     }
-    final effectiveContext =
-        session == null || (!includeEffectiveCanon && historicalWindow == null)
+    final effectiveContext = session == null || !includeEffectiveCanon
         ? null
         : readOnlyEffectiveCanon
         ? await _ref
@@ -324,7 +322,7 @@ class PromptPayloadBuilder {
       );
       restricted = exclusions.entryIds.isNotEmpty;
       (int, int, int)? canonExclusions;
-      if (effectiveContext != null && includeEffectiveCanon) {
+      if (effectiveContext != null) {
         effectiveProjection = projectPromptKnowledge(
           effectiveContext,
           subjects: subjects,
@@ -808,13 +806,7 @@ class PromptPayloadBuilder {
     }
 
     final clockTrackers =
-        effectiveContext?.committedTrackers ??
-        (sessionId == null
-            ? const <Tracker>[]
-            : (await LedgerRawTrackerStateReader(_ref.read(appDbProvider)).read(
-                sessionId,
-                historicalWindow: historicalWindow,
-              )).committedTrackers);
+        effectiveContext?.committedTrackers ?? const <Tracker>[];
     await _ensureEffectiveCanonCurrent(
       charId: effectiveCharId,
       session: session,

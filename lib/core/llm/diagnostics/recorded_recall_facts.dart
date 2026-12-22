@@ -72,6 +72,27 @@ abstract final class RecordedRecallFacts {
 
   static Map<String, Object?>? validate(Object? value) {
     if (value is! Map<String, Object?>) return null;
+    // Fallback never runs the packer: there are no candidate/rejection counts.
+    if (value['packingOutcome'] == 'no_preset') {
+      if (value['assembledBlock'] != 'absent' ||
+          value.keys.any(
+            (key) => !const {
+              'packingOutcome',
+              'assembledBlock',
+              'memoryDecisions',
+              'requestMessageIndex',
+            }.contains(key),
+          ) ||
+          value['requestMessageIndex'] != null) {
+        return null;
+      }
+      final memory = RecordedMemoryDecisions.validate(value['memoryDecisions']);
+      return Map.unmodifiable({
+        'packingOutcome': 'no_preset',
+        'assembledBlock': 'absent',
+        if (memory?['assembly'] == 'no_preset') 'memoryDecisions': memory,
+      });
+    }
     final baseLength = value.keys
         .where((key) => !_optionalFields.contains(key))
         .length;
@@ -149,9 +170,11 @@ abstract final class RecordedRecallFacts {
             entry.key != 'retrievalDecisions')
           entry.key: entry.value,
       'fragmentDecisions': ?fragmentDecisions,
-      'memoryDecisions': ?RecordedMemoryDecisions.validate(
-        value['memoryDecisions'],
-      ),
+      if (value['memoryDecisions'] is! Map ||
+          (value['memoryDecisions'] as Map)['assembly'] == null)
+        'memoryDecisions': ?RecordedMemoryDecisions.validate(
+          value['memoryDecisions'],
+        ),
       'retrievalDecisions': ?retrievalDecisions,
     });
   }

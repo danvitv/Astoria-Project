@@ -422,6 +422,7 @@ Do not reapply an older timeskip or treat future plans as elapsed time.
           );
     final memoryCoverage = {
       ...baseMemoryCoverage,
+      if (memory != null) 'budgetTokens': memory.selection.budgetTokens,
       if (ledger != null)
         'effectiveCanonPacking': _packingDiagnostics(
           ledger.packingDiagnostics,
@@ -468,6 +469,7 @@ Do not reapply an older timeskip or treat future plans as elapsed time.
     // from another window. Only the already resolved packing facts are valid
     // here; raw-recall finalPacking is added by this context's resolver below.
     'diagnosticsOmitted': true,
+    'knowledgeFilter': ?inputs.memoryCoverage['knowledgeFilter'],
     if (memory != null) ...{
       'packingMode': inputs.memoryPackingMode,
       'excerptTokensPerChunk': inputs.memoryExcerptTokensPerChunk,

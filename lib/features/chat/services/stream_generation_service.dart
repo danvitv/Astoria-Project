@@ -296,7 +296,9 @@ class StreamGenerationService {
         continueInstruction: continueTargetId == null
             ? null
             : kContinueInstruction,
-        includeEffectiveCanon: turnConfig.enabled,
+        // Ledger is a Studio-only prompt authority. Ordinary generation,
+        // including fast/no-preset fallback, must not load persisted canon.
+        includeEffectiveCanon: studioConfig != null && turnConfig.enabled,
         recordRecallRetrievalDecisions: ordinarySend,
         // Legacy and interrupted retries retain the original projection.
         excludeSnapshotMessageId: studioFinalOnly

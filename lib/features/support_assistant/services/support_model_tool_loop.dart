@@ -57,7 +57,7 @@ const _supportSourceInstruction =
     'Cite Record number, field and observed counts separately from hypotheses, missing evidence, alternatives and next check. '
     'Use only the same source and record in this snapshot. If the turn is uncertain ask which one; never reconstruct from current settings. '
     'Memory + Links requires every viewpoint to understand speech explicitly; witness alone is insufficient. '
-    'Excluded entries suppress summary lookup. Source fences are not Recall rejection counts. Canon packing, state marker skips and packed entries are local decisions only. '
+    'Excluded entries suppress summary lookup. Source fences are not Recall rejection counts. Ordinary has no Ledger. no_preset omits Memory and Recall blocks without packing. For Studio read recordedMemoryDiagnosis beside recordedStudioRuntime in Retained transport and parser outcomes. Prepared context counts do not prove routing or delivery. '
     'Counts cannot identify a character, secret or entry. Check exactRecallCandidatePositions against matching fragment offsets and captured text before suggesting exposure. '
     'Match recordedRawRecall, recordedRawRecallRetrieval, recordedRawRecallFragments and capturedRawRecallText by Record number. '
     'Retrieval decisions describe the observed ranking input and verification, not all indexed excerpts. '

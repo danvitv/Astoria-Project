@@ -87,20 +87,12 @@ class PromptInputsCollector {
     }
     final loader = MemoryEventPromptAnnotationLoader(_ref.read(appDbProvider));
     final manual = book.settings.knowledgeViewpoint.trim();
-    // Historical callers supply the already fenced context, even when Ledger
-    // prompt injection is disabled. Never replace an empty prefix with live state.
+    // Only Studio supplies a turn-fenced scene. Never fetch live state here.
     final (subjects, reason) = manual.isNotEmpty
         ? ([manual], 'manual')
-        : _sceneSubjects(
-            context ??
-                await _ref
-                    .read(effectiveCanonContextLoaderProvider)
-                    .loadReadOnly(
-                      sessionId: book.sessionId,
-                      sourceCharacter: character,
-                    ),
-            character.name,
-          );
+        : context == null
+        ? ([character.name], 'character_fallback')
+        : _sceneSubjects(context, character.name);
     onViewpoint?.call(reason);
     return (
       subjects,

@@ -1,5 +1,6 @@
 import '../models/chat_message.dart';
 import 'context_calculator.dart';
+import 'diagnostics/recorded_memory_decisions.dart';
 import 'history_assembler.dart';
 import 'macro_engine.dart';
 import 'prompt_builder.dart';
@@ -101,5 +102,15 @@ PromptResult buildFallbackPrompt(PromptPayload payload) {
     // Retrieval diagnostics are selection evidence, not an injection claim.
     // The fallback still omits memory/recall blocks, but must retain the result.
     memoryCoverage: payload.memoryCoverage,
+    recordedRecallFacts: {
+      'packingOutcome': 'no_preset',
+      'assembledBlock': 'absent',
+      'memoryDecisions': ?RecordedMemoryDecisions.capture(
+        payload.memoryCoverage,
+        mode: MemoryDecisionMode.ordinary,
+        fallback: true,
+        budgetTokens: payload.memorySelection?.budgetTokens,
+      ),
+    },
   );
 }

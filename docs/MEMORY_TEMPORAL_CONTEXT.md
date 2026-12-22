@@ -29,8 +29,10 @@ reason to rewrite the episode.
 
 ## Character knowledge in Memory + Links
 
-Leave the Memory + Links viewpoint blank for automatic selection on each
-request. The effective Ledger scene at the requested turn supplies
+An explicit Memory + Links viewpoint selects one NPC in either mode. With
+the field blank, ordinary chat uses the card name, even after a Studio turn
+in the same session. Only Studio uses automatic scene selection. Its
+effective Ledger scene at the requested turn supplies
 `scene.present_entities`. With no participants, use the card name. With
 multiple participants, require evidence for all of them unless the nonempty
 focus fields (`scene.focus_npc`, `scene.focus_entity`, `scene.speaker`,

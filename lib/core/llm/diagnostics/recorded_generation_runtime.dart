@@ -38,7 +38,9 @@ abstract final class RecordedGenerationRuntime {
     final callFacts = GenerationRuntimeCallFacts.fromSavedPayload(
       row['payload_json'],
     );
-    if (callFacts == null) return null;
+    if (callFacts == null || callFacts.containsKey('studioRequestBudget')) {
+      return null;
+    }
     final branch = (callFacts['streamObservation'] as Map)['completionBranch'];
     final consistent = succeeded
         ? branch == 'complete'

@@ -72,7 +72,9 @@ for the committed baseline, working-tree work and dated evidence.
 Start with the selected response and variant. For a question like “Why did
 Karl mention the code?”, use only evidence linked to that generation:
 
-1. Check which viewpoint policy was recorded. A current Ledger preview or a
+1. Identify the generation mode first. Ordinary generation has no Ledger.
+   Do not treat absent Ledger data as a fault or suggest checking scene focus
+   for an ordinary reply. Check which viewpoint policy was recorded. A current Ledger preview or a
    later change to the Memory Book cannot establish the earlier viewpoint.
 2. Distinguish source filtering from ranking, budget trimming and duplicate
    removal. An exclusion count does not identify a particular secret. A
@@ -125,7 +127,7 @@ Memory fork chronology and sync ownership are covered in
 and [cloud sync payloads](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals).
 Accepted-event replacement history is implemented. The character filter matches
 exact names ignoring case and outer whitespace. With no manual override,
-Memory + Links follows the effective Ledger scene, requiring common knowledge
+ordinary Memory + Links uses the card name. Studio follows the effective Ledger scene, requiring common knowledge
 when multiple participants have no unique focus. See [viewpoint selection](MEMORY_TEMPORAL_CONTEXT.md#character-knowledge-in-memory--links).
 Alias resolution remains unsupported.
 

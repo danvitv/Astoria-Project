@@ -140,6 +140,7 @@ abstract final class RecordedStudioRuntime {
             }.contains(reason)
         ? StudioRuntimeCallFacts.fromSavedPayload(row['payload_json'])
         : null;
+    if (callFacts?.containsKey('recallPacking') == true) callFacts = null;
     if (callFacts != null) {
       final branch =
           (callFacts['streamObservation'] as Map)['completionBranch'];
