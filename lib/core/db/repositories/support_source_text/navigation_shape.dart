@@ -205,7 +205,9 @@ extension _NavShapes on SupportSourceNavigationRepo {
     nav.SourceState? state,
     nav.Binding? binding,
     String? role,
+    String? label,
   }) => nav.DataRecord(
+    label: label,
     selection: nav.Selection.record(section, recordId),
     kind: kind,
     payload: value,
@@ -224,6 +226,7 @@ extension _NavShapes on SupportSourceNavigationRepo {
     nav.SectionKind kind,
     Map<String, Object?> values, {
     Set<String> private = const {},
+    String? label,
     nav.SourceState? state,
     nav.Binding? binding,
   }) {
@@ -240,6 +243,7 @@ extension _NavShapes on SupportSourceNavigationRepo {
             '$prefix:${n++}',
             kind,
             value,
+            label: label,
             state: state,
             binding: binding,
             role:

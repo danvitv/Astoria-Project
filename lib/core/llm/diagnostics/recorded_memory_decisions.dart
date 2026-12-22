@@ -1,3 +1,5 @@
+import 'recorded_memory_entries.dart';
+
 enum MemoryDecisionMode { ordinary, studio }
 
 /// One assembly pass. Never serialize subjects, claims, item IDs,
@@ -38,6 +40,7 @@ abstract final class RecordedMemoryDecisions {
     Map<String, dynamic> coverage, {
     required MemoryDecisionMode mode,
     bool fallback = false,
+    Object? entriesEvidence,
     required int? budgetTokens,
   }) {
     final knowledge = coverage['knowledgeFilter'];
@@ -51,6 +54,7 @@ abstract final class RecordedMemoryDecisions {
         rows.where((row) => row is Map && row['reason'] == reason).length;
     return validate({
       ...knowledge,
+      if (!fallback) RecordedMemoryEntries.field: ?entriesEvidence,
       'mode': mode.name,
       if (fallback) 'assembly': 'no_preset',
       'scored': coverage['candidatesTotal'],
@@ -98,7 +102,13 @@ abstract final class RecordedMemoryDecisions {
       flags.remove('budgetTrimmed');
       counts.removeAll({'sourceWindowExcluded', 'packedEntries'});
     }
-    if (value.length != counts.length + flags.length + (fallback ? 3 : 2) ||
+    final hasEntries =
+        !fallback && !legacy && value.containsKey(RecordedMemoryEntries.field);
+    if (value.length !=
+            counts.length +
+                flags.length +
+                (fallback ? 3 : 2) +
+                (hasEntries ? 1 : 0) ||
         !flags.every((k) => value[k] is bool) ||
         !counts.every(
           (k) => switch (value[k]) {
@@ -133,6 +143,8 @@ abstract final class RecordedMemoryDecisions {
       return null;
     }
     return Map.unmodifiable({
+      if (hasEntries)
+        RecordedMemoryEntries.field: ?RecordedMemoryEntries.validate(value),
       'mode': mode.name,
       'viewpoint': value['viewpoint'],
       if (fallback) 'assembly': 'no_preset',
@@ -144,9 +156,23 @@ abstract final class RecordedMemoryDecisions {
   static Map<String, Object?> assessment(
     Map<String, Object?> packing,
     Map<String, Object?>? fragments, {
+    String? Function(String)? revisionReference,
     MemoryDecisionMode mode = MemoryDecisionMode.ordinary,
   }) {
-    final memory = validate(packing['memoryDecisions'], mode: mode);
+    final validated = validate(packing['memoryDecisions'], mode: mode);
+    final memory = validated == null ? null : Map.of(validated);
+    final evidence =
+        memory?.remove(RecordedMemoryEntries.field)
+            as List<Map<String, Object?>>?;
+    final decisions = [
+      for (final row in evidence ?? const <Map<String, Object?>>[])
+        if (revisionReference?.call(row['digest'] as String) case final ref?)
+          {
+            'revisionReference': ref,
+            for (final e in row.entries)
+              if (e.key != 'digest') e.key: e.value,
+          },
+    ];
     final rows = (fragments?['fragments'] as List?)
         ?.cast<Map<String, Object?>>();
     final exact = [
@@ -160,6 +186,13 @@ abstract final class RecordedMemoryDecisions {
           ? 'prepared_context_only'
           : 'local_assembly_only',
       'observations': ?memory,
+      if (decisions.isNotEmpty) ...{
+        'entryDecisions': decisions,
+        'unreportedCount':
+            (memory!['scored'] as int) +
+            (memory['excludedEntries'] as int) -
+            decisions.length,
+      },
       'exactRecallCandidatePositions': exact,
       'hypotheses': [
         if (positive('deniedSpeech')) 'speech_not_understood_by_all_viewpoints',
@@ -173,6 +206,8 @@ abstract final class RecordedMemoryDecisions {
         if (exact.isNotEmpty) 'possible_recall_route_check_excerpt_first',
       ],
       'unknown': [
+        if (decisions.isEmpty && memory?['assembly'] != 'no_preset')
+          'entry_decisions_unavailable',
         if (memory == null) 'memory_decisions_unavailable',
         if (mode == MemoryDecisionMode.studio &&
             memory?['canonSelected'] == null)

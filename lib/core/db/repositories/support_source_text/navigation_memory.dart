@@ -54,6 +54,27 @@ const _memoryTables = <_NavTable>[
 ];
 
 extension _NavMemory on SupportSourceNavigationRepo {
+  String _revisionReference(String digest) => _studioRunReferences
+      .convert(utf8.encode(jsonEncode(['memory-revision-v1', digest])))
+      .toString()
+      .substring(0, 32);
+
+  String? _revisionLabel(_NavSource source, Map<String, Object?> object) {
+    // Optional join, independent of access to the original scalar fields.
+    try {
+      final digest = RecordedMemoryEntries.fingerprint(
+        source.observation.key.nativeId,
+        MemoryEntry.fromJson(Map.of(object)),
+      );
+      if (digest != null) {
+        return 'revisionReference ${_revisionReference(digest)}';
+      }
+    } catch (_) {
+      // A legacy row may be readable without having a usable typed revision.
+    }
+    return null;
+  }
+
   nav.Binding _memoryBinding(_NavSource source, Map<String, Object?> object) {
     final manifest = object['sourceManifest'];
     var evidence = nav.EvidenceState.unknown;
@@ -258,6 +279,7 @@ extension _NavMemory on SupportSourceNavigationRepo {
         prefix,
         draft ? nav.SectionKind.memoryDraft : nav.SectionKind.memoryEntry,
         object,
+        label: draft ? null : _revisionLabel(source, object),
         binding: binding,
         state: state,
         private: const {

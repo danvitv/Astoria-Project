@@ -16,6 +16,7 @@ import 'context_calculator.dart';
 import 'history_trim.dart';
 import 'diagnostics/recorded_recall_facts.dart';
 import 'diagnostics/recorded_memory_decisions.dart';
+import 'diagnostics/recorded_memory_entries.dart';
 import 'lorebook_scanner.dart';
 import 'prompt_block_resolver.dart';
 import 'prompt_regex_applicator.dart';
@@ -1135,6 +1136,12 @@ PromptResult _assembleMessages({
     recordedRecallFacts: RecordedRecallFacts.fromPacking(
       memoryDecisions: RecordedMemoryDecisions.capture(
         finalMemoryCoverage,
+        entriesEvidence: RecordedMemoryEntries.capture(
+          payload.sessionId,
+          payload.memoryCoverage['deniedRevisions'],
+          finalMemorySelection,
+          finalExcerptSelection,
+        ),
         mode: MemoryDecisionMode.ordinary,
         budgetTokens: finalMemorySelection?.budgetTokens,
       ),

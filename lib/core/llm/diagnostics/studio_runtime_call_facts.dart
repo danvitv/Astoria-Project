@@ -242,7 +242,20 @@ abstract final class StudioRuntimeCallFacts {
       'studioRecallRouting': ?routing,
     };
     // Never let NaN, infinities, unknown strings or unbounded counts reach JSON.
-    return validate(candidate) == null ? const {} : Map.unmodifiable(candidate);
+    if (validate(candidate) == null) return const {};
+    // Preserve the underlying call if the optional entry trace would exceed
+    // the saved reader's envelope, including transport attempt timestamps.
+    final facts = routing ?? recall;
+    final memory = facts?['memoryDecisions'];
+    if (memory is Map<String, Object?> &&
+        memory.containsKey('entryDecisions') &&
+        utf8.encode(jsonEncode(candidate)).length > maxPayloadBytes - 128) {
+      candidate[routing != null ? 'studioRecallRouting' : 'recallPacking'] = {
+        ...facts!,
+        'memoryDecisions': Map.of(memory)..remove('entryDecisions'),
+      };
+    }
+    return Map.unmodifiable(candidate);
   }
 
   /// Called only AFTER native event columns/identity/truncation are recognized.

@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/repositories/llm_request_capture_repo.dart';
 import 'package:glaze_flutter/core/llm/diagnostics/generation_runtime_call_facts.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/recorded_memory_entries.dart';
+import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/memory_entry_revisions.dart';
 import 'package:glaze_flutter/core/llm/diagnostics/recorded_recall_facts.dart';
 import 'package:glaze_flutter/core/llm/diagnostics/recorded_recall_fragment_decisions.dart';
 import 'package:glaze_flutter/core/llm/prompt/recalled_message_chunk.dart';
@@ -117,6 +120,18 @@ void main() {
       tester,
       f,
     ) async {
+      final join = diagnosis && readRetrieval;
+      final entry = MemoryEntryRevisions.initialize(
+        const MemoryEntry(
+          id: 'PRIVATE_ENTRY_ID',
+          title: 'Synthetic pine',
+          content: 'PRIVATE_STORY',
+        ),
+      );
+      final digest = RecordedMemoryEntries.fingerprint(
+        'PRIVATE_RECALL_SESSION',
+        entry,
+      )!;
       await backupLoopReal(tester, () async {
         await f.native.permissions.initializeGlobalFromNative(
           f.native.session,
@@ -144,7 +159,7 @@ void main() {
             );
         final packing = RecordedRecallFacts.fromPacking(
           memoryDecisions: diagnosis && readRetrieval
-              ? const {
+              ? {
                   'viewpoint': 'manual',
                   'subjects': 1,
                   'deniedEvents': 1,
@@ -160,7 +175,15 @@ void main() {
                   'budgetUnits': 256,
                   'budgetTrimmed': true,
                   'memoryMacroMissing': false,
-                  'stateRouting': 'no_state_content',
+                  'mode': 'ordinary',
+                  'entryDecisions': [
+                    {
+                      'digest': digest,
+                      'decision': 'packed',
+                      'keywordMatch': true,
+                      'positiveVectorScore': false,
+                    },
+                  ],
                 }
               : null,
           recall: readRetrieval
@@ -217,6 +240,23 @@ void main() {
           ['PRIVATE_RECALL_SESSION', 'recall-fixture-character', '[]'],
         );
         const run = '0123456789abcdef0123456789abcdef';
+        if (join) {
+          final saved = exactCapture
+              ? entry
+              : MemoryEntryRevisions.prepare(
+                  entry.copyWith(content: 'PRIVATE_CHANGED'),
+                  entry,
+                );
+          await f.native.db.customStatement(
+            'INSERT INTO memory_book_rows(session_id, entries_json, settings_json, pending_drafts_json, last_processed_message_count, updated_at) VALUES(?,?,?, ?,0,1)',
+            [
+              'PRIVATE_RECALL_SESSION',
+              jsonEncode([saved]),
+              '{}',
+              '[]',
+            ],
+          );
+        }
         const context = LlmCaptureContext(
           stage: 'main',
           sessionId: 'PRIVATE_RECALL_SESSION',
@@ -290,6 +330,12 @@ void main() {
         try {
           final calls = switch (round) {
             1 => [
+              if (join)
+                (
+                  'books',
+                  'astoria_sources_list',
+                  <String, Object?>{'domain': 'memory'},
+                ),
               (
                 'catalog',
                 'astoria_sources_list',
@@ -297,6 +343,16 @@ void main() {
               ),
             ],
             2 => [
+              if (join)
+                (
+                  'match',
+                  'astoria_source_search',
+                  <String, Object?>{
+                    'source': (result('books')['data']['pieces'] as List)
+                        .single['source'],
+                    'literal': 'Synthetic pine',
+                  },
+                ),
               (
                 'roots',
                 'astoria_source_contents',
@@ -372,6 +428,14 @@ void main() {
                 expect(payload, isNot(contains('observations')));
                 expect(payload['hypotheses'], isEmpty);
               } else {
+                final hit = pieces(
+                  'match',
+                ).singleWhere((p) => p['kind'] == 'memoryEntry');
+                final ref = (payload['entryDecisions'] as List)
+                    .single['revisionReference'];
+                expect(ref, matches(r'^[a-f0-9]{32}$'));
+                expect(hit['label'], startsWith('revisionReference '));
+                expect(hit['label'] == 'revisionReference $ref', exactCapture);
                 expect(payload['observations']['deniedSpeech'], 1);
                 expect(
                   payload['hypotheses'],
@@ -455,6 +519,10 @@ void main() {
       expect(f.wire, hasLength(5));
       final outgoing = jsonEncode(f.wire);
       for (final private in [
+        digest,
+        'PRIVATE_ENTRY_ID',
+        'PRIVATE_STORY',
+        'PRIVATE_CHANGED',
         'PRIVATE_PACKED_TEXT',
         'PRIVATE_OTHER_CAPTURE',
         'PRIVATE_VISIBLE_TEXT',

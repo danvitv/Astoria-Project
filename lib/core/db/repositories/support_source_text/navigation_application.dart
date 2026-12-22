@@ -680,6 +680,7 @@ extension _NavApplication on SupportSourceNavigationRepo {
         final diagnosis = RecordedMemoryDecisions.assessment(
           packing,
           fragmentsAdmitted ? fragments : null,
+          revisionReference: _revisionReference,
         );
         final encodedDiagnosis = jsonEncode(diagnosis);
         if (_projectionPolicy!.redactText(encodedDiagnosis) ==
@@ -831,6 +832,7 @@ extension _NavApplication on SupportSourceNavigationRepo {
               routing,
               null,
               mode: MemoryDecisionMode.studio,
+              revisionReference: _revisionReference,
             );
             final text = jsonEncode(diagnosis);
             if (_projectionPolicy!.redactText(text) == text) {

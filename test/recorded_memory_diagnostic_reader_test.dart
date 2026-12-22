@@ -6,6 +6,10 @@ import 'package:glaze_flutter/core/models/character.dart';
 import 'package:glaze_flutter/core/models/api_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/llm/diagnostics/recorded_memory_decisions.dart';
+import 'package:glaze_flutter/core/llm/diagnostics/recorded_memory_entries.dart';
+import 'package:glaze_flutter/core/llm/memory_selector.dart';
+import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/preset.dart';
 
 void main() {
   Map<String, dynamic> coverage(String viewpoint) => {
@@ -26,6 +30,85 @@ void main() {
     'budgetTrimmed': false,
     'memoryMacroMissing': false,
   };
+
+  test(
+    'ordinary final pack distinguishes explicit removal and unknown omission',
+    () {
+      const selected = MemoryEntry(
+        id: 'PRIVATE_A',
+        content: 'PRIVATE_BODY that cannot fit in a single token',
+      );
+      const other = MemoryEntry(id: 'PRIVATE_B', content: 'PRIVATE_BODY');
+      final result = buildPrompt(
+        PromptPayload(
+          character: const Character(id: 'c', name: 'PRIVATE'),
+          history: const [],
+          apiConfig: const ApiConfig(id: 'a'),
+          sessionId: 'session',
+          preset: const Preset(
+            id: 'preset',
+            name: 'preset',
+            blocks: [
+              PresetBlock(
+                id: 'chat_history',
+                name: 'History',
+                role: 'system',
+                content: '',
+              ),
+            ],
+          ),
+          memoryCoverage: coverage('manual'),
+          memoryPackingMode: 'full',
+          memorySelection: const MemorySelection(
+            entries: [selected],
+            budgetTokens: 1,
+            allScores: [
+              MemoryCandidateScore(entry: selected, score: 2),
+              MemoryCandidateScore(entry: other, score: 1),
+            ],
+          ),
+        ),
+      );
+      final facts = result.recordedRecallFacts!;
+      final memory = facts['memoryDecisions'] as Map<String, Object?>;
+      final rows = memory['entryDecisions'] as List;
+      expect(rows.map((e) => e['decision']), [
+        'budget_removed',
+        'not_packed_unknown',
+      ]);
+      expect(
+        rows.first['digest'],
+        RecordedMemoryEntries.fingerprint('session', selected),
+      );
+      expect(
+        rows.first['digest'],
+        isNot(RecordedMemoryEntries.fingerprint('other', selected)),
+      );
+      expect(jsonEncode(memory), isNot(contains('PRIVATE')));
+      for (final invalid in [
+        {...memory, 'budgetTrimmed': false},
+        {
+          ...memory,
+          'entryDecisions': [rows.first, rows.first],
+        },
+        {
+          ...memory,
+          'entryDecisions': [
+            {'digest': rows.first['digest'], 'decision': 'PRIVATE'},
+          ],
+        },
+      ]) {
+        final diagnosis = RecordedMemoryDecisions.assessment(
+          {'memoryDecisions': invalid},
+          null,
+          revisionReference: (_) => 'opaque',
+        );
+        expect(diagnosis, isNot(contains('entryDecisions')));
+        expect(diagnosis['unknown'], contains('entry_decisions_unavailable'));
+        expect(diagnosis['observations'], contains('scored'));
+      }
+    },
+  );
 
   test('ordinary reader rejects Ledger-derived viewpoints', () {
     expect(

@@ -15,6 +15,7 @@ import '../macro_engine.dart';
 import '../memory_selector.dart';
 import '../prompt/lorebook_context_resolver.dart';
 import '../prompt/memory_block_injector.dart' show finalizeMemoryCoverage;
+import '../diagnostics/recorded_memory_entries.dart';
 import '../prompt/memory_context_resolver.dart';
 import '../prompt/recalled_messages_resolver.dart';
 import '../prompt/effective_canon_prompt_materializer.dart';
@@ -422,6 +423,12 @@ Do not reapply an older timeskip or treat future plans as elapsed time.
           );
     final memoryCoverage = {
       ...baseMemoryCoverage,
+      RecordedMemoryEntries.field: ?RecordedMemoryEntries.capture(
+        inputs.sessionId,
+        inputs.memoryCoverage['deniedRevisions'],
+        memory?.selection,
+        memory?.excerptSelection,
+      ),
       if (memory != null) 'budgetTokens': memory.selection.budgetTokens,
       if (ledger != null)
         'effectiveCanonPacking': _packingDiagnostics(

@@ -86,6 +86,23 @@ Karl mention the code?”, use only evidence linked to that generation:
    historical record is unavailable, do not reconstruct it from current settings.
    Keep ordinary capture permissions separate from Studio routing evidence.
 
+### Diagnosing one Memory Book entry
+
+For “Why was this memory missing?”, identify the requested response variant
+and match the entry revision to evidence retained for that call. A matching
+title, current position in the book or a similar passage is insufficient.
+
+- Distinguish a viewpoint restriction from a source already present in the
+  history window. The latter can remove a redundant insertion while leaving
+  the underlying message visible.
+- Attribute budget pressure to an individual entry only if its own decision
+  says so. An overall trim flag and an absent entry do not establish that link.
+- An entry packed into Studio's prepared context does not prove delivery to
+  every agent. In ordinary chat, use only ordinary evidence; the no-preset
+  route can explain a missing block without making an entry-level decision.
+- If the revision no longer matches or the retained sample omits the entry,
+  report the gap. Do not suggest increasing the budget on that basis alone.
+
 ## 2. Memory and sync integration gaps
 
 Build on the accepted event-registry, consolidation-job, sync and Recall owners.

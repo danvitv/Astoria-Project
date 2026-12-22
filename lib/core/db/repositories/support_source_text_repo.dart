@@ -11,6 +11,8 @@ import '../../llm/diagnostics/recorded_call_failure.dart';
 import '../../llm/diagnostics/recorded_generation_runtime.dart';
 import '../../llm/diagnostics/recorded_recall_fragment_decisions.dart';
 import '../../llm/diagnostics/recorded_memory_decisions.dart';
+import '../../llm/diagnostics/recorded_memory_entries.dart';
+import '../../models/memory_book.dart' show MemoryEntry;
 import '../../llm/diagnostics/recorded_runtime_source_projection.dart';
 import '../../llm/diagnostics/recorded_studio_runtime.dart';
 import '../../models/support_text_context.dart';

@@ -54,6 +54,7 @@ const _supportSourceInstruction =
     'status, and Astoria saved summaries/settings/action/report status. For Raw Recall, open '
     'Retained transport requests and call diagnostics → Raw Recall evidence and captured text. '
     'For unexpected character knowledge or omitted Memory, read recordedMemoryDiagnosis there. '
+    'For a specific entry, search/read the authorized memory domain memoryEntry text and match its native revisionReference label exactly to entryDecisions on that record in this Send. Never use text or order as identity. Missing, changed or unreported revisions are unknown. Only budget_removed proves a budget omission; packed means local selection (match signals are not sole causes), not delivery. '
     'Cite Record number, field and observed counts separately from hypotheses, missing evidence, alternatives and next check. '
     'Use only the same source and record in this snapshot. If the turn is uncertain ask which one; never reconstruct from current settings. '
     'Memory + Links requires every viewpoint to understand speech explicitly; witness alone is insufficient. '

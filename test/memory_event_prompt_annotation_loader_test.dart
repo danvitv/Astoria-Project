@@ -623,6 +623,12 @@ void main() {
           final decisions =
               assembled.recordedRecallFacts?['memoryDecisions'] as Map;
           expect(decisions['mode'], 'ordinary');
+          final ordinaryRow =
+              (decisions['entryDecisions'] as List).single as Map;
+          expect(
+            ordinaryRow['decision'],
+            allowed ? 'source_window_excluded' : 'knowledge_excluded',
+          );
           expect(
             decisions['viewpoint'],
             !links
@@ -635,6 +641,10 @@ void main() {
             PromptPayload.fromGenerationContext(inputs, preset: null),
           );
           expect(fallback.recordedRecallFacts?['packingOutcome'], 'no_preset');
+          expect(
+            fallback.recordedRecallFacts?['memoryDecisions'],
+            isNot(contains('entryDecisions')),
+          );
           expect(
             (fallback.recordedRecallFacts?['memoryDecisions']
                 as Map)['viewpoint'],
@@ -666,6 +676,12 @@ void main() {
           ).observe(const []);
           final observed = routed?['memoryDecisions'] as Map;
           expect(observed['mode'], 'studio');
+          final studioRow = (observed['entryDecisions'] as List).single as Map;
+          expect(
+            studioRow['decision'],
+            studioAllowed ? 'packed' : 'knowledge_excluded',
+          );
+          expect(studioRow['digest'], ordinaryRow['digest']);
           expect(observed['deniedSpeech'], studioAllowed ? 0 : 1);
           expect(
             observed['viewpoint'],

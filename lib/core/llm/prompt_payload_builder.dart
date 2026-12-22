@@ -36,6 +36,7 @@ import 'generation_context_inputs.dart';
 import 'prompt_builder.dart';
 import 'prompt/ledger_tracker_loader.dart';
 import 'knowledge/prompt_knowledge.dart';
+import 'diagnostics/recorded_memory_entries.dart';
 import 'prompt/lorebook_vector_searcher.dart';
 import 'prompt_inputs.dart';
 import 'prompt_inputs_collector.dart';
@@ -377,12 +378,19 @@ class PromptPayloadBuilder {
                 .timeout(const Duration(seconds: 30), onTimeout: () => const [])
           : Future<List<LorebookEntry>>.value(const []);
 
+      var deniedRevisions = const <String>[];
       final memoryFuture =
           allowRemoteRetrieval && memoryGraphEnabled && memoryBook != null
           ? memoryService.buildCandidatesWithDiagnostics(
               bookSnapshot: memoryBook,
               provenanceHistory: session.messages,
-              excludedByKnowledge: (_) async => exclusions.entryIds,
+              excludedByKnowledge: (active) async {
+                deniedRevisions = RecordedMemoryEntries.denied(
+                  session!.id,
+                  active.where((e) => exclusions.entryIds.contains(e.id)),
+                );
+                return exclusions.entryIds;
+              },
               sessionId: session.id,
               history: narrative,
               currentText: currentText,
@@ -689,6 +697,7 @@ class PromptPayloadBuilder {
       }
       throwIfAborted();
       memoryCoverage = {
+        if (deniedRevisions.isNotEmpty) 'deniedRevisions': deniedRevisions,
         'knowledgeFilter': {
           'viewpoint': viewpoint ?? 'links_filter_inactive',
           'subjects': subjects.length,

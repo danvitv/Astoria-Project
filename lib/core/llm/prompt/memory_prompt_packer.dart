@@ -48,6 +48,7 @@ final class MemoryPromptPacker {
       return MemoryExcerptSelection(
         items: const [],
         totalTokens: 0,
+        budgetRemoved: Set.unmodifiable(selection.entries.map((e) => e.id)),
         budgetTrimmed: selection.budgetTrimmed || selection.entries.isNotEmpty,
       );
     }
@@ -140,6 +141,7 @@ final class MemoryPromptPacker {
     final items = packed.items
         .where((item) => item.text.trim().isNotEmpty)
         .toList();
+    final removed = <String>{};
     while (budget != null && budget > 0 && cost(items) > budget) {
       var weakest = items.length - 1;
       for (var i = items.length - 2; i >= 0; i--) {
@@ -148,12 +150,13 @@ final class MemoryPromptPacker {
           weakest = i;
         }
       }
-      items.removeAt(weakest);
+      removed.add(items.removeAt(weakest).entry.id);
       trimmed = true;
     }
     return MemoryExcerptSelection(
       items: items,
       totalTokens: cost(items),
+      budgetRemoved: Set.unmodifiable(removed),
       budgetTrimmed: trimmed || packed.budgetTrimmed,
       themeRepeatsLimited: packed.themeRepeatsLimited,
       saturationByTerm: links

@@ -1,4 +1,5 @@
 import 'recorded_memory_decisions.dart';
+import 'recorded_memory_entries.dart';
 
 /// Transient provenance for the dedicated Recall slot, never serialized into
 /// a provider request. Positions are collected as the builder emits messages.
@@ -27,6 +28,7 @@ final class StudioRecallRouting {
     final memory = RecordedMemoryDecisions.capture(
       coverage,
       mode: MemoryDecisionMode.studio,
+      entriesEvidence: coverage[RecordedMemoryEntries.field],
       budgetTokens: budget is int ? budget : null,
     );
     if (batchBlockCount case final count?) {
