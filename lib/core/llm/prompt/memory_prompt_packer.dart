@@ -2,6 +2,7 @@ import '../game_time.dart';
 import '../memory_excerpt_selector.dart';
 import '../memory_formatting.dart';
 import '../memory_selector.dart';
+import '../memory_theme.dart';
 import '../tokenizer.dart';
 
 final class ResolvedMemoryContent {
@@ -29,7 +30,19 @@ final class MemoryPromptPacker {
     required int chunkFirstTopChunks,
     GameTimeState gameTime = const GameTimeState(),
     String? summaryExcerpt,
+    String? linksVisibleText,
+    Iterable<String> additionalLayers = const [],
   }) {
+    final links =
+        selection.selectionMode != 'legacy' &&
+        (linksVisibleText != null ||
+            selection.eventAnnotationsByEntryId.isNotEmpty);
+    final visible = linksVisibleText == null
+        ? const <String>{}
+        : MemoryTheme.terms(linksVisibleText);
+    final scores = {
+      for (final score in selection.allScores) score.entry.id: score.score,
+    };
     final budget = selection.budgetTokens;
     if (budget != null && budget <= 0) {
       return MemoryExcerptSelection(
@@ -75,8 +88,10 @@ final class MemoryPromptPacker {
           ),
         );
       }
+      final limited = links ? _limitRepeats(items, visible, scores) : 0;
       return MemoryExcerptSelection(
         items: List.unmodifiable(items),
+        themeRepeatsLimited: limited,
         totalTokens: selected.totalTokens,
         budgetTrimmed: selected.budgetTrimmed,
       );
@@ -125,9 +140,6 @@ final class MemoryPromptPacker {
     final items = packed.items
         .where((item) => item.text.trim().isNotEmpty)
         .toList();
-    final scores = {
-      for (final score in selection.allScores) score.entry.id: score.score,
-    };
     while (budget != null && budget > 0 && cost(items) > budget) {
       var weakest = items.length - 1;
       for (var i = items.length - 2; i >= 0; i--) {
@@ -143,7 +155,58 @@ final class MemoryPromptPacker {
       items: items,
       totalTokens: cost(items),
       budgetTrimmed: trimmed || packed.budgetTrimmed,
+      themeRepeatsLimited: packed.themeRepeatsLimited,
+      saturationByTerm: links
+          ? MemoryTheme.saturation([
+              ?linksVisibleText,
+              ...additionalLayers,
+              if (items.isNotEmpty && summaryExcerpt != null) summaryExcerpt,
+              for (final item in items) _layer(item),
+            ])
+          : const {},
     );
+  }
+
+  static String _layer(MemoryInjectionItem item) => [
+    item.entry.title,
+    item.text,
+    for (final event in item.eventAnnotations) event.description,
+  ].join('\n');
+
+  // Two memory slots per cluster, one if history already covers it. Choose
+  // by obligation and score but preserve the packer's chronological order.
+  static int _limitRepeats(
+    List<MemoryInjectionItem> items,
+    Set<String> visible,
+    Map<String, double> scores,
+  ) {
+    bool open(MemoryInjectionItem item) => item.eventAnnotations.any(
+      (e) =>
+          (e.kind == 'promise' || e.kind == 'agreement') &&
+          (e.state == 'open' || e.state == 'continuing'),
+    );
+    final ranked = [...items]
+      ..sort((a, b) {
+        if (open(a) != open(b)) return open(a) ? -1 : 1;
+        final byScore = (scores[b.entry.id] ?? 0.0).compareTo(
+          scores[a.entry.id] ?? 0.0,
+        );
+        return byScore != 0 ? byScore : a.entry.id.compareTo(b.entry.id);
+      });
+    final kept = <Set<String>>[];
+    final deferred = <MemoryInjectionItem>{};
+    for (final item in ranked) {
+      final terms = MemoryTheme.terms(_layer(item));
+      final limit = MemoryTheme.repeats(terms, visible) ? 1 : 2;
+      final repeats = kept.where((prior) => MemoryTheme.repeats(terms, prior));
+      if (repeats.take(limit).length == limit) {
+        deferred.add(item);
+      } else {
+        kept.add(terms);
+      }
+    }
+    items.removeWhere(deferred.contains);
+    return deferred.length;
   }
 
   ResolvedMemoryContent format(

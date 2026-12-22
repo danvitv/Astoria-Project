@@ -355,9 +355,14 @@ class PromptPayloadBuilder {
                 .timeout(const Duration(seconds: 30), onTimeout: () => const [])
           : Future<List<LorebookEntry>>.value(const []);
 
+      final memorySessionId = session.id;
       final memoryFuture =
           allowRemoteRetrieval && memoryGraphEnabled && memoryBook != null
           ? memoryService.buildCandidatesWithDiagnostics(
+              excludedByKnowledge: (entries) =>
+                  MemoryEventPromptAnnotationLoader(
+                    _ref.read(appDbProvider),
+                  ).excludedSources(memorySessionId, character.name, entries),
               sessionId: session.id,
               history: session.messages,
               currentText: currentText,
@@ -596,6 +601,7 @@ class PromptPayloadBuilder {
               entries: memorySelection.entries,
               history: session.messages,
               historical: historicalWindow != null,
+              characterName: character.name,
             );
         memorySelection = memorySelection.withEventAnnotations(annotations);
       }

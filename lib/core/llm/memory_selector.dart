@@ -4,6 +4,7 @@ import '../models/memory_book.dart';
 import '../models/memory_event_semantics.dart';
 import '../models/memory_graph.dart';
 import 'memory_salience_scorer.dart';
+import 'memory_theme.dart';
 import 'tokenizer.dart';
 import 'glaze_matcher.dart';
 
@@ -96,10 +97,31 @@ class MemoryCandidateScore {
     this.emotionalTags = const [],
     this.narrativeFlags = const [],
   });
+
+  MemoryCandidateScore _penalized(double penalty) => MemoryCandidateScore(
+    entry: entry,
+    score: score - penalty,
+    keywordScore: keywordScore,
+    vectorScore: vectorScore,
+    catalogScore: catalogScore,
+    recencyScore: recencyScore,
+    importanceScore: importanceScore,
+    diversityPenalty: diversityPenalty + penalty,
+    matchedKeys: matchedKeys,
+    catalogMatchedTerms: catalogMatchedTerms,
+    vectorMatchedChunks: vectorMatchedChunks,
+    isCore: isCore,
+    salienceScore: salienceScore,
+    emotionalScore: emotionalScore,
+    entityScore: entityScore,
+    emotionalTags: emotionalTags,
+    narrativeFlags: narrativeFlags,
+  );
 }
 
 /// Aggregated result of [MemorySelector.select].
 class MemorySelection {
+  final String? linksVisibleText;
   final String selectionMode;
   final List<MemoryEntry> entries;
   final List<MemoryCandidateScore> allScores;
@@ -112,6 +134,7 @@ class MemorySelection {
   eventAnnotationsByEntryId;
 
   const MemorySelection({
+    this.linksVisibleText,
     this.selectionMode = 'v2',
     this.entries = const [],
     this.allScores = const [],
@@ -126,6 +149,7 @@ class MemorySelection {
   MemorySelection withEventAnnotations(
     Map<String, List<MemoryEventPromptAnnotation>> annotations,
   ) => MemorySelection(
+    linksVisibleText: linksVisibleText,
     selectionMode: selectionMode,
     entries: entries,
     allScores: allScores,
@@ -153,6 +177,9 @@ class MemorySelectionInput {
   final Map<String, List<String>> catalogMatchedTerms;
   final Map<String, List<String>> keywordMatchedTerms;
   final Set<String> visibleMessageIds;
+
+  /// Non-null only for Memory + Links. Empty means no visible history.
+  final String? linksVisibleText;
   final int? maxInjectionTokens;
   final int maxInjectedEntries;
   final bool diversityAware;
@@ -186,6 +213,7 @@ class MemorySelectionInput {
     this.catalogMatchedTerms = const {},
     this.keywordMatchedTerms = const {},
     this.visibleMessageIds = const {},
+    this.linksVisibleText,
     this.maxInjectionTokens,
     this.maxInjectedEntries = 7,
     this.diversityAware = true,
@@ -251,6 +279,10 @@ class MemorySelector {
 
     final visibleSet = input.visibleMessageIds;
     final legacyMode = input.selectionMode == 'legacy';
+    final links = !legacyMode && input.linksVisibleText != null;
+    final visibleTerms = links && input.diversityAware
+        ? MemoryTheme.terms(input.linksVisibleText!)
+        : const <String>{};
 
     final scored = <MemoryCandidateScore>[];
     for (final entry in entries) {
@@ -329,10 +361,14 @@ class MemorySelector {
           emotionalComponent +
           entityComponent +
           baseline;
+      final visiblePenalty = visibleTerms.isNotEmpty
+          ? _visiblePenalty(entry, visibleTerms, input.diversityPenalty)
+          : 0.0;
       scored.add(
         MemoryCandidateScore(
           entry: entry,
-          score: score,
+          score: score - visiblePenalty,
+          diversityPenalty: visiblePenalty,
           keywordScore: keyword,
           vectorScore: vector,
           catalogScore: catalog,
@@ -351,15 +387,7 @@ class MemorySelector {
       );
     }
 
-    scored.sort((a, b) {
-      final byScore = b.score.compareTo(a.score);
-      if (byScore != 0) return byScore;
-      // Deterministic tiebreaker: newer entries win, then by id.
-      final at = a.entry.createdAt ?? 0;
-      final bt = b.entry.createdAt ?? 0;
-      if (at != bt) return bt.compareTo(at);
-      return a.entry.id.compareTo(b.entry.id);
-    });
+    scored.sort(_compareScores);
 
     final picked = <MemoryCandidateScore>[];
     final seenTokens = <String>{};
@@ -368,6 +396,9 @@ class MemorySelector {
     final cap = input.maxInjectedEntries.clamp(0, 64);
     final budget = input.maxInjectionTokens;
 
+    if (links && input.diversityAware && input.diversityPenalty > 0) {
+      _rankThemes(scored, cap, input.diversityPenalty);
+    }
     for (final c in scored) {
       if (c.excludedBySourceWindow) continue;
       if (input.chunkBudgeting) {
@@ -384,7 +415,7 @@ class MemorySelector {
       }
       picked.add(c);
       usedTokens += cost;
-      if (!legacyMode && input.diversityAware) {
+      if (!legacyMode && !links && input.diversityAware) {
         _accumulateDiversityTokens(c.entry, seenTokens);
         final penalty = _diversityPenaltyFor(
           c.entry,
@@ -393,25 +424,7 @@ class MemorySelector {
           input.diversityPenalty,
         );
         // Apply penalty in-place so diagnostics reflect the reranked score.
-        final reranked = MemoryCandidateScore(
-          entry: c.entry,
-          score: c.score - penalty,
-          keywordScore: c.keywordScore,
-          vectorScore: c.vectorScore,
-          catalogScore: c.catalogScore,
-          recencyScore: c.recencyScore,
-          importanceScore: c.importanceScore,
-          diversityPenalty: penalty,
-          matchedKeys: c.matchedKeys,
-          catalogMatchedTerms: c.catalogMatchedTerms,
-          vectorMatchedChunks: c.vectorMatchedChunks,
-          isCore: c.isCore,
-          salienceScore: c.salienceScore,
-          emotionalScore: c.emotionalScore,
-          entityScore: c.entityScore,
-          emotionalTags: c.emotionalTags,
-          narrativeFlags: c.narrativeFlags,
-        );
+        final reranked = c._penalized(penalty);
         picked[picked.length - 1] = reranked;
         // Also stamp the reranked score into allScores so the diagnostic
         // surface reflects what was actually injected, not the pre-penalty
@@ -425,6 +438,7 @@ class MemorySelector {
 
     return MemorySelection(
       selectionMode: legacyMode ? 'legacy' : 'v2',
+      linksVisibleText: links ? input.linksVisibleText : null,
       entries: picked.map((p) => p.entry).toList(growable: false),
       allScores: scored,
       totalTokens: usedTokens,
@@ -528,6 +542,66 @@ class MemorySelector {
     Map<String, List<String>> keywordMatchedTerms,
   ) {
     return keywordMatchedTerms[entry.id] ?? const [];
+  }
+
+  static int _compareScores(MemoryCandidateScore a, MemoryCandidateScore b) {
+    final byScore = b.score.compareTo(a.score);
+    if (byScore != 0) return byScore;
+    final at = a.entry.createdAt ?? 0;
+    final bt = b.entry.createdAt ?? 0;
+    if (at != bt) return bt.compareTo(at);
+    return a.entry.id.compareTo(b.entry.id);
+  }
+
+  // Greedy marginal ranking over the bounded entry prefix. Apply each
+  // selected theme to the suffix before deciding the next slot, including
+  // the chunk-first floor. Never mark thematic matches as source exclusions.
+  static void _rankThemes(
+    List<MemoryCandidateScore> scores,
+    int cap,
+    double weight,
+  ) {
+    final themes = <String, Set<String>>{};
+    Set<String> terms(MemoryEntry entry) => themes.putIfAbsent(
+      entry.id,
+      () => MemoryTheme.terms('${entry.title} ${entry.content}'),
+    );
+    final selected = <MemoryCandidateScore>[];
+    final remaining = scores.where((s) => !s.excludedBySourceWindow).toList();
+    final excluded = scores.where((s) => s.excludedBySourceWindow).toList();
+    while (remaining.isNotEmpty && selected.length < cap) {
+      final best = remaining.removeAt(0);
+      selected.add(best);
+      final previous = terms(best.entry);
+      final picked = [best];
+      var changed = false;
+      for (var i = 0; i < remaining.length; i++) {
+        final c = remaining[i];
+        final repeat = MemoryTheme.repeats(terms(c.entry), previous);
+        final temporal = _temporalDiversityPenaltyFor(c.entry, picked, weight);
+        final penalty = (repeat ? weight : 0.0) + temporal;
+        if (penalty == 0) continue;
+        remaining[i] = c._penalized(penalty);
+        changed = true;
+      }
+      if (changed) remaining.sort(_compareScores);
+    }
+    scores
+      ..clear()
+      ..addAll(selected)
+      ..addAll(remaining)
+      ..addAll(excluded);
+  }
+
+  static double _visiblePenalty(
+    MemoryEntry entry,
+    Set<String> visible,
+    double weight,
+  ) {
+    if (weight <= 0) return 0;
+    final terms = MemoryTheme.terms('${entry.title} ${entry.content}');
+    if (terms.isEmpty) return 0;
+    return weight * terms.where(visible.contains).length / terms.length;
   }
 
   static void _accumulateDiversityTokens(MemoryEntry entry, Set<String> sink) {

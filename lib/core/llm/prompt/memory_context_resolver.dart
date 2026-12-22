@@ -48,6 +48,7 @@ final class MemoryContextResolver {
     const packer = MemoryPromptPacker();
     final excerpted = packer.pack(
       selection: refiltered,
+      linksVisibleText: selection.linksVisibleText,
       excerptingEnabled: excerptingEnabled,
       packingMode: packingMode,
       excerptTokensPerChunk: excerptTokensPerChunk,
@@ -99,6 +100,7 @@ final class MemoryContextResolver {
     return MemorySelector.select(
       MemorySelectionInput(
         selectionMode: previous.selectionMode,
+        linksVisibleText: previous.linksVisibleText,
         entries: previous.allScores.map((score) => score.entry).toList(),
         keywordMatchedTerms: {
           for (final score in previous.allScores)

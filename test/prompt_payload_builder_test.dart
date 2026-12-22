@@ -334,7 +334,8 @@ void main() {
         characterId: 'c1',
         sessionIndex: 0,
         messages: [
-          ChatMessage(id: 'before', role: 'user', content: 'Before'),
+          ChatMessage(id: 'before', role: 'assistant', content: 'Before'),
+          ChatMessage(id: 'question', role: 'user', content: 'Question'),
           ChatMessage(id: 'target', role: 'assistant', content: 'Target'),
           ChatMessage(
             id: 'future',
@@ -344,7 +345,12 @@ void main() {
         ],
       );
       await container.read(chatRepoProvider).put(session);
-      for (final (messageId, day) in [('before', '12'), ('future', '37')]) {
+      // A user message cannot supply a committed Ledger clock.
+      for (final (messageId, day) in [
+        ('before', '12'),
+        ('question', '24'),
+        ('future', '37'),
+      ]) {
         await TrackerSnapshotRepo(db).upsert(
           TrackerSnapshot(
             sessionId: 's1',
@@ -370,7 +376,10 @@ void main() {
         excludeSnapshotMessageId: 'target',
         allowRemoteRetrieval: false,
       );
-      expect(historical.history.map((message) => message.id), ['before']);
+      expect(historical.history.map((message) => message.id), [
+        'before',
+        'question',
+      ]);
       expect(historical.gameDay, '12');
       expect(historical.summaryContent, isNull);
       expect(historical.entitiesContent, isNull);

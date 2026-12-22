@@ -53,11 +53,15 @@ class MemoryExcerptSelection {
   final List<MemoryInjectionItem> items;
   final int totalTokens;
   final bool budgetTrimmed;
+  final int themeRepeatsLimited;
+  final Map<String, int> saturationByTerm;
 
   const MemoryExcerptSelection({
     this.items = const [],
     this.totalTokens = 0,
     this.budgetTrimmed = false,
+    this.themeRepeatsLimited = 0,
+    this.saturationByTerm = const {},
   });
 
   List<MemoryEntry> get entries => items.map((item) => item.entry).toList();

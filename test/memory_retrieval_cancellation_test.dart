@@ -378,6 +378,34 @@ void main() {
     },
   );
 
+  test('knowledge exclusions precede ranking and excerpt candidates', () async {
+    final service = _injection(
+      _Books(
+        MemoryBook(
+          id: 'book',
+          sessionId: 's',
+          settings: const MemoryBookSettings(memoryMode: 'memory_links'),
+          entries: [
+            _entry,
+            _entry.copyWith(id: 'hidden', content: 'bridge: secret'),
+          ],
+        ),
+      ),
+      _Rows([]),
+      _Embedder(),
+      vectors: false,
+    );
+    final result = await service.buildCandidatesWithDiagnostics(
+      sessionId: 's',
+      history: _history,
+      currentText: 'bridge',
+      excludedByKnowledge: (entries) async => {'hidden'},
+    );
+    expect(result.selection.entries.map((entry) => entry.id), ['a']);
+    expect(result.selection.allScores.map((score) => score.entry.id), ['a']);
+    expect(result.diagnostics?.totalCandidates, 1);
+  });
+
   test(
     'legacy inherited text stays out of normal child and historical prompts',
     () async {

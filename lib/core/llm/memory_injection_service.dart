@@ -131,6 +131,7 @@ class MemoryInjectionService {
   }
 
   Future<MemoryCandidateBuildResult> buildCandidatesWithDiagnostics({
+    Future<Set<String>> Function(List<MemoryEntry>)? excludedByKnowledge,
     required String sessionId,
     required List<ChatMessage> history,
     required String currentText,
@@ -261,6 +262,13 @@ class MemoryInjectionService {
     final retrievalMode = MemoryRetrievalMode.fromValue(
       book.settings.memoryMode,
     );
+    if (retrievalMode.isConsolidationMode && excludedByKnowledge != null) {
+      final excluded = await excludedByKnowledge(activeEntries);
+      activeEntries.removeWhere((entry) => excluded.contains(entry.id));
+      if (activeEntries.isEmpty || isAborted()) {
+        return finish(const MemorySelection(), settings: book.settings);
+      }
+    }
 
     final salienceByEntryId = <String, MemorySalience>{};
     if (_salienceRepo != null &&
@@ -366,6 +374,13 @@ class MemoryInjectionService {
 
     final selectionInput = MemorySelectionInput(
       selectionMode: retrievalMode.isLegacy ? 'legacy' : 'v2',
+      linksVisibleText: retrievalMode.isConsolidationMode
+          ? history.reversed
+                .where((m) => !m.isHidden && !m.isTyping)
+                .take(6)
+                .map((m) => m.content)
+                .join('\n')
+          : null,
       entries: List.unmodifiable(activeEntries),
       vectorScores: vectorMatches.scores,
       vectorMatchedChunks: vectorMatches.chunksByEntryId,

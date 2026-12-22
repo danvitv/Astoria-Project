@@ -21,12 +21,66 @@ class MemoryEventPromptAnnotationLoader {
 
   const MemoryEventPromptAnnotationLoader(this.db);
 
+  /// Apply restrictions to the exact source revision even if other sources
+  /// or the event itself cannot be shown at the requested story boundary.
+  Future<Set<String>> excludedSources(
+    String sessionId,
+    String characterName,
+    List<MemoryEntry> entries,
+  ) async {
+    final events = db.memoryEventRows;
+    final sources = db.memoryEventSourceRows;
+    final query = db.selectOnly(events)
+      ..join([
+        innerJoin(
+          sources,
+          sources.eventId.equalsExp(events.id),
+          useColumns: false,
+        ),
+      ])
+      ..addColumns([
+        events.id,
+        events.semanticsJson,
+        sources.memoryEntryId,
+        sources.revisionId,
+      ])
+      ..where(
+        events.sessionId.equals(sessionId) &
+            events.branchId.equals(sessionId) &
+            sources.sessionId.equals(sessionId) &
+            sources.branchId.equals(sessionId) &
+            events.status.equals('active') &
+            events.semanticsJson.isNotNull(),
+      );
+    final revisions = {for (final e in entries) e.id: e.activeRevisionId};
+    final denied = <String, bool>{};
+    final excluded = <String>{};
+    for (final row in await query.get()) {
+      final entryId = row.read(sources.memoryEntryId)!;
+      if (revisions[entryId] != row.read(sources.revisionId)) continue;
+      if (denied.putIfAbsent(row.read(events.id)!, () {
+        try {
+          return MemoryEventSemantics.decode(
+                row.read(events.semanticsJson),
+              )?.visibleTo(characterName) !=
+              true;
+        } on FormatException {
+          return true;
+        }
+      })) {
+        excluded.add(entryId);
+      }
+    }
+    return excluded;
+  }
+
   Future<Map<String, List<MemoryEventPromptAnnotation>>> load({
     required String sessionId,
     required String branchId,
     required List<MemoryEntry> entries,
     required List<ChatMessage> history,
     bool historical = false,
+    String? characterName,
   }) async {
     if (sessionId.isEmpty || branchId != sessionId || entries.isEmpty) {
       return const {};
@@ -225,6 +279,16 @@ class MemoryEventPromptAnnotationLoader {
               (!MemoryEntryRevisions.isInherited(entry, sessionId) ||
                   MemoryEntryRevisions.verifiesStoryAt(entry, verifiedHistory));
         });
+    // Filter before relation lookup and the annotation cap. An entry can
+    // contain several episodes; its prose cannot safely be split by claim.
+    if (characterName != null) {
+      final hidden = <String>{
+        ...rejectedSemanticsIds,
+        for (final item in semanticsByEvent.entries)
+          if (!item.value.visibleTo(characterName)) item.key,
+      };
+      validEventIds.removeAll(hidden);
+    }
     final visibleEndpointIds = linkedEndpoints
         .where(canShowEvent)
         .map((row) => row.id)

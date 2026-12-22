@@ -331,6 +331,8 @@ Map<String, dynamic>? serializeMemorySelection(MemorySelection? selection) {
   if (selection == null) return null;
   return {
     'selectionMode': selection.selectionMode,
+    if (selection.linksVisibleText != null)
+      'linksVisibleText': selection.linksVisibleText,
     'entries': selection.entries.map((entry) => entry.toJson()).toList(),
     'allScores': selection.allScores.map(serializeMemoryScore).toList(),
     'totalTokens': selection.totalTokens,
@@ -365,6 +367,7 @@ MemorySelection? deserializeMemorySelection(Map<String, dynamic>? json) {
   if (json == null) return null;
   return MemorySelection(
     selectionMode: json['selectionMode'] as String? ?? 'v2',
+    linksVisibleText: json['linksVisibleText'] as String?,
     entries: (json['entries'] as List? ?? [])
         .map((entry) => MemoryEntry.fromJson(entry as Map<String, dynamic>))
         .toList(),

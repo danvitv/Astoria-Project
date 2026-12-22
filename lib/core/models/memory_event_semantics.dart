@@ -38,6 +38,28 @@ class MemoryEventSemantics {
 
   final List<MemoryEventClaim> claims;
 
+  /// Episode-local evidence only. A subject need not have been present;
+  /// participation alone does not establish comprehension of speech.
+  bool visibleTo(String characterName) {
+    final name = characterName.trim().toLowerCase();
+    bool matches(MemoryEventClaimKind kind) => claims.any(
+      (claim) => claim.kind == kind && claim.value.trim().toLowerCase() == name,
+    );
+    if (matches(MemoryEventClaimKind.didNotUnderstand)) return false;
+    if (claims.any(
+      (claim) => switch (claim.kind) {
+        MemoryEventClaimKind.language ||
+        MemoryEventClaimKind.understood ||
+        MemoryEventClaimKind.didNotUnderstand => true,
+        _ => false,
+      },
+    )) {
+      return matches(MemoryEventClaimKind.understood);
+    }
+    return matches(MemoryEventClaimKind.participant) ||
+        matches(MemoryEventClaimKind.witness);
+  }
+
   MemoryEventSemantics._(List<MemoryEventClaim> claims)
     : claims = List.unmodifiable(claims);
 

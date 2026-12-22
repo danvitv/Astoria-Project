@@ -8,6 +8,7 @@ import 'package:glaze_flutter/core/db/repositories/memory_event_prompt_annotatio
 import 'package:glaze_flutter/core/db/repositories/memory_event_registry_repo.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/memory_event_semantics.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 
 void main() {
@@ -23,7 +24,9 @@ void main() {
 
   tearDown(() => db.close());
 
-  Future<(MemoryEntry, List<ChatMessage>)> seed() async {
+  Future<(MemoryEntry, List<ChatMessage>)> seed({
+    String content = 'The key will be returned tomorrow.',
+  }) async {
     final history = [
       const ChatMessage(
         id: 'message-1',
@@ -40,7 +43,7 @@ void main() {
       id: 'memory-1:r1',
       version: 1,
       title: 'Key agreement',
-      content: 'The key will be returned tomorrow.',
+      content: content,
       messageIds: const ['message-1'],
       sourceManifest: manifest,
       createdAt: 1,
@@ -96,7 +99,10 @@ void main() {
     );
   }
 
-  Future<void> acceptLinkedEvents(MemoryEntry entry) async {
+  Future<void> acceptLinkedEvents(
+    MemoryEntry entry, {
+    bool speech = false,
+  }) async {
     final firstSource = source(entry, 'event-old');
     expect(
       await registry.accept(
@@ -108,6 +114,27 @@ void main() {
           description: 'Return the key.',
           state: 'open',
           sources: [firstSource],
+          semantics: speech
+              ? MemoryEventSemantics.read({
+                  'version': 1,
+                  'claims': [
+                    for (final (kind, value) in const [
+                      ('understood', 'Bob'),
+                      ('language', 'Elvish'),
+                      ('witness', 'Karl'),
+                      ('did_not_understand', 'Karl'),
+                      ('participant', 'Alice'),
+                      ('understood', 'Alice'),
+                    ])
+                      {
+                        'kind': kind,
+                        'value': value,
+                        'sourceFingerprint': firstSource.fingerprint,
+                        'quote': entry.content,
+                      },
+                  ],
+                })
+              : null,
         ),
         isCurrent: () => true,
       ),
@@ -138,6 +165,37 @@ void main() {
       isTrue,
     );
   }
+
+  test(
+    'speech hides mixed source and its linked result without invalidation',
+    () async {
+      final (entry, history) = await seed(
+        content:
+            'Alice told Bob in Elvish the key is hidden. Karl did not understand.',
+      );
+      await acceptLinkedEvents(entry, speech: true);
+      for (final name in ['Karl', 'Diana', 'Bo', '', ' bob ', 'Alice']) {
+        final excluded = await loader.excludedSources('session-1', name, [
+          entry,
+        ]);
+        final annotations = await loader.load(
+          sessionId: 'session-1',
+          branchId: 'session-1',
+          entries: [entry],
+          history: history,
+          characterName: name,
+        );
+        final allowed = name == ' bob ' || name == 'Alice';
+        expect(excluded.contains(entry.id), !allowed, reason: name);
+        expect(
+          annotations[entry.id]?.length ?? 0,
+          allowed ? 2 : 0,
+          reason: name,
+        );
+      }
+      expect(await db.select(db.memoryEventInvalidationRows).get(), isEmpty);
+    },
+  );
 
   test('loads only linked events with exact live source provenance', () async {
     final (entry, history) = await seed();
