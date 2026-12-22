@@ -193,8 +193,12 @@ class StudioLedgerExportParser {
     var rejectedOnlyClockWritesByPolicy = false;
     var genericClockRejection = false;
 
+    final duplicateFocus =
+        export.ops.where((op) => op.key == 'scene.focus_npc').length > 1;
     for (final op in export.ops) {
-      final reason = _validateOp(op, focalUserName: focalUserName);
+      final reason = duplicateFocus && op.key == 'scene.focus_npc'
+          ? 'ambiguous focus'
+          : _validateOp(op, focalUserName: focalUserName);
       if (reason != null) {
         if (_isClockKey(op.key)) genericClockRejection = true;
         // Keep the verb: the same key can be legal for `set` and illegal for
@@ -250,7 +254,11 @@ class StudioLedgerExportParser {
 
     // Ignore completely empty exports.
     final isEmpty = validatedOps.isEmpty && validatedFacts.isEmpty;
-    if (isEmpty && !rejectedOnlyClockWritesByPolicy) {
+    // An unusable focus decision is an omission, including on focus-only turns.
+    final onlyFocus =
+        export.ops.isNotEmpty &&
+        export.ops.every((op) => op.key == 'scene.focus_npc');
+    if (isEmpty && !rejectedOnlyClockWritesByPolicy && !onlyFocus) {
       return LedgerParseResult(
         visibleLedger: visibleLedger,
         rejectionReason: rejectedOps.isNotEmpty
@@ -493,15 +501,20 @@ class StudioLedgerExportParser {
       }
       final key = _stringValue(map['key']);
       final rawValue = map['value'];
+      final focus = key == 'scene.focus_npc';
       // Diagnostic coercion must not turn a clock array/object into a number.
-      final value = _isClockKey(key) && rawValue is! String && rawValue is! num
+      final value =
+          (focus && rawValue is! String) ||
+              (_isClockKey(key) && rawValue is! String && rawValue is! num)
           ? ''
           : _stringValue(rawValue);
       return {
         'op': _stringValue(map['op']),
         'key': key,
         'value': value,
-        'evidence': _stringValue(map['evidence']),
+        'evidence': focus && map['evidence'] is! String
+            ? ''
+            : _stringValue(map['evidence']),
         'eventState': _stringValue(map['eventState']),
       };
     }).toList();
@@ -768,6 +781,14 @@ class StudioLedgerExportParser {
     if (_isFocalUserStateKey(op.key, focalUserName)) {
       return 'model-owned focal-user state is not allowed';
     }
+    if (op.key == 'scene.focus_npc' &&
+        op.op == 'set' &&
+        (_isFocalUserIdentity(op.value, focalUserName) ||
+            op.value.contains(RegExp(r'[,;\r\n]')) ||
+            op.evidence.trim().isEmpty ||
+            (op.eventState.isNotEmpty && op.eventState != 'completed'))) {
+      return 'focus requires one evidenced current NPC';
+    }
 
     // For set: value must not be empty and must remain a compact current value.
     if (op.op != 'delete' && op.value.trim().isEmpty) {
@@ -940,7 +961,7 @@ class StudioLedgerExportParser {
       }
     } else if (key.startsWith('scene.')) {
       if (!RegExp(
-        r'^scene\.(present_entities|absent_backstory_entities|immediate_thread|active_tensions)$',
+        r'^scene\.(present_entities|focus_npc|absent_backstory_entities|immediate_thread|active_tensions)$',
       ).hasMatch(key)) {
         return 'unknown scene key "$key"';
       }

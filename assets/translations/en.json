@@ -2114,7 +2114,7 @@
   "memory_consolidation_reason_source_unavailable": "could not load the package’s source memories",
   "memory_consolidation_reason_budget": "package exceeds the model context budget",
   "memory_knowledge_viewpoint": "Whose knowledge? (this chat)",
-  "memory_knowledge_viewpoint_hint": "One NPC name · blank uses the card",
+  "memory_knowledge_viewpoint_hint": "One NPC name · blank uses the Ledger scene (shared knowledge) or the card if absent",
   "memory_consolidation_threshold": "Memories per link review",
   "memory_consolidation_threshold_desc": "Start processing after this many new approved memories have accumulated.",
   "memory_consolidation_kind_promise": "Promise",

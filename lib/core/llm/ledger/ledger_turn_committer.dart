@@ -15,9 +15,10 @@ import 'ledger_canon_authority.dart';
 import 'ledger_attribution_guard.dart';
 import 'ledger_op_applier.dart';
 import 'ledger_provenance.dart';
+import 'ledger_scene_focus.dart';
 
 class LedgerTurnCommitRequest {
-  const LedgerTurnCommitRequest({
+  LedgerTurnCommitRequest({
     required this.sessionId,
     required this.messageId,
     required this.swipeId,
@@ -25,7 +26,7 @@ class LedgerTurnCommitRequest {
     required this.finalAssistantText,
     required this.canon,
     required this.promptTrackers,
-    required this.export,
+    required StudioLedgerExport export,
     required this.cleanupOps,
     required this.facts,
     required this.token,
@@ -34,7 +35,11 @@ class LedgerTurnCommitRequest {
     this.currentUserText = '',
     this.persistenceBase,
     this.recoverEndpoint = false,
-  });
+  }) : export = projectSceneFocus(
+         export,
+         persistenceBase ?? promptTrackers,
+         finalAssistantText,
+       );
 
   final String sessionId;
   final String messageId;

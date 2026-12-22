@@ -23,6 +23,7 @@ import 'ledger_attribution_guard.dart';
 import 'ledger_canon_authority.dart';
 import 'ledger_op_applier.dart';
 import 'ledger_replacement_basis_resolver.dart';
+import 'ledger_scene_focus.dart';
 
 final class LedgerReconciliationCommitRequest {
   LedgerReconciliationCommitRequest({
@@ -31,7 +32,7 @@ final class LedgerReconciliationCommitRequest {
     required this.plan,
     required this.canon,
     required this.promptTrackers,
-    required this.export,
+    required StudioLedgerExport export,
     required this.cleanupOps,
     required this.allowedCleanupFactIds,
     required this.token,
@@ -49,14 +50,20 @@ final class LedgerReconciliationCommitRequest {
              ),
            )
            .toList(growable: false),
-       canonicalResult = <String, dynamic>{
-         'cleanupOps': cleanupOps.map(_cleanupOpJson).toList(growable: false),
-         'export': jsonDecode(jsonEncode(export.toJson())),
-       },
-       intendedOps = <String>[
-         ...export.ops.map((op) => 'tracker:${op.op}:${op.key}'),
-         ...cleanupOps.map(_cleanupOpMetadata),
-       ];
+       export = projectSceneFocus(
+         export,
+         promptTrackers,
+         plan.endMessage.content,
+       );
+
+  late final canonicalResult = <String, dynamic>{
+    'cleanupOps': cleanupOps.map(_cleanupOpJson).toList(growable: false),
+    'export': jsonDecode(jsonEncode(export.toJson())),
+  };
+  late final intendedOps = <String>[
+    ...export.ops.map((op) => 'tracker:${op.op}:${op.key}'),
+    ...cleanupOps.map(_cleanupOpMetadata),
+  ];
 
   final String sessionId;
   final String leaseOwnerId;
@@ -75,8 +82,6 @@ final class LedgerReconciliationCommitRequest {
   final Future<void> Function(LedgerReconciliationSuccessfulRunRow run)?
   reserveEvolutionJob;
   final List<ReconciliationAnchor> anchors;
-  final Map<String, dynamic> canonicalResult;
-  final List<String> intendedOps;
 }
 
 final class LedgerReconciliationCommitResult {

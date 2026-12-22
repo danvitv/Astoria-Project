@@ -29,10 +29,20 @@ reason to rewrite the episode.
 
 ## Character knowledge in Memory + Links
 
-For a narrator card, open Memory Book settings in Memory + Links mode and
-enter one NPC name in the knowledge viewpoint field. It applies to this
-chat. Clear the field to use the effective card name again. It selects the
-subject for evidence checks, not the speaker or a replacement card.
+Leave the Memory + Links viewpoint blank for automatic selection on each
+request. The effective Ledger scene at the requested turn supplies
+`scene.present_entities`. With no participants, use the card name. With
+multiple participants, require evidence for all of them unless the nonempty
+focus fields (`scene.focus_npc`, `scene.focus_entity`, `scene.speaker`,
+`scene.pov`) agree on one present participant. Stock Ledger uses
+`scene.focus_npc` for a single clearly established viewpoint at scene end.
+Treat an ambiguous exchange as a group scene. Neither the order of names nor
+the previous focus establishes whose perspective applies. A name entered in
+Memory Book settings overrides automatic selection for this chat until cleared.
+
+The next generation reads the committed scene. It cannot predict a switch of
+speaker inside an as-yet unwritten response. Regenerating a past turn uses the
+scene before that turn, not a focus established later in the conversation.
 
 Apply two independent checks: did the source exist at this point in the
 story, and could the current viewpoint know it? A change of viewpoint cannot

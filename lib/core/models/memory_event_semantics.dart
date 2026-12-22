@@ -38,6 +38,9 @@ class MemoryEventSemantics {
 
   final List<MemoryEventClaim> claims;
 
+  bool visibleToAll(List<String> subjects) =>
+      subjects.isNotEmpty && subjects.every(visibleTo);
+
   /// Episode-local evidence only. A subject need not have been present;
   /// participation alone does not establish comprehension of speech.
   bool visibleTo(String characterName) {

@@ -317,13 +317,10 @@ class PromptPayloadBuilder {
     );
 
     if (session != null) {
-      final subject = PromptInputsCollector.knowledgeSubject(
+      final (subjects, exclusions) = await _inputsCollector.knowledgeFor(
         memoryBook,
-        character.name,
-      );
-      final exclusions = await _inputsCollector.knowledgeFor(
-        memoryBook,
-        subject,
+        character,
+        context: effectiveContext,
       );
       throwIfAborted();
       // Keep the session intact for provenance validation and indexed Send's
@@ -403,12 +400,7 @@ class PromptPayloadBuilder {
       // `<recalled_messages>` injection (Marinara memory-recall analog).
       final recallParticipantAliases = <String>{
         character.name,
-        if (memoryGraphEnabled &&
-            memoryBook != null &&
-            MemoryRetrievalMode.fromValue(
-              memoryBook.settings.memoryMode,
-            ).isConsolidationMode)
-          subject,
+        ...subjects,
         if (persona != null) persona.name,
       };
       for (final tracker
@@ -622,7 +614,7 @@ class PromptPayloadBuilder {
               entries: memorySelection.entries,
               history: session.messages,
               historical: historicalWindow != null,
-              characterName: subject,
+              knowledgeSubjects: subjects,
             );
         memorySelection = memorySelection.withEventAnnotations(annotations);
       }
@@ -925,12 +917,10 @@ class PromptPayloadBuilder {
           .getBySessionId(session.id);
       memoryGraphEnabled = memoryBook?.settings.enabled ?? true;
     }
-    final exclusions = await _inputsCollector.knowledgeFor(
+    final (_, exclusions) = await _inputsCollector.knowledgeFor(
       memoryBook,
-      PromptInputsCollector.knowledgeSubject(
-        memoryBook,
-        effectiveCharacter.name,
-      ),
+      effectiveCharacter,
+      context: resolvedContext,
     );
     if (exclusions.entryIds.isNotEmpty) {
       // Pre-rendered strings cannot be attributed to individual sources.

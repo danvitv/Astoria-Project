@@ -252,6 +252,7 @@ ${keys.isEmpty ? '(no keys)' : keys.join('\n')}
 $factLines
 </knowledge_facts>
 
+${LedgerWireContract.sceneFocus}
 ${LedgerWireContract.reconciliation(focalUserName: focalUserName)}''';
   }
 

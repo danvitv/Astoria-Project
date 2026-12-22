@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_config.dart';
+import '../models/character.dart';
+import '../services/card_rewriter/effective_canon_context_loader.dart';
 import '../db/repositories/memory_event_prompt_annotation_loader.dart';
 import 'memory_retrieval_mode.dart';
 import '../models/chat_message.dart';
@@ -33,26 +35,70 @@ class PromptInputsCollector {
   final PromptHistoryInjector _injectHistory;
   final RuntimePromptBlocksReader _readRuntimePromptBlocks;
 
-  static String knowledgeSubject(MemoryBook? book, String characterName) {
-    final npc = book?.settings.knowledgeViewpoint.trim() ?? '';
-    return npc.isEmpty ? characterName : npc;
+  static List<String> _sceneSubjects(
+    EffectiveCanonContext context,
+    String fallback,
+  ) {
+    const prefix = 'canon_override:';
+    final values = {
+      for (final t in context.resolution.activeTrackers) t.name: t.value,
+      for (final t in context.manualControls)
+        if (t.name.startsWith(prefix)) t.name.substring(prefix.length): t.value,
+    };
+    final present = <String, String>{};
+    for (final part in (values['scene.present_entities'] ?? '').split(
+      RegExp(r'[,;\n]+'),
+    )) {
+      final name = part.trim();
+      if (name.isNotEmpty) present[name.toLowerCase()] = name;
+    }
+    if (present.isEmpty) return [fallback];
+    // Stock Ledger records presence. Custom trackers may explicitly name a
+    // focal NPC; never infer one from order, goals, or the immediate thread.
+    final focus =
+        {'scene.focus_npc', 'scene.focus_entity', 'scene.speaker', 'scene.pov'}
+            .map((key) => values[key]?.trim().toLowerCase() ?? '')
+            .where((name) => name.isNotEmpty)
+            .toSet();
+    if (focus.length == 1 && present.containsKey(focus.single)) {
+      return [present[focus.single]!];
+    }
+    return present.values.toList(growable: false);
   }
 
-  Future<PromptKnowledgeExclusions> knowledgeFor(
+  Future<(List<String>, PromptKnowledgeExclusions)> knowledgeFor(
     MemoryBook? book,
-    String characterName,
-  ) async {
+    Character character, {
+    EffectiveCanonContext? context,
+  }) async {
     if (book == null ||
         !book.settings.enabled ||
         !_ref.read(memoryGlobalSettingsProvider).enabled ||
         !MemoryRetrievalMode.fromValue(
           book.settings.memoryMode,
         ).isConsolidationMode) {
-      return PromptKnowledgeExclusions.none;
+      return (const <String>[], PromptKnowledgeExclusions.none);
     }
-    return MemoryEventPromptAnnotationLoader(
-      _ref.read(appDbProvider),
-    ).knowledgeExclusions(book.sessionId, characterName, book.entries);
+    final loader = MemoryEventPromptAnnotationLoader(_ref.read(appDbProvider));
+    final manual = book.settings.knowledgeViewpoint.trim();
+    // Historical callers supply the already fenced context, even when Ledger
+    // prompt injection is disabled. Never replace an empty prefix with live state.
+    final subjects = manual.isNotEmpty
+        ? [manual]
+        : _sceneSubjects(
+            context ??
+                await _ref
+                    .read(effectiveCanonContextLoaderProvider)
+                    .loadReadOnly(
+                      sessionId: book.sessionId,
+                      sourceCharacter: character,
+                    ),
+            character.name,
+          );
+    return (
+      subjects,
+      await loader.knowledgeExclusions(book.sessionId, subjects, book.entries),
+    );
   }
 
   factory PromptInputsCollector(
@@ -139,10 +185,7 @@ class PromptInputsCollector {
     final memoryBook = session != null
         ? await _ref.read(memoryBookRepoProvider).getBySessionId(session.id)
         : null;
-    final exclusions = await knowledgeFor(
-      memoryBook,
-      knowledgeSubject(memoryBook, character.name),
-    );
+    final (_, exclusions) = await knowledgeFor(memoryBook, character);
     final summaryContent = session != null && exclusions.entryIds.isEmpty
         ? await _ref.read(summaryServiceProvider).getSummary(session.id)
         : null;

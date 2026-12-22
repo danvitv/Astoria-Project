@@ -107,9 +107,10 @@ Memory fork chronology and sync ownership are covered in
 [Memory temporal context](MEMORY_TEMPORAL_CONTEXT.md#forks-and-generated-memory-book-text)
 and [cloud sync payloads](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals).
 Accepted-event replacement history is implemented. The character filter matches
-exact names ignoring case and outer whitespace. Memory Book settings can select
-one NPC per chat for narrator cards. Automatic viewpoint changes and alias
-resolution are not supported.
+exact names ignoring case and outer whitespace. With no manual override,
+Memory + Links follows the effective Ledger scene, requiring common knowledge
+when multiple participants have no unique focus. See [viewpoint selection](MEMORY_TEMPORAL_CONTEXT.md#character-knowledge-in-memory--links).
+Alias resolution remains unsupported.
 
 Ordinary preset-based Send records bounded ranking and packing decisions. Ranking
 details cover a prefix of prepared candidates, with ordinal positions and reasons

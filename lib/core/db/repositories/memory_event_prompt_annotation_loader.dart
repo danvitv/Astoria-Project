@@ -42,11 +42,11 @@ class MemoryEventPromptAnnotationLoader {
     String characterName,
     List<MemoryEntry> entries,
   ) async =>
-      (await knowledgeExclusions(sessionId, characterName, entries)).entryIds;
+      (await knowledgeExclusions(sessionId, [characterName], entries)).entryIds;
 
   Future<PromptKnowledgeExclusions> knowledgeExclusions(
     String sessionId,
-    String characterName,
+    List<String> subjects,
     List<MemoryEntry> entries,
   ) async {
     final events = db.memoryEventRows;
@@ -83,10 +83,10 @@ class MemoryEventPromptAnnotationLoader {
       if (revisions[entryId] != row.read(sources.revisionId)) continue;
       if (denied.putIfAbsent(row.read(events.id)!, () {
         try {
-          return MemoryEventSemantics.decode(
-                row.read(events.semanticsJson),
-              )?.visibleTo(characterName) !=
-              true;
+          final semantics = MemoryEventSemantics.decode(
+            row.read(events.semanticsJson),
+          );
+          return semantics == null || !semantics.visibleToAll(subjects);
         } on FormatException {
           return true;
         }
@@ -116,6 +116,7 @@ class MemoryEventPromptAnnotationLoader {
     required List<ChatMessage> history,
     bool historical = false,
     String? characterName,
+    List<String>? knowledgeSubjects,
   }) async {
     if (sessionId.isEmpty || branchId != sessionId || entries.isEmpty) {
       return const {};
@@ -316,11 +317,13 @@ class MemoryEventPromptAnnotationLoader {
         });
     // Filter before relation lookup and the annotation cap. An entry can
     // contain several episodes; its prose cannot safely be split by claim.
-    if (characterName != null) {
+    final subjects =
+        knowledgeSubjects ?? (characterName == null ? null : [characterName]);
+    if (subjects != null) {
       final hidden = <String>{
         ...rejectedSemanticsIds,
         for (final item in semanticsByEvent.entries)
-          if (!item.value.visibleTo(characterName)) item.key,
+          if (!item.value.visibleToAll(subjects)) item.key,
       };
       validEventIds.removeAll(hidden);
     }

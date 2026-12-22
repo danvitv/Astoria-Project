@@ -62,6 +62,7 @@ $finalAssistantText
 
 ${buildCurrentUserTurnBlock(currentUserText)}
 
+${LedgerWireContract.sceneFocus}
 ${LedgerWireContract.turn(focalUserName: focalUserName)}''';
   }
 

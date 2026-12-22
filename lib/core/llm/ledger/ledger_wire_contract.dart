@@ -6,6 +6,20 @@ import '../studio_ledger_export_parser.dart';
 /// Output syntax and validation constraints only; semantic rules live in Studio.
 /// Does not alter parsing or the deterministic format-repair security boundary.
 abstract final class LedgerWireContract {
+  // Endpoint field contract for both installed and newly seeded presets.
+  // Format-only repair must never be asked to make a new focus decision.
+  static const sceneFocus =
+      '''Endpoint field (exception to preserve-unchanged and durable-only rules):
+Reassess scene.focus_npc at the end of every turn or review range, even if unchanged.
+Set it only for one clearly evidenced present NPC who is the unique focus of
+the closing interaction or viewpoint. Use one exact display name from the final
+scene.present_entities (maintain the complete comma-separated roster). For this
+set, evidence is required: quote a short verbatim passage naming that NPC and
+showing the interaction or viewpoint in the final assistant narrative.
+Never infer focus from order, mere presence, a mention, last speaker or old focus.
+Never select the player. On ambiguity, group focus, departure, scene change without
+fresh evidence or no clear focus, delete scene.focus_npc. Omission clears it.''';
+
   static const turnExportTemplate = '{"ops":[],"knowledgeFacts":[]}';
 
   static String turn({required String focalUserName}) =>
@@ -24,7 +38,8 @@ abstract final class LedgerWireContract {
         'op': kAllowedOpCodes.toList(),
         'key': 'allowed tracker key',
         'value': 'string; required nonblank for set; max 1200 UTF-16 units',
-        'evidence': 'optional string',
+        'evidence':
+            'string; required for scene.focus_npc set, otherwise optional',
         'eventState': kAllowedEventStates.toList(),
       },
       'keys': _keys,
@@ -82,14 +97,14 @@ abstract final class LedgerWireContract {
     return '''<ledger_wire_contract>
 Schema below describes fields, not data to copy. set replaces the entire value;
 delete may omit value. eventState is optional (default empty); factClass defaults
-to knowledge and epistemicState to observed. No evidence/reason field is required.
+to knowledge and epistemicState to observed.
 Focal identity matches focalUserName or {{user}}, ignoring case, surrounding
 whitespace and an entity: prefix. npc/arc writes owned by that identity are
 forbidden. Facts with that knowerKey must have factClass=knowledge and epistemicState
 observed, heard_claim or confirmed.
 ${jsonEncode(schema)}
 $clock
-Response template: empty arrays mean no changes; populate arrays with schema
+Response template: empty arrays mean no writes except focus expiry; populate arrays with schema
 objects when needed. Cleanup is optional on turn, required on reconciliation.
 Optional <studio_ledger>text</studio_ledger> is display-only.
 <glaze_memory_export>
@@ -135,6 +150,7 @@ $turnExportTemplate
     ],
     'scene.<field>': [
       'present_entities',
+      'focus_npc',
       'absent_backstory_entities',
       'immediate_thread',
       'active_tensions',

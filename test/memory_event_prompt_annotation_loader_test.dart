@@ -21,6 +21,9 @@ import 'package:glaze_flutter/core/state/db_provider.dart';
 import 'package:glaze_flutter/core/llm/prompt/memory_context_resolver.dart';
 import 'package:glaze_flutter/core/llm/prompt_worker_codec.dart';
 import 'package:glaze_flutter/core/db/repositories/chat_repo.dart';
+import 'package:glaze_flutter/core/db/repositories/tracker_snapshot_repo.dart';
+import 'package:glaze_flutter/core/models/tracker_snapshot.dart';
+import 'package:glaze_flutter/core/models/tracker.dart';
 import 'package:glaze_flutter/core/llm/embedding_service.dart';
 import 'package:glaze_flutter/core/llm/memory_injection_service.dart';
 import 'package:glaze_flutter/core/llm/message_recall_service.dart';
@@ -485,11 +488,53 @@ void main() {
               },
             );
       }
-      for (final (name, npc, links, allowed) in [
-        ('Narrator', 'Karl', true, false),
-        ('Narrator', ' bob ', true, true),
-        ('Karl', 'Diana', false, true),
+      final crowd = [
+        'Karl',
+        for (var i = 0; i < 28; i++) 'NPC$i',
+        'Bob',
+      ].join(', ');
+      final snapshots = TrackerSnapshotRepo(db);
+      Tracker scene(String key, String value) => Tracker(
+        sessionId: sid,
+        scope: 'ledger',
+        name: 'scene.$key',
+        value: value,
+      );
+      for (final (name, npc, links, present, focus, allowed) in [
+        ('Bob', '', true, '', '', true),
+        ('Narrator', '', true, 'Bob', '', true),
+        ('Bob', '', true, 'Karl', '', false),
+        ('Narrator', '', true, 'Alice;\nBob', '', true),
+        ('Narrator', '', true, crowd, '', false),
+        ('Narrator', '', true, crowd, ' bob ', true),
+        ('Narrator', '', true, crowd, 'Bob; Karl', false),
+        ('Narrator', '', true, crowd, 'Alice', false),
+        ('Narrator', 'Karl', true, 'Bob', '', false),
+        ('Narrator', ' bob ', true, 'Karl', '', true),
+        ('Karl', 'Diana', false, 'Karl', '', true),
       ]) {
+        final snapshot = TrackerSnapshot(
+          sessionId: sid,
+          messageId: 'message-1',
+          swipeId: 2,
+          agentSwipeId: 3,
+          createdAt: tick,
+          committed: true,
+          trackers: [
+            scene('present_entities', present),
+            scene('immediate_thread', 'Bob'),
+            if (focus.isNotEmpty) scene('focus_npc', focus),
+          ],
+        );
+        await snapshots.upsert(snapshot);
+        await snapshots.upsert(
+          snapshot.copyWith(
+            swipeId: 4,
+            committed: false,
+            createdAt: tick + 1,
+            trackers: [scene('present_entities', allowed ? 'Karl' : 'Bob')],
+          ),
+        );
         await books.updateSettings(
           sid,
           MemoryBookSettings(
@@ -541,7 +586,8 @@ void main() {
           expect(
             inputs.recalledMessageChunks.any((c) => c.messageIds.length == 2),
             allowed,
-            reason: '$npc links=$links indexed=${identical(session, appended)} '
+            reason:
+                '$npc links=$links indexed=${identical(session, appended)} '
                 '${inputs.recalledMessageChunks.map((c) => c.messageIds)}',
           );
           final ordinary = buildPrompt(
@@ -590,6 +636,38 @@ void main() {
         }
         expect((await chats.getById(sid))!.messages, appended.messages);
         expect(await summary.getSummary(sid), 'Aggregate ORCHID');
+        if (present == 'Karl' && npc.isEmpty) {
+          // A later committed scene must not change the historical audience.
+          await snapshots.upsert(
+            snapshot.copyWith(
+              messageId: appended.messages.last.id,
+              createdAt: tick + 2,
+              trackers: [scene('present_entities', 'Bob')],
+            ),
+          );
+          final historical = await builder.collectGenerationContext(
+            charId: cid,
+            session: appended,
+            apiConfigOverride: api,
+            skipVectorSearch: true,
+            excludeSnapshotMessageId: appended.messages.last.id,
+          );
+          expect(
+            historical.history.map((m) => m.id),
+            appended.messages
+                .take(appended.messages.length - 1)
+                .where((m) => m.id != 'message-1')
+                .map((m) => m.id),
+          );
+          expect(
+            (await builder.collectInputs(
+              charId: cid,
+              session: appended,
+            )).memoryEntries,
+            isNotEmpty,
+          );
+          await snapshots.deleteForMessage(sid, appended.messages.last.id);
+        }
       }
     },
   );
