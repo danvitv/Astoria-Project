@@ -104,13 +104,16 @@ void main() {
     }
   });
 
-  for (final (exactCapture, readRetrieval) in [
-    (false, false),
-    (true, false),
-    (false, true),
+  for (final (exactCapture, readRetrieval, diagnosis) in [
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
+    (true, true, true),
+    (false, false, true),
+    (false, true, true),
   ]) {
     backupLoopTest('ordinary Astoria Send reads Recall decisions '
-        '(exact capture: $exactCapture, retrieval: $readRetrieval)', (
+        '(exact capture: $exactCapture, retrieval: $readRetrieval, diagnosis: $diagnosis)', (
       tester,
       f,
     ) async {
@@ -140,6 +143,32 @@ void main() {
               visibleMessageIds: const {'PRIVATE_VISIBLE_ID'},
             );
         final packing = RecordedRecallFacts.fromPacking(
+          memoryDecisions: diagnosis && readRetrieval
+              ? const {
+                  'viewpoint': 'ledger_present_focus',
+                  'subjects': 1,
+                  'deniedEvents': 1,
+                  'deniedSpeech': 1,
+                  'invalidEvents': 0,
+                  'excludedEntries': 1,
+                  'restrictedSourceIds': 2,
+                  'historyRemoved': 1,
+                  'recallSourceFence': true,
+                  'scored': 4,
+                  'sourceWindowExcluded': 1,
+                  'packedEntries': 1,
+                  'budgetUnits': 256,
+                  'budgetTrimmed': true,
+                  'memoryMacroMissing': false,
+                  'stateRouting': 'existing_marker_skip',
+                  'canonSelected': 2,
+                  'canonDeferred': 1,
+                  'canonDeduped': 3,
+                  'canonUsedUnits': 500,
+                  'canonNominalUnits': 512,
+                  'recallReclaimedUnits': 0,
+                }
+              : null,
           recall: readRetrieval
               ? {
                   'reason': 'success',
@@ -202,7 +231,7 @@ void main() {
           attempt: 1,
         );
         final repo = LlmRequestCaptureRepo(f.native.db);
-        if (exactCapture) {
+        if (exactCapture || (diagnosis && readRetrieval)) {
           await repo.record(
             LlmRequestCaptureEvent(
               sequence: 1,
@@ -214,7 +243,9 @@ void main() {
                 'protectedRecallCaptureVersion': 1,
                 'recallMessageIndex': 0,
                 'exactRecallMessageIndex': 0,
-                'recallText': resolution.content!,
+                'recallText': exactCapture
+                    ? resolution.content!
+                    : 'PRIVATE_OTHER_CAPTURE',
               },
             ),
           );
@@ -260,6 +291,7 @@ void main() {
       Object? scriptError;
       StackTrace? scriptTrace;
       late String source;
+
       f.onFetch = (round) async {
         try {
           final calls = switch (round) {
@@ -306,7 +338,9 @@ void main() {
                   'source': source,
                   'selector': pieces('entries').singleWhere(
                     (p) => (p['label'] as String).endsWith(
-                      readRetrieval
+                      diagnosis
+                          ? 'recordedMemoryDiagnosis'
+                          : readRetrieval
                           ? 'recordedRawRecallRetrieval'
                           : 'recordedRawRecallFragments',
                     ),
@@ -322,6 +356,45 @@ void main() {
           } else {
             final payload =
                 pieces('details').single['payload'] as Map<String, dynamic>;
+            if (diagnosis) {
+              expect(
+                payload['exactRecallCandidatePositions'],
+                exactCapture ? [1] : isEmpty,
+              );
+              expect(
+                payload['unknown'],
+                contains('subject_and_secret_identity'),
+              );
+              if (!readRetrieval) {
+                expect(
+                  payload['unknown'],
+                  contains('memory_decisions_unavailable'),
+                );
+                expect(payload, isNot(contains('observations')));
+                expect(payload['hypotheses'], isEmpty);
+              } else {
+                expect(payload['observations']['deniedSpeech'], 1);
+                expect(
+                  payload['hypotheses'],
+                  containsAll([
+                    'memory_budget_pressure',
+                    'canon_duplicate_suppression',
+                    'viewpoint_filter_may_explain_omission',
+                  ]),
+                );
+                expect(
+                  payload['alternatives'],
+                  contains('independent_retelling'),
+                );
+                expect(
+                  payload['nextCheck'],
+                  exactCapture
+                      ? 'compare_same_record_fragment_offsets_with_captured_text'
+                      : 'verify_turn_and_retained_request_coverage',
+                );
+              }
+              return;
+            }
             if (readRetrieval) {
               expect(payload, {
                 'consideredCount': 2,
@@ -372,7 +445,9 @@ void main() {
       await f.start(
         tester,
         picker: false,
-        text: 'Why did a Raw Recall fragment make it into the context?',
+        text: diagnosis
+            ? 'Why did Karl know the secret? Why was memory omitted?'
+            : 'Why did a Raw Recall fragment make it into the context?',
       );
       final finished = await f.finish(tester);
       if (scriptError case final error?) {
@@ -383,6 +458,7 @@ void main() {
       final outgoing = jsonEncode(f.wire);
       for (final private in [
         'PRIVATE_PACKED_TEXT',
+        'PRIVATE_OTHER_CAPTURE',
         'PRIVATE_VISIBLE_TEXT',
         'PRIVATE_MESSAGE_ID',
         'PRIVATE_VISIBLE_ID',

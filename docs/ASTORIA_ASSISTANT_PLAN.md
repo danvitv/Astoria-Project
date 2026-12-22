@@ -67,6 +67,23 @@ for the committed baseline, working-tree work and dated evidence.
   named missing evidence seam. Deterministic annotations are not specialist agents
   and cannot authorize effects.
 
+### Diagnosing a character response
+
+Start with the selected response and variant. For a question like “Why did
+Karl mention the code?”, use only evidence linked to that generation:
+
+1. Check which viewpoint policy was recorded. A current Ledger preview or a
+   later change to the Memory Book cannot establish the earlier viewpoint.
+2. Distinguish source filtering from ranking, budget trimming and duplicate
+   removal. An exclusion count does not identify a particular secret. A
+   duplicate omitted from Memory may still be present in Ledger.
+3. Check Recall against the same request. A retrieval match alone does not
+   establish inclusion. A verified fragment establishes text at that location,
+   not why the model used it. Another retelling or an inference remains possible.
+4. Cite each observation and identify the smallest missing check. When a
+   historical record is unavailable, do not reconstruct it from current settings.
+   Keep ordinary capture permissions separate from Studio routing evidence.
+
 ## 2. Memory and sync integration gaps
 
 Build on the accepted event-registry, consolidation-job, sync and Recall owners.

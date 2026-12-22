@@ -622,7 +622,8 @@ extension _NavApplication on SupportSourceNavigationRepo {
         'recordedAtEpochMillis': row['created_at_ms'],
         'recallPacking': {
           for (final entry in packing.entries)
-            if (entry.key != 'fragmentDecisions' &&
+            if (entry.key != 'memoryDecisions' &&
+                entry.key != 'fragmentDecisions' &&
                 entry.key != 'retrievalDecisions')
               entry.key: entry.value,
         },
@@ -652,11 +653,13 @@ extension _NavApplication on SupportSourceNavigationRepo {
             packing['requestMessageIndex'] == row['_captureExactRecallIndex'],
         capturedText: text,
       );
+      var fragmentsAdmitted = false;
       if (fragments != null) {
         final encodedFragments = jsonEncode(fragments);
         if (_projectionPolicy!.redactText(encodedFragments) ==
             encodedFragments) {
           emit(fragments, 'recordedRawRecallFragments');
+          fragmentsAdmitted = true;
         }
       }
       final retrieval = packing['retrievalDecisions'];
@@ -671,6 +674,17 @@ extension _NavApplication on SupportSourceNavigationRepo {
         if (_projectionPolicy!.redactText(encodedRetrieval) ==
             encodedRetrieval) {
           emit(projected, 'recordedRawRecallRetrieval');
+        }
+      }
+      if (canEmitSummary) {
+        final diagnosis = RecordedMemoryDecisions.assessment(
+          packing,
+          fragmentsAdmitted ? fragments : null,
+        );
+        final encodedDiagnosis = jsonEncode(diagnosis);
+        if (_projectionPolicy!.redactText(encodedDiagnosis) ==
+            encodedDiagnosis) {
+          emit(diagnosis, 'recordedMemoryDiagnosis');
         }
       }
       return result;

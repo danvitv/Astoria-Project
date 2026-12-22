@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/state/connection_revision_provider.dart';
 import 'package:glaze_flutter/core/state/credential_vault_provider.dart';
 import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/core/state/memory_settings_provider.dart';
 import 'package:glaze_flutter/core/state/shared_prefs_provider.dart';
 import 'package:glaze_flutter/core/models/support_models.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
@@ -220,6 +221,10 @@ final class BackupLoopFixture {
     final prefs = await TrackedSharedPreferences.getInstance();
     final theme = ThemeNotifier(storage: AppControlMemoryTheme());
     isolation.extraAllowed.addAll({
+      memoryConsolidationBatchProvider,
+      memoryEventRegistryRepoProvider,
+      memoryConsolidationJobRepoProvider,
+      memoryGlobalSettingsProvider,
       supportAppActionRegistryProvider,
       supportDataConsentAdmissionProvider,
       appSettingsProvider,

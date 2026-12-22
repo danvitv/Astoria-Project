@@ -17,6 +17,7 @@ EffectiveCanonPromptProjection projectPromptKnowledge(
   required List<String> subjects,
   required PromptKnowledgeExclusions exclusions,
   required List<ChatMessage> messages,
+  void Function(int, int, int)? onExclusions,
 }) {
   if (subjects.isEmpty) {
     return EffectiveCanonPromptProjection.fromContext(context);
@@ -68,6 +69,11 @@ EffectiveCanonPromptProjection projectPromptKnowledge(
           scope.transition.affectedTrackerKeys.any(deniedKeys.contains))
         scope.transition.id,
   };
+  onExclusions?.call(
+    deniedFacts.length,
+    deniedKeys.length,
+    deniedTransitions.length,
+  );
   final digest = sha256.convert(
     utf8.encode(
       jsonEncode([

@@ -72,6 +72,15 @@ Runtime verification is pending.
 
 ## Memory and sync evidence
 
+Ordinary preset-based generation can now retain `memoryDecisions` alongside
+Recall packing. The existing Assistant reader exposes `recordedMemoryDiagnosis`
+with viewpoint reason, exclusion and packing counts, available Ledger decisions,
+hypotheses, unknowns, alternatives and the next check. Only verified offsets in
+the matching retained capture link Recall to text. The aggregate does not identify
+a character, a secret, or the provider's reasoning. Missing decisions remain
+unknown, including older records, Studio and no-preset assembly. Synthetic
+ordinary Assistant Send tests cover matching, mismatched and absent evidence.
+
 - **Committed — consolidation queue (`7e2bbe2c`).** In `applicationData` →
   **Maintenance status** → **Saved Memory consolidation packages**, read local
   queue status, attempt count, epoch-second timestamps, and an allowlisted reason.

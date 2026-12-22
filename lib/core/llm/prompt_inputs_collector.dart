@@ -35,7 +35,7 @@ class PromptInputsCollector {
   final PromptHistoryInjector _injectHistory;
   final RuntimePromptBlocksReader _readRuntimePromptBlocks;
 
-  static List<String> _sceneSubjects(
+  static (List<String>, String) _sceneSubjects(
     EffectiveCanonContext context,
     String fallback,
   ) {
@@ -52,7 +52,7 @@ class PromptInputsCollector {
       final name = part.trim();
       if (name.isNotEmpty) present[name.toLowerCase()] = name;
     }
-    if (present.isEmpty) return [fallback];
+    if (present.isEmpty) return ([fallback], 'character_fallback');
     // Stock Ledger records presence. Custom trackers may explicitly name a
     // focal NPC; never infer one from order, goals, or the immediate thread.
     final focus =
@@ -61,15 +61,21 @@ class PromptInputsCollector {
             .where((name) => name.isNotEmpty)
             .toSet();
     if (focus.length == 1 && present.containsKey(focus.single)) {
-      return [present[focus.single]!];
+      return ([present[focus.single]!], 'ledger_present_focus');
     }
-    return present.values.toList(growable: false);
+    return (
+      present.values.toList(growable: false),
+      focus.isEmpty
+          ? 'ledger_all_present'
+          : 'ledger_unresolved_focus_all_present',
+    );
   }
 
   Future<(List<String>, PromptKnowledgeExclusions)> knowledgeFor(
     MemoryBook? book,
     Character character, {
     EffectiveCanonContext? context,
+    void Function(String)? onViewpoint,
   }) async {
     if (book == null ||
         !book.settings.enabled ||
@@ -83,8 +89,8 @@ class PromptInputsCollector {
     final manual = book.settings.knowledgeViewpoint.trim();
     // Historical callers supply the already fenced context, even when Ledger
     // prompt injection is disabled. Never replace an empty prefix with live state.
-    final subjects = manual.isNotEmpty
-        ? [manual]
+    final (subjects, reason) = manual.isNotEmpty
+        ? ([manual], 'manual')
         : _sceneSubjects(
             context ??
                 await _ref
@@ -95,6 +101,7 @@ class PromptInputsCollector {
                     ),
             character.name,
           );
+    onViewpoint?.call(reason);
     return (
       subjects,
       await loader.knowledgeExclusions(book.sessionId, subjects, book.entries),

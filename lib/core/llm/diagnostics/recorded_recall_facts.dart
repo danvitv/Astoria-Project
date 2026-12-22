@@ -1,6 +1,7 @@
 import '../message_recall_decisions.dart';
 import '../message_recall_result.dart';
 import 'recorded_recall_fragment_decisions.dart';
+import 'recorded_memory_decisions.dart';
 
 /// Counts only. Never copies the search query, source text, IDs or scores.
 abstract final class RecordedRecallFacts {
@@ -10,6 +11,7 @@ abstract final class RecordedRecallFacts {
   };
   static const _rankingFields = {'lexicalAntecedentAdded', ..._rankingCounts};
   static const _optionalFields = {
+    'memoryDecisions',
     'fragmentDecisions',
     'retrievalDecisions',
     ..._rankingFields,
@@ -33,6 +35,7 @@ abstract final class RecordedRecallFacts {
     required String? finalBlock,
     required int? requestMessageIndex,
     Map<String, Object?>? fragmentDecisions,
+    Map<String, Object?>? memoryDecisions,
   }) {
     final retrieval = recall is Map ? recall : const <String, Object?>{};
     final rawCounters = retrieval['counters'];
@@ -54,6 +57,7 @@ abstract final class RecordedRecallFacts {
       'duplicatesExcluded': packing['duplicates'],
       'selectedBeforeTransforms': selected is List ? selected.length : null,
       'fragmentDecisions': ?fragmentDecisions,
+      'memoryDecisions': ?memoryDecisions,
       'retrievalDecisions': retrieval['retrievalDecisions'],
       'requestMessageIndex': finalBlock == null || finalBlock.trim().isEmpty
           ? null
@@ -140,10 +144,14 @@ abstract final class RecordedRecallFacts {
         : null;
     return Map<String, Object?>.unmodifiable({
       for (final entry in value.entries)
-        if (entry.key != 'fragmentDecisions' &&
+        if (entry.key != 'memoryDecisions' &&
+            entry.key != 'fragmentDecisions' &&
             entry.key != 'retrievalDecisions')
           entry.key: entry.value,
       'fragmentDecisions': ?fragmentDecisions,
+      'memoryDecisions': ?RecordedMemoryDecisions.validate(
+        value['memoryDecisions'],
+      ),
       'retrievalDecisions': ?retrievalDecisions,
     });
   }

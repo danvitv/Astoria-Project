@@ -310,7 +310,9 @@ abstract final class StudioRuntimeCallFacts {
       if (child is! Map) continue;
       for (final leaf in child.entries) {
         if (entry.key == 'recallPacking' &&
-            ((leaf.key == 'fragmentDecisions' &&
+            ((leaf.key == 'memoryDecisions' &&
+                    (value[versionKey] == 5 || value[versionKey] == 7)) ||
+                (leaf.key == 'fragmentDecisions' &&
                     (value[versionKey] == 5 || value[versionKey] == 7)) ||
                 (leaf.key == 'retrievalDecisions' && value[versionKey] == 7))) {
           // The finite extension has its own field and row validator.

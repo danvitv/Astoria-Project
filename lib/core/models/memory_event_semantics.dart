@@ -38,6 +38,15 @@ class MemoryEventSemantics {
 
   final List<MemoryEventClaim> claims;
 
+  bool get isSpeech => claims.any(
+    (claim) => switch (claim.kind) {
+      MemoryEventClaimKind.language ||
+      MemoryEventClaimKind.understood ||
+      MemoryEventClaimKind.didNotUnderstand => true,
+      _ => false,
+    },
+  );
+
   bool visibleToAll(List<String> subjects) =>
       subjects.isNotEmpty && subjects.every(visibleTo);
 
@@ -49,14 +58,7 @@ class MemoryEventSemantics {
       (claim) => claim.kind == kind && claim.value.trim().toLowerCase() == name,
     );
     if (matches(MemoryEventClaimKind.didNotUnderstand)) return false;
-    if (claims.any(
-      (claim) => switch (claim.kind) {
-        MemoryEventClaimKind.language ||
-        MemoryEventClaimKind.understood ||
-        MemoryEventClaimKind.didNotUnderstand => true,
-        _ => false,
-      },
-    )) {
+    if (isSpeech) {
       return matches(MemoryEventClaimKind.understood);
     }
     return matches(MemoryEventClaimKind.participant) ||

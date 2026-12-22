@@ -315,18 +315,23 @@ class PromptPayloadBuilder {
     );
 
     if (session != null) {
+      String? viewpoint;
       final (subjects, exclusions) = await _inputsCollector.knowledgeFor(
         memoryBook,
         character,
         context: effectiveContext,
+        onViewpoint: (reason) => viewpoint = reason,
       );
       restricted = exclusions.entryIds.isNotEmpty;
+      (int, int, int)? canonExclusions;
       if (effectiveContext != null && includeEffectiveCanon) {
         effectiveProjection = projectPromptKnowledge(
           effectiveContext,
           subjects: subjects,
           exclusions: exclusions,
           messages: session.messages,
+          onExclusions: (facts, trackers, transitions) =>
+              canonExclusions = (facts, trackers, transitions),
         );
       }
       throwIfAborted();
@@ -686,6 +691,27 @@ class PromptPayloadBuilder {
       }
       throwIfAborted();
       memoryCoverage = {
+        'knowledgeFilter': {
+          'viewpoint': viewpoint ?? 'links_filter_inactive',
+          'subjects': subjects.length,
+          'deniedEvents': exclusions.deniedEvents,
+          'deniedSpeech': exclusions.deniedSpeechEvents,
+          'invalidEvents': exclusions.invalidEvents,
+          'excludedEntries': exclusions.entryIds.length,
+          'restrictedSourceIds': exclusions.messageIds.length,
+          'historyRemoved': session.messages.length - narrative.length,
+          'recallSourceFence':
+              allowRemoteRetrieval && exclusions.messageIds.isNotEmpty,
+          if (canonExclusions case (
+            final facts,
+            final trackers,
+            final transitions,
+          )) ...{
+            'excludedFacts': facts,
+            'excludedTrackerKeys': trackers,
+            'excludedTransitions': transitions,
+          },
+        },
         'entryIds': memorySelection.entries.map((e) => e.id).toList(),
         'needsRebuild': false,
         'stale': false,

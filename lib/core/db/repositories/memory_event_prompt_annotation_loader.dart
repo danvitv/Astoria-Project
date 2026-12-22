@@ -20,7 +20,16 @@ class PromptKnowledgeExclusions {
   final Set<String> entryIds;
   final Set<String> messageIds;
 
-  const PromptKnowledgeExclusions(this.entryIds, this.messageIds);
+  final int deniedSpeechEvents;
+  final int deniedEvents;
+  final int invalidEvents;
+  const PromptKnowledgeExclusions(
+    this.entryIds,
+    this.messageIds, {
+    this.deniedSpeechEvents = 0,
+    this.deniedEvents = 0,
+    this.invalidEvents = 0,
+  });
   static const none = PromptKnowledgeExclusions({}, {});
 
   List<ChatMessage> filter(List<ChatMessage> messages) => messageIds.isEmpty
@@ -76,6 +85,8 @@ class MemoryEventPromptAnnotationLoader {
       );
     final revisions = {for (final e in entries) e.id: e.activeRevisionId};
     final denied = <String, bool>{};
+    var deniedSpeech = 0;
+    var invalid = 0;
     final excluded = <String>{};
     final messages = <String>{};
     for (final row in await query.get()) {
@@ -86,8 +97,15 @@ class MemoryEventPromptAnnotationLoader {
           final semantics = MemoryEventSemantics.decode(
             row.read(events.semanticsJson),
           );
-          return semantics == null || !semantics.visibleToAll(subjects);
+          if (semantics != null) {
+            if (semantics.visibleToAll(subjects)) return false;
+            if (semantics.isSpeech) deniedSpeech++;
+            return true;
+          }
+          invalid++;
+          return true;
         } on FormatException {
+          invalid++;
           return true;
         }
       })) {
@@ -106,7 +124,13 @@ class MemoryEventPromptAnnotationLoader {
         }
       }
     }
-    return PromptKnowledgeExclusions(excluded, messages);
+    return PromptKnowledgeExclusions(
+      excluded,
+      messages,
+      deniedSpeechEvents: deniedSpeech,
+      invalidEvents: invalid,
+      deniedEvents: denied.values.where((v) => v).length,
+    );
   }
 
   Future<Map<String, List<MemoryEventPromptAnnotation>>> load({

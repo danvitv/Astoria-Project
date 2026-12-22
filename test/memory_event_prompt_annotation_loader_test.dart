@@ -12,6 +12,7 @@ import 'package:glaze_flutter/core/db/repositories/memory_event_prompt_annotatio
 import 'package:glaze_flutter/core/db/repositories/memory_event_registry_repo.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
+import 'package:glaze_flutter/core/models/preset.dart';
 import 'package:glaze_flutter/core/models/memory_event_semantics.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart'
@@ -596,6 +597,46 @@ void main() {
           );
           final ordinary = buildPrompt(
             await builder.buildOrdinaryFromGenerationContext(inputs),
+          );
+          final assembled = buildPrompt(
+            PromptPayload.fromGenerationContext(
+              inputs,
+              preset: const Preset(
+                id: 'diagnostic',
+                name: 'test',
+                blocks: [
+                  PresetBlock(
+                    id: 'chat_history',
+                    name: 'History',
+                    role: 'system',
+                    content: '',
+                  ),
+                ],
+              ),
+            ),
+          );
+          final decisions =
+              assembled.recordedRecallFacts?['memoryDecisions'] as Map;
+          expect(
+            decisions['viewpoint'],
+            !links
+                ? 'links_filter_inactive'
+                : npc.isNotEmpty
+                ? 'manual'
+                : present.isEmpty
+                ? 'character_fallback'
+                : focus.isEmpty
+                ? 'ledger_all_present'
+                : focus.trim() == 'bob'
+                ? 'ledger_present_focus'
+                : 'ledger_unresolved_focus_all_present',
+          );
+          expect(decisions['deniedSpeech'], allowed ? 0 : 1);
+          expect(decisions['historyRemoved'], allowed ? 0 : 1);
+          expect(decisions['recallSourceFence'], !allowed);
+          expect(
+            jsonEncode(decisions),
+            isNot(matches('ORCHID|Bob|Karl|message-1')),
           );
           final studio = const StudioContextPreparer().prepare(
             inputs: inputs,
