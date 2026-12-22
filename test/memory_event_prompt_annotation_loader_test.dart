@@ -4,6 +4,10 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glaze_flutter/core/db/app_db.dart';
+import 'package:glaze_flutter/core/db/repositories/character_knowledge_fact_repo.dart';
+import 'package:glaze_flutter/core/models/character_knowledge_fact.dart';
+import 'package:glaze_flutter/core/llm/ledger/ledger_provenance.dart';
+import 'package:glaze_flutter/core/llm/prompt/prompt_payload.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_event_prompt_annotation_loader.dart';
 import 'package:glaze_flutter/core/db/repositories/memory_event_registry_repo.dart';
 import 'package:glaze_flutter/core/models/chat_message.dart';
@@ -669,6 +673,203 @@ void main() {
           await snapshots.deleteForMessage(sid, appended.messages.last.id);
         }
       }
+    },
+  );
+
+  test(
+    'Ledger cannot reopen denied speech; later acquisition is independent and historical',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      const sid = 'session-1';
+      const cid = 'character-1';
+      const claim =
+          'Alice told Bob in Elvish: ORCHID. Karl did not understand.';
+      final (entry, history) = await seed(
+        content: claim,
+        raw: 'DENIED_DIALOGUE',
+        insertSession: false,
+      );
+      const later = ChatMessage(
+        id: 'later',
+        role: 'assistant',
+        content: 'Karl reads the register.',
+      );
+      final session = ChatSession(
+        id: sid,
+        characterId: cid,
+        sessionIndex: 0,
+        messages: [...history, later],
+      );
+      await ChatRepo(db).insertIfAbsent(session);
+      final container = ProviderContainer(
+        overrides: [appDbProvider.overrideWithValue(db)],
+      );
+      addTearDown(container.dispose);
+      await container
+          .read(characterRepoProvider)
+          .put(const Character(id: cid, name: 'Karl'));
+      final books = container.read(memoryBookRepoProvider);
+      await books.updateSettings(
+        sid,
+        const MemoryBookSettings(memoryMode: 'memory_links'),
+      );
+      await acceptLinkedEvents(entry, speech: true);
+      final builder = container.read(
+        Provider((ref) {
+          Future<void> initialize() async {}
+          Future<List<ChatMessage>> inject({
+            required String sessionId,
+            required List<ChatMessage> messages,
+          }) async => messages;
+          return PromptPayloadBuilder(
+            ref,
+            inputsCollector: PromptInputsCollector(
+              ref,
+              initializeApiConfigs: initialize,
+              readActiveApiConfig: () => null,
+              injectHistory: inject,
+              readRuntimePromptBlocks: (_) => const [],
+            ),
+            initializeApiConfigs: initialize,
+            readActiveApiConfig: () => null,
+            injectHistory: inject,
+            readRuntimePromptBlocks: (_) => const [],
+          );
+        }),
+      );
+      const fact = CharacterKnowledgeFact(
+        id: 'denied',
+        chatSessionId: sid,
+        knowerKey: 'karl',
+        knowerName: 'Karl',
+        subjectKey: 'vault',
+        subjectName: 'Vault',
+        factClass: CharacterKnowledgeFactClass.knowledge,
+        predicate: 'knows',
+        object: claim,
+        epistemicState: CharacterKnowledgeEpistemicState.confirmed,
+        sourceMessageId: 'message-1',
+        sourceSwipeId: 2,
+        sourceAgentSwipeId: 3,
+      );
+      final facts = CharacterKnowledgeFactRepo(db);
+      Future<void> write(CharacterKnowledgeFact f) async {
+        await facts.insertTentative(f);
+        await facts.activateAnchor(
+          sessionId: sid,
+          messageId: f.sourceMessageId,
+          swipeId: f.sourceSwipeId,
+          agentSwipeId: f.sourceAgentSwipeId,
+        );
+      }
+
+      await write(fact);
+      await TrackerSnapshotRepo(db).upsert(
+        TrackerSnapshot(
+          sessionId: sid,
+          messageId: 'message-1',
+          swipeId: 2,
+          agentSwipeId: 3,
+          createdAt: 1,
+          committed: true,
+          trackers: [
+            Tracker(
+              sessionId: sid,
+              scope: 'ledger',
+              name: 'scene.immediate_thread',
+              value: 'DENIED_TRACKER',
+              provenance: buildLedgerProvenance(
+                messageId: 'message-1',
+                swipeId: 2,
+                agentSwipeId: 3,
+              ),
+            ),
+          ],
+        ),
+      );
+      Future<void> check({
+        bool learned = false,
+        bool historical = false,
+      }) async {
+        final inputs = await builder.collectGenerationContext(
+          charId: cid,
+          session: session,
+          includeEffectiveCanon: true,
+          skipVectorSearch: true,
+          apiConfigOverride: const ApiConfig(id: 'api'),
+          excludeSnapshotMessageId: historical ? later.id : null,
+        );
+        final projection = inputs.effectiveCanonProjection!;
+        expect(
+          projection.facts.map((f) => f.id),
+          learned ? ['independent'] : isEmpty,
+        );
+        expect(
+          jsonEncode(projection.toJson()),
+          isNot(contains('DENIED_TRACKER')),
+        );
+        expect(inputs.history.map((m) => m.id), isNot(contains('message-1')));
+        final ordinary = buildPrompt(
+          PromptPayload.fromGenerationContext(inputs, preset: null),
+        );
+        final rendered = ordinary.messages.map((m) => m.content).join();
+        expect(rendered.contains(claim), learned);
+        expect(rendered, isNot(contains('DENIED_')));
+        final studio = const StudioContextPreparer().prepare(
+          inputs: inputs,
+          visibleMessageIds: const {},
+        );
+        expect(
+          studio.join(StudioContextSlot.characterKnowledge).contains(claim),
+          learned,
+        );
+        if (learned) {
+          expect(
+            studio.join(StudioContextSlot.characterKnowledge),
+            contains('heard_claim'),
+          );
+        }
+      }
+
+      await check();
+      await write(
+        fact.copyWith(
+          id: 'independent',
+          sourceMessageId: 'later',
+          sourceSwipeId: 0,
+          sourceAgentSwipeId: 0,
+          epistemicState: CharacterKnowledgeEpistemicState.heardClaim,
+          predicate: 'was told',
+        ),
+      );
+      await check(learned: true);
+      await check(historical: true);
+      await books.updateSettings(
+        sid,
+        const MemoryBookSettings(
+          memoryMode: 'memory_links',
+          knowledgeViewpoint: 'Bob',
+        ),
+      );
+      await write(
+        fact.copyWith(id: 'bob', knowerName: 'Bob', knowerKey: 'bob'),
+      );
+      final inputs = await builder.collectGenerationContext(
+        charId: cid,
+        session: session,
+        includeEffectiveCanon: true,
+        skipVectorSearch: true,
+        apiConfigOverride: const ApiConfig(id: 'api'),
+      );
+      final studio = const StudioContextPreparer().prepare(
+        inputs: inputs,
+        visibleMessageIds: const {},
+      );
+      final text = studio.dynamicContext.map((m) => m.content).join();
+      expect(text, contains('Accepted event'));
+      expect(text, contains('Same statement'));
+      expect(claim.allMatches(text), hasLength(1));
+      expect(inputs.memorySelection!.entries.single.content, claim);
     },
   );
 

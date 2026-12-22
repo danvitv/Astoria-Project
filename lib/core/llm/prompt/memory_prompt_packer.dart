@@ -211,6 +211,7 @@ final class MemoryPromptPacker {
 
   ResolvedMemoryContent format(
     List<MemoryInjectionItem> items, {
+    Set<(String, int, int, String)> covered = const {},
     GameTimeState gameTime = const GameTimeState(),
     String? summaryExcerpt,
   }) {
@@ -218,6 +219,7 @@ final class MemoryPromptPacker {
       formatMemoryItems(
         items,
         includeContextHeader: header,
+        covered: covered,
         gameTime: gameTime,
       ),
     );

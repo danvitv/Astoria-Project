@@ -375,6 +375,7 @@ MemorySelection? _reclaimMemoryBudget(
   final priorBudget = selection.budgetTokens ?? selection.totalTokens;
   final budget = (priorBudget - reclaimTokens).clamp(0, priorBudget);
   return MemorySelection(
+    linksVisibleText: selection.linksVisibleText,
     selectionMode: selection.selectionMode,
     entries: selection.entries,
     allScores: selection.allScores,

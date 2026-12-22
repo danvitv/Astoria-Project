@@ -268,6 +268,8 @@ final class StudioContextPreparer {
     final memory = memorySelection == null
         ? null
         : const MemoryContextResolver().resolve(
+            canon: ledger?.filteredProjection,
+            packing: ledger?.packingDiagnostics,
             selection: memorySelection,
             visibleMessageIds: visibleMessageIds,
             disableSourceWindowExclusion: disableSourceWindowExclusion,
@@ -540,6 +542,7 @@ MemorySelection? _reclaimMemoryBudget(
   final priorBudget = selection.budgetTokens ?? selection.totalTokens;
   final budget = (priorBudget - reclaimTokens).clamp(0, priorBudget);
   return MemorySelection(
+    linksVisibleText: selection.linksVisibleText,
     selectionMode: selection.selectionMode,
     entries: selection.entries,
     allScores: selection.allScores,
@@ -706,6 +709,7 @@ GenerationContextInputs _snapshotInputs(
   memorySelection: inputs.memorySelection == null
       ? null
       : MemorySelection(
+          linksVisibleText: inputs.memorySelection!.linksVisibleText,
           selectionMode: inputs.memorySelection!.selectionMode,
           entries: List.unmodifiable(inputs.memorySelection!.entries),
           allScores: List.unmodifiable(inputs.memorySelection!.allScores),

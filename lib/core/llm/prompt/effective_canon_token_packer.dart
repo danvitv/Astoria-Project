@@ -142,6 +142,21 @@ final class CanonPackingDecision {
 }
 
 final class EffectiveCanonPackingDiagnostics {
+  /// Keep diagnostics opaque. Match against the actual packing snapshot,
+  /// not all the candidates offered to the packer.
+  Iterable<CharacterKnowledgeFact> selectedFacts(
+    EffectiveCanonPromptProjection canon,
+  ) {
+    final selected = {
+      for (final d in decisions)
+        if (d.reason == CanonPackingReason.selected && d.channel == 'knowledge')
+          d.itemId,
+    };
+    return canon.facts.where(
+      (f) => selected.contains(_opaqueId(canon.cacheIdentity, 'fact:${f.id}')),
+    );
+  }
+
   const EffectiveCanonPackingDiagnostics({
     required this.nominalTokens,
     required this.hardCeilingTokens,
@@ -832,7 +847,8 @@ _render(List<CanonPromptItem> items) {
   final knowledge = knowledgeItems.isEmpty
       ? null
       : '<current_character_state>\n'
-            'These are committed current character truths. They override '
+            'These records describe the named character only. A heard_claim '
+            'records what they heard, not its truth or acceptance. They override '
             'conflicting base-card traits within their stated scope. Omitted '
             'facts remain unresolved, not false or unknown. Do not generalize '
             'them or mention this block.\n'

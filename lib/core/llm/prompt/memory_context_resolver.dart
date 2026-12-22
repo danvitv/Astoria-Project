@@ -1,4 +1,7 @@
 import '../../models/chat_message.dart';
+import '../../models/character_knowledge_fact.dart';
+import 'effective_canon_prompt_formatter.dart';
+import 'effective_canon_token_packer.dart';
 import '../game_time.dart';
 import '../memory_excerpt_selector.dart';
 import '../memory_selector.dart';
@@ -34,6 +37,8 @@ final class MemoryContextResolver {
     required int chunkFirstTopEntries,
     required int chunkFirstTopChunks,
     String? summaryExcerpt,
+    EffectiveCanonPromptProjection? canon,
+    EffectiveCanonPackingDiagnostics? packing,
     GameTimeState gameTime = const GameTimeState(),
   }) {
     final sourceWindowFiltered = _refilterSelection(
@@ -46,6 +51,26 @@ final class MemoryContextResolver {
       selection.eventAnnotationsByEntryId,
     );
     const packer = MemoryPromptPacker();
+    // Only selected, affirmative claims can cover a verbatim historical
+    // body. Deferred items and hearsay must never consume its evidence.
+    final covered = <(String, int, int, String)>{};
+    if (canon != null &&
+        packing != null &&
+        (selection.linksVisibleText != null ||
+            selection.eventAnnotationsByEntryId.isNotEmpty)) {
+      for (final f in packing.selectedFacts(canon)) {
+        if (f.epistemicState != CharacterKnowledgeEpistemicState.confirmed &&
+            f.epistemicState != CharacterKnowledgeEpistemicState.observed) {
+          continue;
+        }
+        covered.add((
+          f.sourceMessageId,
+          f.sourceSwipeId,
+          f.sourceAgentSwipeId,
+          f.object.trim(),
+        ));
+      }
+    }
     final excerpted = packer.pack(
       selection: refiltered,
       linksVisibleText: selection.linksVisibleText,
@@ -62,6 +87,7 @@ final class MemoryContextResolver {
         ? null
         : packer.format(
             excerpted.items,
+            covered: covered,
             summaryExcerpt: summaryExcerpt,
             gameTime: gameTime,
           );

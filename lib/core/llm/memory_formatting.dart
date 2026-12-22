@@ -11,6 +11,7 @@ import 'memory_temporal_context.dart';
 String formatMemoryItems(
   List<MemoryInjectionItem> items, {
   required bool includeContextHeader,
+  Set<(String, int, int, String)> covered = const {},
   GameTimeState gameTime = const GameTimeState(),
 }) {
   final parts = <String>[];
@@ -46,6 +47,19 @@ String formatMemoryItems(
         : 'Memory: $title ($range)';
     final ledger = item.entry.ledgerRange.trim();
     final metadata = '\n${memoryOccurrence(ledger)}';
+    final manifest = item.entry.sourceManifest;
+    final stamp = manifest?.messages.singleOrNull;
+    bool repeated(String text) =>
+        stamp != null &&
+        manifest?.invalidated == false &&
+        item.entry.messageIds.singleOrNull == stamp.messageId &&
+        covered.contains((
+          stamp.messageId,
+          stamp.swipeId,
+          stamp.agentSwipeId,
+          text.trim(),
+        ));
+    const reference = '[Same statement as current character state]';
     final annotationText = item.eventAnnotations
         .map((event) {
           final scene = event.sceneTime == null
@@ -53,12 +67,12 @@ String formatMemoryItems(
               : ' scene ${event.sceneTime!};';
           final semantics = event.semantics;
           return '[Accepted event ${event.kind}; ${event.state}; '
-              '${event.relation};$scene]: ${event.description}'
+              '${event.relation};$scene]: ${repeated(event.description) ? reference : event.description}'
               '${semantics == null ? '' : '\nExplicit episode evidence: ${semantics.promptText}'}';
         })
         .join('\n');
     final injectedText = [
-      item.text.trim(),
+      !item.excerpt && repeated(item.text) ? reference : item.text.trim(),
       annotationText,
     ].where((text) => text.isNotEmpty).join('\n');
     if (item.excerpt) {

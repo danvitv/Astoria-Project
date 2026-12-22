@@ -62,6 +62,20 @@ source verification. A summary without claim-level sources cannot be safely
 split, so omit it when restrictions apply. This does not detect independent
 retellings in unrelated sources or control what a model guesses.
 
+### Resolving conflicting knowledge
+
+Memory records how an episode was experienced. Ledger tracks a character's
+current state, including beliefs that may be wrong. Resolve access once for
+the selected viewpoint and story boundary before rendering either account.
+Keep provenance checks on the complete, unfiltered history.
+
+| Evidence | Expected prompt behavior |
+| --- | --- |
+| Karl did not understand the exchange; a Ledger fact credits him with its contents from that same source | Withhold the fact along with the restricted exchange. |
+| Bob explains it to Karl in a later, independent turn | Allow the new account from that turn onward. Keep the original exchange restricted. |
+| A later correction changes Karl's belief | Use the applicable Ledger state. Do not rewrite the historical episode or present a belief as narrator truth. |
+| Two records use similar words but have different owners, sources or qualifications | Preserve the distinction. Text similarity alone proves neither duplication nor access. |
+
 ## Regeneration boundary
 
 When a regeneration target is supplied, the durable session determines the

@@ -36,6 +36,7 @@ import 'memory_selector.dart';
 import 'generation_context_inputs.dart';
 import 'prompt_builder.dart';
 import 'prompt/ledger_tracker_loader.dart';
+import 'knowledge/prompt_knowledge.dart';
 import 'prompt/lorebook_vector_searcher.dart';
 import 'prompt_inputs.dart';
 import 'prompt_inputs_collector.dart';
@@ -234,11 +235,8 @@ class PromptPayloadBuilder {
     traceCollection('effective canon loaded');
     final character = effectiveContext?.character ?? sourceCharacter;
     throwIfAborted();
-    final effectiveProjection =
-        effectiveContext == null || !includeEffectiveCanon
-        ? null
-        : EffectiveCanonPromptProjection.fromContext(effectiveContext);
-    traceCollection('effective canon projected');
+    EffectiveCanonPromptProjection? effectiveProjection;
+    var restricted = false;
 
     await _initializeApiConfigs();
     traceCollection('api configs initialized');
@@ -322,6 +320,15 @@ class PromptPayloadBuilder {
         character,
         context: effectiveContext,
       );
+      restricted = exclusions.entryIds.isNotEmpty;
+      if (effectiveContext != null && includeEffectiveCanon) {
+        effectiveProjection = projectPromptKnowledge(
+          effectiveContext,
+          subjects: subjects,
+          exclusions: exclusions,
+          messages: session.messages,
+        );
+      }
       throwIfAborted();
       // Keep the session intact for provenance validation and indexed Send's
       // identity proof. Only the projected transcript may feed prompt queries.
@@ -755,7 +762,7 @@ class PromptPayloadBuilder {
           memorySettings.memoryMode,
         ).supports(MemoryRetrievalCapability.extendedPromptContext) &&
         sessionId != null) {
-      if (historicalWindow == null) {
+      if (historicalWindow == null && !restricted) {
         try {
           final entities = await _ref
               .read(memoryEntityRepoProvider)
@@ -888,9 +895,6 @@ class PromptPayloadBuilder {
                         .read(effectiveCanonContextLoaderProvider)
                         .load(sessionId: session.id, sourceCharacter: character)
                   : null);
-    final projection = resolvedContext == null
-        ? null
-        : EffectiveCanonPromptProjection.fromContext(resolvedContext);
     // Never trust the caller's raw character for a session-scoped prompt.
     final effectiveCharacter = resolvedContext?.character ?? character;
     final lorebookSettings = _ref.read(lorebookSettingsProvider);
@@ -917,11 +921,19 @@ class PromptPayloadBuilder {
           .getBySessionId(session.id);
       memoryGraphEnabled = memoryBook?.settings.enabled ?? true;
     }
-    final (_, exclusions) = await _inputsCollector.knowledgeFor(
+    final (subjects, exclusions) = await _inputsCollector.knowledgeFor(
       memoryBook,
       effectiveCharacter,
       context: resolvedContext,
     );
+    final projection = resolvedContext == null
+        ? null
+        : projectPromptKnowledge(
+            resolvedContext,
+            subjects: subjects,
+            exclusions: exclusions,
+            messages: session?.messages ?? const [],
+          );
     if (exclusions.entryIds.isNotEmpty) {
       // Pre-rendered strings cannot be attributed to individual sources.
       summaryContent = memoryContent = memoryMacroContent =
@@ -983,7 +995,8 @@ class PromptPayloadBuilder {
           );
     String? arcContent = materialized?.arcContent;
     String? entitiesContent;
-    if (memoryGraphEnabled &&
+    if (exclusions.entryIds.isEmpty &&
+        memoryGraphEnabled &&
         MemoryRetrievalMode.fromValue(
           memoryBook?.settings.memoryMode ?? memSettings.memoryMode,
         ).supports(MemoryRetrievalCapability.extendedPromptContext) &&

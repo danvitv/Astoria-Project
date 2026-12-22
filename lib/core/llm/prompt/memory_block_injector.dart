@@ -337,6 +337,8 @@ DeferredMemoryResult finalizeDeferredMemory({
       ? sourceWindowVisibleMessageIds
       : breakdown.visibleMessageIds;
   final resolved = const MemoryContextResolver().resolve(
+    canon: payload.effectiveCanonProjection,
+    packing: payload.effectiveCanonPackingDiagnostics,
     selection: selection,
     visibleMessageIds: visibleMessageIds,
     disableSourceWindowExclusion: payload.disableSourceWindowExclusion,

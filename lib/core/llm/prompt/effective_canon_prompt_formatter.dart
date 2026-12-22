@@ -29,23 +29,33 @@ final class EffectiveCanonPromptProjection {
   final String cacheIdentity;
 
   factory EffectiveCanonPromptProjection.fromContext(
-    EffectiveCanonContext context,
-  ) {
+    EffectiveCanonContext context, {
+    Set<String> deniedFacts = const {},
+    Set<String> deniedKeys = const {},
+    Set<String> deniedTransitions = const {},
+    String knowledgeIdentity = '',
+  }) {
+    final scopes = context.resolution.scopes.values.where(
+      (scope) =>
+          !scope.isBlocked && !deniedTransitions.contains(scope.transition.id),
+    );
     return EffectiveCanonPromptProjection(
-      facts: context.resolution.activeFacts,
+      facts: context.resolution.activeFacts
+          .where((fact) => !deniedFacts.contains(fact.id))
+          .toList(growable: false),
       // Controls are required by the state compiler to apply explicit user
       // overrides/locks; stale committed rows never cross this boundary.
       trackers: [
-        ...context.resolution.activeTrackers,
+        ...context.resolution.activeTrackers.where(
+          (t) => !deniedKeys.contains(t.name),
+        ),
         ...context.manualControls,
       ],
-      unblockedTransitionClaims: context.resolution.scopes.values
-          .where((scope) => !scope.isBlocked)
+      unblockedTransitionClaims: scopes
           .map((scope) => scope.currentClaim)
           .where((claim) => claim.trim().isNotEmpty)
           .toList(growable: false),
-      transitions: context.resolution.scopes.values
-          .where((scope) => !scope.isBlocked)
+      transitions: scopes
           .map(
             (scope) => EffectiveCanonTransitionProjection(
               id: scope.transition.id,
@@ -58,7 +68,7 @@ final class EffectiveCanonPromptProjection {
           .toList(growable: false),
       revisionNumber: context.effectiveRevision.number,
       revisionHash: context.effectiveRevision.hash,
-      cacheIdentity: context.cacheIdentity,
+      cacheIdentity: '${context.cacheIdentity}$knowledgeIdentity',
     );
   }
 
