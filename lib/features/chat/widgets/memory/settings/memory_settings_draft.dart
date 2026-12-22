@@ -64,6 +64,7 @@ class MemorySettingsDraft {
   /// The custom token budget field. Lives here rather than in a tab so the
   /// value survives a tab switch, which rebuilds the tab bodies.
   final TextEditingController budgetController;
+  final TextEditingController viewpointController;
 
   MemorySettingsDraft._({
     required this.enabled,
@@ -102,6 +103,7 @@ class MemorySettingsDraft {
     required this.vectorThreshold,
     required this.memoryBookApi,
     required this.budgetController,
+    required this.viewpointController,
   });
 
   factory MemorySettingsDraft.from(
@@ -120,6 +122,7 @@ class MemorySettingsDraft {
     return MemorySettingsDraft._(
       enabled: s.enabled,
       memoryMode: normalizeMemoryMode(s.memoryMode),
+      viewpointController: TextEditingController(text: s.knowledgeViewpoint),
       autoCreate: s.autoCreateEnabled,
       autoGenerate: s.autoGenerateEnabled,
       useDelayedAutomation: s.useDelayedAutomation,
@@ -165,7 +168,10 @@ class MemorySettingsDraft {
     );
   }
 
-  void dispose() => budgetController.dispose();
+  void dispose() {
+    budgetController.dispose();
+    viewpointController.dispose();
+  }
 
   /// Applies the budget preset, keeping the custom field in step so switching
   /// away and back does not lose the typed number.
@@ -180,6 +186,7 @@ class MemorySettingsDraft {
   MemoryBookSettings toSettings(MemoryBookSettings base) => base.copyWith(
     enabled: enabled,
     memoryMode: memoryMode,
+    knowledgeViewpoint: viewpointController.text.trim(),
     autoCreateEnabled: autoCreate,
     autoGenerateEnabled: autoGenerate,
     maxInjectedEntries: maxInjected,

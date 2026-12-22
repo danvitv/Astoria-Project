@@ -107,8 +107,9 @@ Memory fork chronology and sync ownership are covered in
 [Memory temporal context](MEMORY_TEMPORAL_CONTEXT.md#forks-and-generated-memory-book-text)
 and [cloud sync payloads](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals).
 Accepted-event replacement history is implemented. The character filter matches
-exact names ignoring case and outer whitespace. It does not resolve aliases or
-infer separate viewpoints for NPCs played by a single narrator card.
+exact names ignoring case and outer whitespace. Memory Book settings can select
+one NPC per chat for narrator cards. Automatic viewpoint changes and alias
+resolution are not supported.
 
 Ordinary preset-based Send records bounded ranking and packing decisions. Ranking
 details cover a prefix of prepared candidates, with ordinal positions and reasons

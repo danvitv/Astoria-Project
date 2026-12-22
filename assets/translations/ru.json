@@ -2125,6 +2125,8 @@
   "memory_consolidation_reason_api_unavailable": "настроенный API памяти недоступен",
   "memory_consolidation_reason_source_unavailable": "не удалось загрузить исходные записи пакета",
   "memory_consolidation_reason_budget": "пакет не влезает в бюджет контекста модели",
+  "memory_knowledge_viewpoint": "Чьи знания учитывать в этом чате?",
+  "memory_knowledge_viewpoint_hint": "Имя одного NPC · пусто — имя из карточки",
   "memory_consolidation_threshold": "Памятей на проверку связей",
   "memory_consolidation_threshold_desc": "Начать обработку, когда накопится столько новых принятых памятей.",
   "memory_consolidation_kind_promise": "Обещание",

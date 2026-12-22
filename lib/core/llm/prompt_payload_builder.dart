@@ -317,9 +317,13 @@ class PromptPayloadBuilder {
     );
 
     if (session != null) {
-      final exclusions = await _inputsCollector.knowledgeFor(
+      final subject = PromptInputsCollector.knowledgeSubject(
         memoryBook,
         character.name,
+      );
+      final exclusions = await _inputsCollector.knowledgeFor(
+        memoryBook,
+        subject,
       );
       throwIfAborted();
       // Keep the session intact for provenance validation and indexed Send's
@@ -399,6 +403,12 @@ class PromptPayloadBuilder {
       // `<recalled_messages>` injection (Marinara memory-recall analog).
       final recallParticipantAliases = <String>{
         character.name,
+        if (memoryGraphEnabled &&
+            memoryBook != null &&
+            MemoryRetrievalMode.fromValue(
+              memoryBook.settings.memoryMode,
+            ).isConsolidationMode)
+          subject,
         if (persona != null) persona.name,
       };
       for (final tracker
@@ -612,7 +622,7 @@ class PromptPayloadBuilder {
               entries: memorySelection.entries,
               history: session.messages,
               historical: historicalWindow != null,
-              characterName: character.name,
+              characterName: subject,
             );
         memorySelection = memorySelection.withEventAnnotations(annotations);
       }
@@ -917,7 +927,10 @@ class PromptPayloadBuilder {
     }
     final exclusions = await _inputsCollector.knowledgeFor(
       memoryBook,
-      effectiveCharacter.name,
+      PromptInputsCollector.knowledgeSubject(
+        memoryBook,
+        effectiveCharacter.name,
+      ),
     );
     if (exclusions.entryIds.isNotEmpty) {
       // Pre-rendered strings cannot be attributed to individual sources.

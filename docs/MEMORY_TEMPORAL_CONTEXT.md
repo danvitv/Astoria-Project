@@ -27,6 +27,31 @@ reason to rewrite the episode.
 - Temporal headings are formatted at injection time, not written into memory
   bodies or embedding payloads.
 
+## Character knowledge in Memory + Links
+
+For a narrator card, open Memory Book settings in Memory + Links mode and
+enter one NPC name in the knowledge viewpoint field. It applies to this
+chat. Clear the field to use the effective card name again. It selects the
+subject for evidence checks, not the speaker or a replacement card.
+
+Apply two independent checks: did the source exist at this point in the
+story, and could the current viewpoint know it? A change of viewpoint cannot
+move the story boundary. Do not infer understanding from the list of people
+in the room or combine the knowledge of everyone on a narrator card.
+
+For example, Alice tells Bob a code in Elvish. Karl witnesses it without
+understanding. A courier then arrives. With explicit comprehension recorded
+for Bob, his prompt can include the code. Karl's prompt can include the
+courier's arrival but must omit the restricted source message, even when
+Recall would include it as a neighbor. When both events are stored in one
+indivisible Memory Book entry, omit the mixed entry for Karl. A separately
+approved public entry can still be selected.
+
+These decisions apply to the prompt projection. Keep the full transcript for
+source verification. A summary without claim-level sources cannot be safely
+split, so omit it when restrictions apply. This does not detect independent
+retellings in unrelated sources or control what a model guesses.
+
 ## Regeneration boundary
 
 When a regeneration target is supplied, the durable session determines the

@@ -120,6 +120,9 @@ abstract class MemoryBookSettings with _$MemoryBookSettings {
   const factory MemoryBookSettings({
     @Default(true) bool enabled,
     @Default('fast') String memoryMode,
+
+    /// One explicit knowledge subject for this chat. Blank uses the card.
+    @Default('') String knowledgeViewpoint,
     @Default(true) bool autoCreateEnabled,
     @Default(false) bool autoGenerateEnabled,
     @Default(7) int maxInjectedEntries,

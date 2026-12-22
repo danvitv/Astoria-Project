@@ -33,6 +33,11 @@ class PromptInputsCollector {
   final PromptHistoryInjector _injectHistory;
   final RuntimePromptBlocksReader _readRuntimePromptBlocks;
 
+  static String knowledgeSubject(MemoryBook? book, String characterName) {
+    final npc = book?.settings.knowledgeViewpoint.trim() ?? '';
+    return npc.isEmpty ? characterName : npc;
+  }
+
   Future<PromptKnowledgeExclusions> knowledgeFor(
     MemoryBook? book,
     String characterName,
@@ -134,7 +139,10 @@ class PromptInputsCollector {
     final memoryBook = session != null
         ? await _ref.read(memoryBookRepoProvider).getBySessionId(session.id)
         : null;
-    final exclusions = await knowledgeFor(memoryBook, character.name);
+    final exclusions = await knowledgeFor(
+      memoryBook,
+      knowledgeSubject(memoryBook, character.name),
+    );
     final summaryContent = session != null && exclusions.entryIds.isEmpty
         ? await _ref.read(summaryServiceProvider).getSummary(session.id)
         : null;

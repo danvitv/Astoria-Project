@@ -53,7 +53,10 @@ void main() {
     tester,
   ) async {
     final linksDraft = MemorySettingsDraft.from(
-      const MemoryBookSettings(memoryMode: memoryLinksMode),
+      const MemoryBookSettings(
+        memoryMode: memoryLinksMode,
+        knowledgeViewpoint: 'Bob',
+      ),
       vectorThreshold: 0.6,
     );
     addTearDown(linksDraft.dispose);
@@ -76,6 +79,19 @@ void main() {
     expect(
       find.byKey(const Key('memory_consolidation_threshold')),
       findsOneWidget,
+    );
+
+    final viewpoint = find.byKey(const Key('memory_knowledge_viewpoint'));
+    expect(find.text('Bob'), findsOneWidget);
+    await tester.enterText(viewpoint, ' Karl ');
+    expect(
+      linksDraft.toSettings(const MemoryBookSettings()).knowledgeViewpoint,
+      'Karl',
+    );
+    await tester.enterText(viewpoint, '  ');
+    expect(
+      linksDraft.toSettings(const MemoryBookSettings()).knowledgeViewpoint,
+      isEmpty,
     );
 
     final ordinaryDraft = MemorySettingsDraft.from(
@@ -103,5 +119,6 @@ void main() {
       find.byKey(const Key('memory_consolidation_threshold')),
       findsNothing,
     );
+    expect(viewpoint, findsNothing);
   });
 }

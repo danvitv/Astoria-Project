@@ -310,7 +310,23 @@ void main() {
           settings: const MemoryBookSettings(memoryMode: 'memory_links'),
         ),
       );
-      for (final name in ['Bob', 'Karl', 'Diana', 'Alice']) {
+      for (final (name, npc) in [
+        ('Bob', ''),
+        ('Karl', ''),
+        ('Diana', ''),
+        ('Alice', ''),
+        ('Narrator', 'Bob'),
+        ('Narrator', 'Karl'),
+        ('Narrator', 'Bob Karl'),
+        ('Alice', 'Karl'),
+      ]) {
+        await books.updateSettings(
+          'session-1',
+          MemoryBookSettings(
+            memoryMode: 'memory_links',
+            knowledgeViewpoint: npc,
+          ),
+        );
         await container
             .read(characterRepoProvider)
             .put(Character(id: 'character-1', name: name));
@@ -326,8 +342,15 @@ void main() {
           skipVectorSearch: true,
         );
         final wire = serializeMemorySelection(inputs.memorySelection);
-        final allowed = name == 'Alice' || name == 'Bob';
+        final allowed = npc.isEmpty
+            ? name == 'Alice' || name == 'Bob'
+            : npc == 'Bob';
         expect(jsonEncode(wire).contains('ORCHID'), allowed, reason: name);
+        expect(
+          jsonEncode(wire).contains('fulfills'),
+          allowed,
+          reason: '$name/$npc',
+        );
         for (final mode in ['full', 'chunk_first']) {
           final resolved = const MemoryContextResolver().resolve(
             selection: deserializeMemorySelection(wire)!,
@@ -462,18 +485,18 @@ void main() {
               },
             );
       }
-      for (final (name, links) in [
-        ('Karl', true),
-        ('Bob', true),
-        ('Karl', false),
+      for (final (name, npc, links, allowed) in [
+        ('Narrator', 'Karl', true, false),
+        ('Narrator', ' bob ', true, true),
+        ('Karl', 'Diana', false, true),
       ]) {
-        if (!links) {
-          await books.put(
-            book.copyWith(
-              settings: const MemoryBookSettings(memoryMode: 'balanced'),
-            ),
-          );
-        }
+        await books.updateSettings(
+          sid,
+          MemoryBookSettings(
+            memoryMode: links ? 'memory_links' : 'balanced',
+            knowledgeViewpoint: npc,
+          ),
+        );
         final character = Character(id: cid, name: name);
         await container.read(characterRepoProvider).put(character);
         final appended = (await chats.appendUserMessageAndClearDraft(
@@ -487,7 +510,6 @@ void main() {
         ))!;
         expect(ChatRepo.appendedStorageFor(db, appended), isNotNull);
         expect(await ChatRepo.isAppendedStorageCurrent(db, appended), isTrue);
-        final allowed = name == 'Bob' || !links;
         for (final session in [
           appended,
           appended.copyWith(draft: 'non-indexed'),
@@ -511,8 +533,16 @@ void main() {
           expect(inputs.recalledMessagesContent, contains('sapphire'));
           expect(inputs.recalledMessagesContent!.contains('ORCHID'), allowed);
           expect(
+            inputs.recalledMessageChunks.any(
+              (c) => c.messageIds.contains('message-1'),
+            ),
+            allowed,
+          );
+          expect(
             inputs.recalledMessageChunks.any((c) => c.messageIds.length == 2),
             allowed,
+            reason: '$npc links=$links indexed=${identical(session, appended)} '
+                '${inputs.recalledMessageChunks.map((c) => c.messageIds)}',
           );
           final ordinary = buildPrompt(
             await builder.buildOrdinaryFromGenerationContext(inputs),

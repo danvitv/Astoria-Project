@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../../../core/models/memory_mode.dart';
 import '../../../../../core/services/memory_prompt_presets.dart';
 import '../../../../../shared/theme/app_colors.dart';
+import '../../../../../shared/widgets/glaze_text_field.dart';
 import '../../../../../shared/widgets/list_controls.dart';
 import '../../../../../shared/widgets/menu_group.dart';
 import 'memory_settings_draft.dart';
@@ -56,6 +57,17 @@ class MemoryCaptureSections {
             description: _modeDescription(draft.memoryMode),
             onTap: () => _pickMode(context),
           ),
+          if (draft.memoryMode == memoryLinksMode)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: GlazeTextField(
+                key: const Key('memory_knowledge_viewpoint'),
+                controller: draft.viewpointController,
+                label: 'memory_knowledge_viewpoint'.tr(),
+                hint: 'memory_knowledge_viewpoint_hint'.tr(),
+                isDense: true,
+              ),
+            ),
         ],
       ),
       MenuGroup(

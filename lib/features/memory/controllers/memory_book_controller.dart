@@ -165,8 +165,9 @@ class MemoryBookController {
     await _bookWrites.saveLatest();
   }
 
-  MemoryBookSettings globalSettingsAsBookSettings() =>
-      _settingsMapper.globalToBook(globalSettings);
+  MemoryBookSettings globalSettingsAsBookSettings() => _settingsMapper
+      .globalToBook(globalSettings)
+      .copyWith(knowledgeViewpoint: _book?.settings.knowledgeViewpoint ?? '');
 
   /// The active retrieval mode, as shown on the collapsed configuration row.
   String get modeLabel => switch (globalSettings.memoryMode) {
