@@ -129,6 +129,51 @@ void main() {
   });
 
   test(
+    'switching committed siblings restores omitted slots and supports reselection',
+    () async {
+      Future<void> select(int swipe, int agent) => repo.activateAnchor(
+        sessionId: 'session-1',
+        messageId: 'message-1',
+        swipeId: swipe,
+        agentSwipeId: agent,
+      );
+      Future<Iterable<String>> active() async =>
+          (await repo.getActiveForSession('session-1')).map((row) => row.id);
+
+      await repo.insertAllTentative([
+        fact(id: 'base', messageId: 'prior'),
+        fact(id: 'other', messageId: 'prior').copyWith(scopeKey: 'other'),
+      ]);
+      await repo.activateAnchor(
+        sessionId: 'session-1',
+        messageId: 'prior',
+        swipeId: 0,
+        agentSwipeId: 0,
+      );
+      await repo.insertAllTentative([
+        fact(id: 'original'),
+        fact(id: 'exclusive').copyWith(scopeKey: 'exclusive'),
+      ]);
+      await select(0, 0);
+      await repo.insertTentative(fact(id: 'alternative', swipeId: 1));
+      await select(1, 0);
+      expect(await active(), unorderedEquals(['alternative', 'other']));
+      expect((await repo.getById('alternative'))!.supersedesId, 'base');
+
+      await select(1, 1); // Empty agent variation.
+      expect(await active(), unorderedEquals(['base', 'other']));
+      await select(0, 0);
+      expect(
+        await active(),
+        unorderedEquals(['original', 'exclusive', 'other']),
+      );
+      expect((await repo.getById('original'))!.supersedesId, 'base');
+      await select(1, 0);
+      expect(await active(), unorderedEquals(['alternative', 'other']));
+    },
+  );
+
+  test(
     'replaying an anchor replaces its tentative export instead of duplicating',
     () async {
       await repo.insertTentative(fact(id: 'old'));

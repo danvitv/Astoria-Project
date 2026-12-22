@@ -399,6 +399,11 @@ class LedgerStage {
 
       if (result == LedgerRunResult.historicalTurnUnavailable) {
         clearOwnedStatus();
+        await _recordDiag(
+          sessionId: sessionId,
+          targetMessage: targetMessage,
+          reason: 'skipped, historical Ledger basis unavailable',
+        );
         return;
       }
 

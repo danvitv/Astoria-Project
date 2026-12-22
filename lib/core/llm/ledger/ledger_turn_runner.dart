@@ -247,23 +247,15 @@ class LedgerTurnRunner {
                 null) {
           return false;
         }
-        if (!recoverEndpoint &&
-            await snapshots.hasCommittedForMessage(
-              request.sessionId,
-              request.messageId,
-            )) {
-          return false;
-        }
-        final previous = prefix.reversed
-            .where(
-              (message) =>
-                  message.role == 'assistant' &&
-                  !message.isTyping &&
-                  !message.isHidden &&
-                  !message.isError &&
-                  (!recoverEndpoint || message.content.trim().isNotEmpty),
-            )
-            .firstOrNull;
+        final eligible = prefix.where(
+          (message) =>
+              message.role == 'assistant' &&
+              !message.isTyping &&
+              !message.isHidden &&
+              !message.isError &&
+              (!recoverEndpoint || message.content.trim().isNotEmpty),
+        );
+        final previous = eligible.lastOrNull;
         if (previous == null) return !recoverEndpoint;
         final snapshot = await snapshots.getByAnchor(
           sessionId: request.sessionId,
@@ -271,13 +263,25 @@ class LedgerTurnRunner {
           swipeId: previous.swipeId,
           agentSwipeId: previous.agentSwipeId,
         );
-        // The opening greeting has no Ledger turn; other assistant messages
-        // require their exact selected snapshot, including older imports.
-        return snapshot?.committed == true ||
-            (!recoverEndpoint &&
-                snapshot == null &&
-                previous == prefix.first &&
-                previous.greetingIndex != null);
+        if (snapshot?.committed == true) return true;
+        if (!swipeRerun) return false;
+        // The opening greeting has no Ledger turn.
+        if (snapshot == null &&
+            previous == prefix.first &&
+            previous.greetingIndex != null) {
+          return true;
+        }
+        // Only a committed sibling guarantees snapshot-only projection. A
+        // live rebuild must never skip the immediate selected predecessor.
+        return await snapshots.hasCommittedForMessage(
+              request.sessionId,
+              request.messageId,
+            ) &&
+            await snapshots.getLatestCommittedForMessages(
+                  request.sessionId,
+                  eligible,
+                ) !=
+                null;
       }
 
       if (recoverEndpoint && !await hasHistoricalBasis()) {

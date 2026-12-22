@@ -40,7 +40,19 @@ import 'package:glaze_flutter/core/models/tracker_snapshot.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/effective_canon_context_loader.dart';
 import 'package:glaze_flutter/core/services/card_rewriter/effective_canon_fence_resolver.dart';
 
-class _LoopbackHttpOverrides extends HttpOverrides {}
+class _LoopbackHttpOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    return super.createHttpClient(context)
+      ..findProxy = ((_) => 'DIRECT')
+      ..connectionFactory = (uri, proxyHost, proxyPort) {
+        if (uri.scheme != 'http' || uri.host != '127.0.0.1') {
+          throw StateError('Ledger tests require a local HTTP fixture');
+        }
+        return Socket.startConnect(InternetAddress.loopbackIPv4, uri.port);
+      };
+  }
+}
 
 final _memoryBookRepoProvider = Provider<MemoryBookRepo>(
   (ref) => throw UnimplementedError(),
@@ -90,6 +102,14 @@ String _reconciliationAt(String time) =>
 ''';
 
 void main() {
+  // flutter_test_config installs a client that returns 400 even for localhost.
+  // The transaction fixtures need real requests to their loopback servers.
+  setUpAll(() {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _LoopbackHttpOverrides();
+    addTearDown(() => HttpOverrides.global = previous);
+  });
+
   late AppDatabase db;
   late CharacterRepo characters;
   late ChatRepo chats;
@@ -1633,18 +1653,19 @@ ${jsonEncode({
       );
       final endpoint = await _serveSequence([_repairResponse]);
       addTearDown(endpoint.close);
-      Future<LedgerRunResult> runSwipe() => service.run(
-        sessionId: 'session',
-        messageId: tip.id,
-        swipeId: 1,
-        agentSwipeId: 0,
-        finalAssistantText: tip.content,
-        recentHistoryText: 'STALE-CALLER-HISTORY',
-        settings: const PipelineSettings(),
-        ledgerBlocks: _ledgerBlocks,
-        config: _config(endpoint.url),
-        isRegeneration: true,
-      );
+      Future<LedgerRunResult> runSwipe([ChatMessage target = tip]) =>
+          service.run(
+            sessionId: 'session',
+            messageId: target.id,
+            swipeId: target.swipeId,
+            agentSwipeId: 0,
+            finalAssistantText: target.content,
+            recentHistoryText: 'STALE-CALLER-HISTORY',
+            settings: const PipelineSettings(),
+            ledgerBlocks: _ledgerBlocks,
+            config: _config(endpoint.url),
+            isRegeneration: true,
+          );
       expect(await runSwipe(), LedgerRunResult.historicalTurnUnavailable);
       expect(endpoint.bodies(), isEmpty);
       await snapshot(previous.id, 'prior-anchor-location', committed: true);
@@ -1675,9 +1696,80 @@ ${jsonEncode({
         own?.trackers.singleWhere((t) => t.name == 'world:location').value,
         'courtyard',
       );
-      await snapshot(tip.id, 'sibling-only-location', committed: true);
-      expect(await runSwipe(), LedgerRunResult.historicalTurnUnavailable);
+      await trackers.upsertValue(
+        'session',
+        'world:location',
+        'accepted-live-location',
+        scope: 'ledger',
+      );
+      final third = tip.copyWith(
+        content: 'The third reply.',
+        swipeId: 2,
+        swipes: [...tip.swipes, 'The third reply.'],
+      );
+      final beforeThird = (await chats.getById('session'))!;
+      await chats.put(
+        beforeThird.copyWith(
+          messages: [
+            ...beforeThird.messages.take(2),
+            const ChatMessage(
+              id: 'gap',
+              role: 'assistant',
+              content: 'An older turn without a snapshot.',
+            ),
+            beforeThird.messages[2],
+            third,
+          ],
+        ),
+      );
+      await snapshot('gap', 'unaccepted-location', committed: false);
+      expect(await runSwipe(third), LedgerRunResult.historicalTurnUnavailable);
       expect(endpoint.bodies(), hasLength(1));
+      expect(
+        (await trackers.get('session', 'world:location'))?.value,
+        'accepted-live-location',
+      );
+
+      await snapshot(tip.id, 'sibling-only-location', committed: true);
+      expect(
+        (await HttpOverrides.runWithHttpOverrides(
+          () => runSwipe(third),
+          _LoopbackHttpOverrides(),
+        )).status,
+        'ok',
+      );
+      expect(endpoint.bodies(), hasLength(2));
+      expect(endpoint.bodies().last, contains('prior-anchor-location'));
+      expect(endpoint.bodies().last, isNot(contains('sibling-only-location')));
+      final siblings = (await snapshots.getBySessionId(
+        'session',
+      )).where((snapshot) => snapshot.messageId == tip.id);
+      expect(
+        siblings.map((snapshot) => snapshot.swipeId),
+        unorderedEquals([0, 1, 2]),
+      );
+      expect(
+        siblings.singleWhere((snapshot) => snapshot.swipeId == 0).committed,
+        isTrue,
+      );
+      expect(
+        siblings.singleWhere((snapshot) => snapshot.swipeId == 1).committed,
+        isFalse,
+      );
+      final thirdSnapshot = siblings.singleWhere(
+        (snapshot) => snapshot.swipeId == 2,
+      );
+      expect(thirdSnapshot.committed, isFalse);
+      expect(
+        thirdSnapshot.trackers
+            .singleWhere((t) => t.name == 'world:location')
+            .value,
+        'courtyard',
+      );
+      expect(
+        (await trackers.get('session', 'world:location'))?.value,
+        'accepted-live-location',
+      );
 
       // The opening greeting has a swipe but never went through Ledger.
       const greeting = ChatMessage(
@@ -1709,7 +1801,7 @@ ${jsonEncode({
         _LoopbackHttpOverrides(),
       );
       expect(result.status, 'ok');
-      expect(endpoint.bodies(), hasLength(2));
+      expect(endpoint.bodies(), hasLength(3));
     },
   );
 

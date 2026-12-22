@@ -239,10 +239,21 @@ class CharacterKnowledgeFactRepo {
     required int agentSwipeId,
   }) async {
     await db.transaction(() async {
+      // Undo the outgoing variation even when the new export omits a slot
+      // (or has no facts). Siblings must never supersede one another.
+      final outgoing =
+          await (_activeQuery(sessionId)
+                ..where((row) => row.sourceMessageId.equals(messageId))
+                ..where(
+                  (row) =>
+                      row.sourceSwipeId.equals(swipeId).not() |
+                      row.sourceAgentSwipeId.equals(agentSwipeId).not(),
+                ))
+              .get();
       await (db.update(db.characterKnowledgeFactRows)
             ..where((row) => row.chatSessionId.equals(sessionId))
             ..where((row) => row.sourceMessageId.equals(messageId))
-            ..where((row) => row.lifecycle.equals('tentative'))
+            ..where((row) => row.lifecycle.isIn(['tentative', 'active']))
             ..where(
               (row) =>
                   row.sourceSwipeId.equals(swipeId).not() |
@@ -254,6 +265,10 @@ class CharacterKnowledgeFactRepo {
               updatedAt: Value(currentTimestampSeconds()),
             ),
           );
+      await _reactivatePredecessors(
+        outgoing.map(_fromRow),
+        excludedMessageIds: {messageId},
+      );
       final incoming = await getBySourceAnchor(
         sessionId: sessionId,
         messageId: messageId,

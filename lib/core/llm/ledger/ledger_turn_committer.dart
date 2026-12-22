@@ -120,6 +120,41 @@ class LedgerTurnCommitter {
               null) {
         throw const LedgerCommitStale();
       }
+      final keepLiveState =
+          request.canon.excludeSnapshotMessageId != null &&
+          await _snapshotRepo.hasCommittedForMessage(
+            request.sessionId,
+            request.messageId,
+          );
+      if (keepLiveState) {
+        // A new variation must not replace the already accepted live state.
+        // Its own snapshot and tentative facts are still available on selection.
+        final (trackers, count) = await _projectSnapshot(request);
+        await _knowledgeFactRepo.replaceTentativeAnchor(
+          sessionId: request.sessionId,
+          messageId: request.messageId,
+          swipeId: request.swipeId,
+          agentSwipeId: request.agentSwipeId,
+          facts: request.facts,
+        );
+        await _snapshotRepo.upsertTrackers(
+          sessionId: request.sessionId,
+          messageId: request.messageId,
+          swipeId: request.swipeId,
+          agentSwipeId: request.agentSwipeId,
+          trackers: trackers,
+        );
+        await _canonAuthority.throwIfCommitStale(
+          sessionId: request.sessionId,
+          canon: request.canon,
+          token: request.token,
+          isStillCurrent: request.isStillCurrent,
+          target: target,
+          checkCanon: false,
+        );
+        opsApplied = count;
+        return;
+      }
       // Rebuild model-owned state from committed canon before this patch.
       await _trackerRepo.replaceLedgerState(
         request.sessionId,
@@ -249,13 +284,38 @@ class LedgerTurnCommitter {
     if (timestampCeiling <= 1 || request.token.isCancelled) {
       throw const LedgerCommitStale();
     }
+    final (trackers, opsApplied) = await _projectSnapshot(request);
+    await _snapshotRepo.upsert(
+      TrackerSnapshot(
+        sessionId: request.sessionId,
+        messageId: request.messageId,
+        swipeId: request.swipeId,
+        agentSwipeId: request.agentSwipeId,
+        trackers: trackers,
+        committed: true,
+        createdAt: timestampCeiling - 1,
+      ),
+    );
+    return opsApplied;
+  }
+
+  Future<(List<Tracker>, int)> _projectSnapshot(
+    LedgerTurnCommitRequest request,
+  ) async {
     final byName = {
-      for (final tracker in request.promptTrackers)
+      for (final tracker in request.persistenceBase ?? request.promptTrackers)
         if (!_isCanonControl(tracker.name)) tracker.name: tracker,
     };
     var opsApplied = 0;
     for (final op in request.export.ops) {
       if (_isCanonControl(op.key)) continue;
+      if (!request.recoverEndpoint) {
+        final lock = await _trackerRepo.get(
+          request.sessionId,
+          'canon_lock:${op.key}',
+        );
+        if (lock?.value.trim().toLowerCase() == 'true') continue;
+      }
       switch (op.op) {
         case 'set':
           byName[op.key] = Tracker(
@@ -275,21 +335,10 @@ class LedgerTurnCommitter {
       }
       opsApplied++;
     }
-    await _snapshotRepo.upsert(
-      TrackerSnapshot(
-        sessionId: request.sessionId,
-        messageId: request.messageId,
-        swipeId: request.swipeId,
-        agentSwipeId: request.agentSwipeId,
-        trackers: _canonAuthority.stampTrackers(
-          request.canon,
-          byName.values.toList(),
-        ),
-        committed: true,
-        createdAt: timestampCeiling - 1,
-      ),
+    return (
+      _canonAuthority.stampTrackers(request.canon, byName.values.toList()),
+      opsApplied,
     );
-    return opsApplied;
   }
 
   static bool _isCanonControl(String key) =>
