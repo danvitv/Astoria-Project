@@ -25,6 +25,7 @@ class SyncManifestEntry {
   final int updatedAt;
   final String hash;
   final bool deleted;
+  final String? registryClearId;
   final String? charId;
   final String? imgId;
   final String? ext;
@@ -36,6 +37,7 @@ class SyncManifestEntry {
     required this.updatedAt,
     required this.hash,
     this.deleted = false,
+    this.registryClearId,
     this.charId,
     this.imgId,
     this.ext,
@@ -60,6 +62,7 @@ class SyncManifestEntry {
     updatedAt: updatedAt ?? this.updatedAt,
     hash: hash ?? this.hash,
     deleted: deleted ?? this.deleted,
+    registryClearId: registryClearId,
     charId: charId ?? this.charId,
     imgId: imgId ?? this.imgId,
     ext: ext ?? this.ext,
@@ -72,6 +75,7 @@ class SyncManifestEntry {
     'updatedAt': updatedAt,
     'hash': hash,
     'deleted': deleted,
+    if (registryClearId != null) 'registryClearId': registryClearId,
     if (charId != null) 'charId': charId,
     if (imgId != null) 'imgId': imgId,
     if (ext != null) 'ext': ext,
@@ -85,6 +89,7 @@ class SyncManifestEntry {
         updatedAt: m['updatedAt'] as int,
         hash: m['hash'] as String,
         deleted: m['deleted'] as bool? ?? false,
+        registryClearId: m['registryClearId'] as String?,
         charId: m['charId'] as String?,
         imgId: m['imgId'] as String?,
         ext: m['ext'] as String?,

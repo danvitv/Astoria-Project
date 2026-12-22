@@ -89,8 +89,13 @@ Runtime verification is pending.
 - **Memory + Links — structured episode evidence.** The review shows quotes for
   explicit participants, subjects, witnesses, language and comprehension. After
   acceptance, prompt assembly rechecks source revisions and uses the verified
-  labels as historical narrator evidence. This does not implement per-character
-  knowledge filtering. Mixed-version sync of structured registries is unsupported.
+  labels as historical narrator evidence. Memory + Links excludes restricted
+  source revisions before ranking and filters linked endpoints for the effective
+  character. A synthetic SQLite scenario checks the context collector, worker
+  codec and full/chunk-first packing for both block and macro output. It keeps
+  a public result while withholding private speech from an uncomprehending
+  witness and an absent character. This does not filter independent history,
+  summaries or Recall. Mixed-version sync of structured registries is unsupported.
 - **Memory + Links — bounded follow-up.** On the custom Memory API, the app
   offers a bounded list of same-branch candidates. The model may choose one
   batch of full sources, with at most two POSTs on the follow-up path. Review

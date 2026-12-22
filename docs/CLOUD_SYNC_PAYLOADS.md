@@ -157,8 +157,12 @@ If the cloud entry or owning chat changes while a session conflict is open,
 the client asks for a fresh pull instead of applying the saved choice to a
 different version.
 
-Push retains an explicit chat tombstone in the cloud manifest. A pull that
-accepts it deletes through the local session cascade before importing surviving
+Push retains an explicit chat tombstone in the cloud manifest. Chat and
+dependent payload files remain in storage: deleting by path before publication
+can damage a competing writer, and deleting after publication can erase a
+restored chat. Independent entities such as Studio presets retain their existing
+file deletion behavior. A pull that accepts the chat tombstone deletes through
+the local session cascade before importing surviving
 data. If a local edit keeps the deletion in conflict, dependent entries must
 not delete or replace local history independently. A device with a surviving
 chat can push it before accepting the deletion; its journal publishes under
@@ -187,10 +191,34 @@ existing root, back up local databases and the cloud data, take old writers
 offline (including background sync), and update every client. A mixed-version
 preview needs a separate provider account or app namespace with its own root
 and manifest. Keep the pre-upgrade database copy for binary rollback.
-An updated client refuses to push a registry-only clear over a live cloud
-manifest entry unless its path and nonempty hash match the last accepted
-entry. The check is against the downloaded manifest; it cannot protect
-against concurrent writes after download or writes by older clients.
+Dropbox pushes read the manifest and its revision together. Every push,
+including one with no local registry, publishes with strict revision match
+or create-only if absent. Changed registries use fresh create-only JSON
+paths; old fixed paths remain readable. The manifest is the commit point.
+A clear publishes a tombstone, **not physical erasure**. Old files and
+unpublished staged files remain in the account, consuming space and retaining
+their contents. Do not prune them while readers or writers may be active.
+
+The pending deletion queue saves a unique `registryClearId` bound to the
+accepted entry before submission. A retry requires that exact baseline and
+matching live payload, or recognizes its own already published tombstone.
+Pull acknowledges only the queue prefix seen during its initial comparison.
+A registry clear queued during the final rebuild retains its previous accepted
+baseline and remains pending for the next push.
+After contention retry the push from a fresh manifest. If the registry has
+changed, pull manually, review the restored facts and clear again if intended.
+Drive's name-based lookup cannot enforce exclusive creation and conditional
+replacement. Push fails closed on adapters without these guarantees when a
+registry or tombstone is present locally, remotely or in the accepted baseline.
+Chat deletion queues child records even for chats without Memory. When neither
+the cloud nor the accepted baseline contains that registry, the chat tombstone
+alone covers its synthetic child. Drive can publish this deletion and other
+registry-free changes. A standalone clear still requires conditional publication.
+Drive cannot safely update even unrelated manifest entries in a root with real
+registry history. Keep such roots on a conditional provider. Registry-free
+Drive publication assumes no legacy or external writer adds registries.
+Pull remains available. These guarantees require all writers to be upgraded;
+other entity payloads and explicit whole-root wipes are outside this protocol.
 Current clients open forks by exact ID. An older client's numeric navigation can
 be ambiguous when independent forks share a display number.
 

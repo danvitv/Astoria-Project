@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -249,8 +250,23 @@ class SyncEngine {
     onProgress(const SyncProgress(message: 'Downloading cloud manifest...'));
     final previousManifest = await _read(_manifestBuilder.readLocalManifest);
     SyncManifest? cloudManifest;
+    final adapter = _adapter;
+    final manifestPath = cloudPath('manifest', 'manifest');
+    String? revision;
     try {
-      final raw = await _adapter.download(cloudPath('manifest', 'manifest'));
+      final String raw;
+      if (adapter is ConditionalCloudAdapter) {
+        final snapshot = await _read(
+          () => adapter.downloadVersioned(manifestPath),
+        );
+        if (snapshot.revision.trim().isEmpty) {
+          throw StateError('Missing cloud manifest revision');
+        }
+        revision = snapshot.revision;
+        raw = snapshot.data;
+      } else {
+        raw = await _read(() => adapter.download(manifestPath));
+      }
       cloudManifest = SyncManifest.fromJson(
         jsonDecode(raw) as Map<String, dynamic>,
       );
@@ -268,6 +284,40 @@ class SyncEngine {
     var localManifest = await _read(
       () => _manifestBuilder.buildLocalManifest(cloudManifest: cloudManifest),
     );
+    void requireSafePublication() {
+      if (adapter is ConditionalCloudAdapter) return;
+      // Chat deletion queues every possible child, even for chats that have
+      // never had a registry. The chat tombstone alone covers that case.
+      final synthetic = localManifest.entries.values
+          .where(
+            (entry) =>
+                entry.type == 'memory_event_registry' &&
+                entry.deleted &&
+                _coveredByChatDeletion(entry, localManifest.entries) &&
+                cloudManifest?.entries[entry.key] == null &&
+                previousManifest.entries[entry.key] == null,
+          )
+          .map((entry) => entry.key)
+          .toSet();
+      if (synthetic.isNotEmpty) {
+        localManifest = localManifest.copyWith(
+          entries: {...localManifest.entries}
+            ..removeWhere((key, _) => synthetic.contains(key)),
+        );
+      }
+      for (final manifest in [localManifest, cloudManifest, previousManifest]) {
+        if (manifest != null &&
+            manifest.entries.values.any(
+              (entry) => entry.type == 'memory_event_registry',
+            )) {
+          throw StateError(
+            'This provider cannot safely publish Memory registries',
+          );
+        }
+      }
+    }
+
+    requireSafePublication();
     if (cloudManifest != null) {
       _verifyRegistryClears(
         localManifest,
@@ -433,8 +483,13 @@ class SyncEngine {
         acceptedLocalHashes: accepted,
       );
     }
-    final entries = localManifest.entries.values.toList();
+    requireSafePublication();
     _verifyRegistryClears(localManifest, oldCloudEntries, previousManifest);
+    localManifest = await _prepareRegistryPublication(
+      localManifest,
+      oldCloudEntries,
+    );
+    final entries = localManifest.entries.values.toList();
     final candidatePaths = cloudManifest == null
         ? const <String>[]
         : entries
@@ -473,6 +528,14 @@ class SyncEngine {
       }
 
       if (entry.deleted) {
+        // A path delete before CAS can destroy the winner's bytes. Even after
+        // CAS a restoring writer may have reused the path. Limit logical
+        // deletion to registries and chat cascades, not independent presets.
+        if (entry.type == 'memory_event_registry' ||
+            entry.type == 'chat' ||
+            _coveredByChatDeletion(entry, localManifest.entries)) {
+          continue;
+        }
         if (cloudEntry != null && !cloudEntry.deleted) {
           tasks.add(() async {
             onProgress(
@@ -635,7 +698,9 @@ class SyncEngine {
 
     final cleanedEntries = <String, SyncManifestEntry>{
       for (final entry in oldCloudEntries.values)
-        if (!_coveredByChatDeletion(entry, oldCloudEntries)) entry.key: entry,
+        if (!_coveredByChatDeletion(entry, oldCloudEntries) ||
+            (entry.type == 'memory_event_registry' && entry.deleted))
+          entry.key: entry,
       ...localManifest.entries,
     };
     for (final entry in localManifest.entries.values) {
@@ -723,7 +788,18 @@ class SyncEngine {
         message: 'Publishing sync manifest...',
       ),
     );
-    await _adapter.upload(cloudPath('manifest', 'manifest'), manifestJson);
+    _checkCurrent();
+    if (adapter is ConditionalCloudAdapter) {
+      await adapter.uploadConditional(
+        manifestPath,
+        manifestJson,
+        expectedRevision: revision,
+      );
+    } else {
+      requireSafePublication();
+      await adapter.upload(manifestPath, manifestJson);
+    }
+    _checkCurrent();
     await _unorderedBridge.verifyAnchors(localManifest);
     await _commit(() => _manifestBuilder.writeLocalManifest(updatedManifest));
     await _commit(_manifestBuilder.clearDeleted);
@@ -818,6 +894,8 @@ class SyncEngine {
       cloud.deleted &&
       !local.deleted &&
       (previouslyAccepted == null ||
+          (previouslyAccepted.deleted &&
+              previouslyAccepted.registryClearId != cloud.registryClearId) ||
           (!previouslyAccepted.deleted &&
               previouslyAccepted.hash != local.hash));
 
@@ -903,6 +981,9 @@ class SyncEngine {
       );
       _checkCurrent();
       if (isCurrentOrAccepted) {
+        if (cloudEntry.type == 'memory_event_registry') {
+          acceptedCloudEntries.add(cloudEntry);
+        }
         if (!cloudEntry.deleted) {
           await _repairMissingBinaryAssets(cloudEntry);
         }
@@ -1107,6 +1188,9 @@ class SyncEngine {
       );
       _checkCurrent();
       if (isCurrentOrAccepted) {
+        if (cloudEntry.type == 'memory_event_registry') {
+          acceptedCloudEntries.add(cloudEntry);
+        }
         if (!cloudEntry.deleted) {
           await _repairMissingBinaryAssets(cloudEntry);
         }
@@ -1543,6 +1627,24 @@ class SyncEngine {
       acceptedLocalHashes.remove(override.key);
       trackerSnapshotRestoreHashes.remove(override.key);
     }
+    // A clear first seen during rebuild did not participate in this pull.
+    // Neither its tombstone nor an empty local hash is an accepted baseline.
+    SyncManifest? priorBaseline;
+    for (final entry in rebuilt.entries.values) {
+      if (entry.type != 'memory_event_registry' ||
+          !entry.deleted ||
+          entry.registryClearId != null) {
+        continue;
+      }
+      priorBaseline ??= await _read(_manifestBuilder.readLocalManifest);
+      final baseline = priorBaseline?.entries[entry.key];
+      if (baseline == null) {
+        entries.remove(entry.key);
+      } else {
+        entries[entry.key] = baseline;
+      }
+      acceptedLocalHashes.remove(entry.key);
+    }
     onPhase?.call('Saving local sync manifest...');
     await _commit(
       () => _manifestBuilder.writeLocalManifest(
@@ -1873,7 +1975,9 @@ class SyncEngine {
         (SyncConflictDetector.isCanonicalForkId(saved.id) || !saved.deleted);
     if (!_sameManifestEntry(saved, cloud.entries[saved.key]) ||
         !_sameManifestEntry(savedOwner, liveOwner) ||
-        saved.path != cloudPath(saved.type, saved.id) ||
+        (saved.type == 'memory_event_registry'
+            ? !_validRegistryPath(saved)
+            : saved.path != cloudPath(saved.type, saved.id)) ||
         (liveOwner != null &&
             (liveOwner.key != ownerKey ||
                 liveOwner.path != cloudPath('chat', saved.id))) ||
@@ -1964,6 +2068,23 @@ class SyncEngine {
     }
     final data = await _readLocalEntity(entry.type, entry.id);
     checkActive();
+    if (entry.type == 'memory_event_registry') {
+      if (data == null ||
+          SyncSerialization.computeSyncHash(data) != entry.hash) {
+        throw StateError('Memory registry changed during sync; retry');
+      }
+      final payload = jsonEncode(data);
+      if (utf8.encode(payload).length > maxSyncPayloadBytes) {
+        throw StateError('Memory registry exceeds sync payload limit');
+      }
+      await (_adapter as ConditionalCloudAdapter).uploadConditional(
+        entry.path,
+        payload,
+        expectedRevision: null,
+      );
+      checkActive();
+      return false;
+    }
     if (data == null) return false;
     await SyncPayloadTransport.upload(
       _adapter,
@@ -2763,8 +2884,16 @@ class SyncEngine {
                           .where(
                             (image) =>
                                 image.id == cloudImage.id &&
-                                sharedGalleryAsset(image.imagePath, image.id, id) ==
-                                    sharedGalleryAsset(cloudImage.imagePath, cloudImage.id, id) &&
+                                sharedGalleryAsset(
+                                      image.imagePath,
+                                      image.id,
+                                      id,
+                                    ) ==
+                                    sharedGalleryAsset(
+                                      cloudImage.imagePath,
+                                      cloudImage.id,
+                                      id,
+                                    ) &&
                                 _binarySyncer.localFileExists(image.imagePath),
                           )
                           .firstOrNull
@@ -3399,26 +3528,80 @@ class SyncEngine {
     }
   }
 
+  // Stage changed registries under fresh names. A failed manifest CAS can
+  // leave an orphan, but cannot invalidate the currently committed snapshot.
+  Future<SyncManifest> _prepareRegistryPublication(
+    SyncManifest local,
+    Map<String, SyncManifestEntry> remoteEntries,
+  ) async {
+    final entries = {...local.entries};
+    for (final entry in local.entries.values) {
+      if (entry.type != 'memory_event_registry') continue;
+      final remote = remoteEntries[entry.key];
+      if (entry.deleted) {
+        if (remote != null && remote.deleted) {
+          entries[entry.key] = remote;
+        } else if (remote != null) {
+          final payload = await _read(
+            () => SyncSerialization.readRequiredCloudEntity(_adapter, remote),
+          );
+          if (SyncSerialization.computeSyncHash(payload) != remote.hash) {
+            throw StateError('Cloud registry changed before clear; pull again');
+          }
+        }
+      } else if (remote != null &&
+          !remote.deleted &&
+          remote.hash == entry.hash &&
+          !_coveredByChatDeletion(remote, remoteEntries)) {
+        entries[entry.key] = remote;
+      } else {
+        final random = Random.secure();
+        final generation = SyncSerialization.computeSyncHash(
+          List.generate(16, (_) => random.nextInt(256)),
+        );
+        entries[entry.key] = entry.copyWith(
+          path: cloudPath(entry.type, '${entry.id}.$generation'),
+        );
+      }
+    }
+    return local.copyWith(entries: entries);
+  }
+
   static void _verifyRegistryClears(
     SyncManifest local,
     Map<String, SyncManifestEntry> remoteEntries,
     SyncManifest previous,
   ) {
+    for (final remote in remoteEntries.values) {
+      if (remote.type != 'memory_event_registry') continue;
+      if (!_validRegistryPath(remote) ||
+          remoteEntries[remote.key] != remote ||
+          (!remote.deleted &&
+              _coveredByChatDeletion(remote, local.entries) &&
+              local.entries[remote.key]?.deleted != true)) {
+        throw StateError('Cannot verify registry ownership for publication');
+      }
+    }
     for (final entry in local.entries.values) {
-      if (entry.type != 'memory_event_registry' ||
-          !entry.deleted ||
-          _coveredByChatDeletion(entry, local.entries)) {
+      if (entry.type != 'memory_event_registry' || !entry.deleted) {
         continue;
       }
       final remote = remoteEntries[entry.key];
-      if (remote == null || remote.deleted) continue;
       final observed = previous.entries[entry.key];
-      if (observed == null ||
-          observed.deleted ||
-          observed.hash.isEmpty ||
-          observed.hash != remote.hash ||
-          observed.path != entry.path ||
-          remote.path != entry.path) {
+      final clearId = entry.registryClearId;
+      if (clearId != null &&
+          remote != null &&
+          remote.deleted &&
+          remote.registryClearId == clearId) {
+        continue;
+      }
+      final target = SyncSerialization.computeSyncHash(observed?.toJson());
+      if (clearId == null ||
+          !clearId.startsWith('$target:') ||
+          !_sameManifestEntry(observed, remote) ||
+          (remote != null &&
+              !remote.deleted &&
+              (remote.hash.isEmpty || !_validRegistryPath(remote)))) {
         // Automatic pull could replace the pending clear with cloud records.
         throw StateError(
           'Memory registry clear was not uploaded: the cloud registry could '
@@ -3427,6 +3610,16 @@ class SyncEngine {
         );
       }
     }
+  }
+
+  static bool _validRegistryPath(SyncManifestEntry entry) {
+    final canonical = cloudPath(entry.type, entry.id);
+    if (entry.path == canonical) return true;
+    final prefix = canonical.substring(0, canonical.length - 'json'.length);
+    return entry.path.startsWith(prefix) &&
+        RegExp(
+          r'^[a-f0-9]{64}\.json$',
+        ).hasMatch(entry.path.substring(prefix.length));
   }
 
   Future<void> _mergeCloudMemoryEventRegistry(
@@ -3445,7 +3638,9 @@ class SyncEngine {
         final local = await _read(() => store.getBySessionId(entry.id));
         if (local == null) continue;
         final previous = previousManifest.entries[entry.key];
-        if (previous?.deleted == true) {
+        if (previous != null &&
+            previous.deleted &&
+            previous.registryClearId == entry.registryClearId) {
           // Facts accepted after this device observed the tombstone start a new
           // generation and may intentionally replace it.
           continue;
@@ -3466,11 +3661,12 @@ class SyncEngine {
         );
       }
       if (!localSessions.contains(entry.id) ||
-          await _read(() => _manifestBuilder.isDeleted('chat', entry.id)) ||
-          await _read(
-            () => _manifestBuilder.isDeleted('memory_event_registry', entry.id),
-          )) {
+          await _read(() => _manifestBuilder.isDeleted('chat', entry.id))) {
         continue;
+      }
+      if (await _read(() => _manifestBuilder.isDeleted(entry.type, entry.id))) {
+        if (await _read(() => store.getBySessionId(entry.id)) == null) continue;
+        throw StateError('Memory changed after a pending clear; pull manually');
       }
       final chatEntry = cloudManifest.entries[entryKey('chat', entry.id)];
       if (chatEntry == null || chatEntry.deleted) continue;

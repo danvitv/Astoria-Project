@@ -12,7 +12,7 @@ import '../../cloud_read_only_adapter.dart';
 import '../../sync_models.dart';
 import 'dropbox_auth.dart';
 
-class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
+class DropboxAdapter implements ConditionalCloudAdapter, CloudReadOnlyAdapter {
   static const _apiBase = 'https://api.dropboxapi.com/2';
   static const _contentBase = 'https://content.dropboxapi.com/2';
   static const _deleteBatchPolls = 30;
@@ -219,13 +219,40 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
   }
 
   @override
-  Future<void> upload(String path, String data) async {
+  Future<void> upload(String path, String data) =>
+      _upload(path, data, 'overwrite');
+
+  @override
+  Future<void> uploadConditional(
+    String path,
+    String data, {
+    required String? expectedRevision,
+  }) async {
+    if (expectedRevision != null && expectedRevision.trim().isEmpty) {
+      throw StateError('Missing Dropbox revision');
+    }
+    try {
+      await _upload(
+        path,
+        data,
+        expectedRevision == null
+            ? 'add'
+            : {'.tag': 'update', 'update': expectedRevision},
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode != 409) rethrow;
+      throw StateError('Dropbox rejected conditional publication; retry sync');
+    }
+  }
+
+  Future<void> _upload(String path, String data, Object mode) async {
     await _retryOn401(() async {
       final headers = await _headers();
       headers['Content-Type'] = 'application/octet-stream';
       headers['Dropbox-API-Arg'] = jsonEncode({
         'path': _stripPrefix(path),
-        'mode': 'overwrite',
+        'mode': mode,
+        if (mode != 'overwrite') 'strict_conflict': true,
         'autorename': false,
         'mute': true,
       });
@@ -260,7 +287,25 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
   }
 
   @override
-  Future<String> download(String path) async {
+  Future<String> download(String path) async =>
+      (await _download(path)).data ?? '';
+
+  @override
+  Future<({String data, String revision})> downloadVersioned(
+    String path,
+  ) async {
+    final response = await _download(path);
+    final metadata = jsonDecode(
+      response.headers.value('Dropbox-API-Result') ?? '{}',
+    );
+    final revision = metadata is Map ? metadata['rev'] : null;
+    if (revision is! String || revision.trim().isEmpty) {
+      throw StateError('Missing Dropbox revision');
+    }
+    return (data: response.data ?? '', revision: revision);
+  }
+
+  Future<Response<String>> _download(String path) async {
     try {
       return await _retryOn401(() async {
         final headers = await _headers();
@@ -269,7 +314,7 @@ class DropboxAdapter implements CloudAdapter, CloudReadOnlyAdapter {
           '$_contentBase/files/download',
           options: Options(headers: headers, responseType: ResponseType.plain),
         );
-        return response.data ?? '';
+        return response;
       });
     } on DioException catch (e) {
       if (_isMissingFile(e)) {

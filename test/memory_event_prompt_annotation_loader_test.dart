@@ -10,6 +10,16 @@ import 'package:glaze_flutter/core/models/chat_message.dart';
 import 'package:glaze_flutter/core/models/memory_book.dart';
 import 'package:glaze_flutter/core/models/memory_event_semantics.dart';
 import 'package:glaze_flutter/core/models/memory_source_manifest.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart'
+    show Provider, ProviderContainer;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:glaze_flutter/core/llm/prompt_inputs_collector.dart';
+import 'package:glaze_flutter/core/llm/prompt_payload_builder.dart';
+import 'package:glaze_flutter/core/models/api_config.dart';
+import 'package:glaze_flutter/core/models/character.dart';
+import 'package:glaze_flutter/core/state/db_provider.dart';
+import 'package:glaze_flutter/core/llm/prompt/memory_context_resolver.dart';
+import 'package:glaze_flutter/core/llm/prompt_worker_codec.dart';
 
 void main() {
   late AppDatabase db;
@@ -102,6 +112,7 @@ void main() {
   Future<void> acceptLinkedEvents(
     MemoryEntry entry, {
     bool speech = false,
+    MemoryEntry? resultEntry,
   }) async {
     final firstSource = source(entry, 'event-old');
     expect(
@@ -140,7 +151,7 @@ void main() {
       ),
       isTrue,
     );
-    final secondSource = source(entry, 'event-new');
+    final secondSource = source(resultEntry ?? entry, 'event-new');
     expect(
       await registry.accept(
         event: MemoryEventInput(
@@ -194,6 +205,120 @@ void main() {
         );
       }
       expect(await db.select(db.memoryEventInvalidationRows).get(), isEmpty);
+    },
+  );
+
+  test(
+    'linked public result survives without exposing private speech in either prompt format',
+    () async {
+      final (secret, history) = await seed(
+        content:
+            'Alice told Bob in Elvish: vault code ORCHID. Karl did not understand.',
+      );
+      const publicText = 'The courier arrived at noon.';
+      final revision = MemoryEntryRevision(
+        id: 'public:r1',
+        version: 1,
+        title: 'Courier',
+        content: publicText,
+        messageIds: secret.messageIds,
+        sourceManifest: secret.sourceManifest,
+        createdAt: 2,
+      );
+      final public = secret.copyWith(
+        id: 'public',
+        title: revision.title,
+        content: publicText,
+        activeRevisionId: revision.id,
+        revisions: [revision],
+      );
+      final entries = [secret, public];
+      await db
+          .update(db.memoryBookRows)
+          .write(
+            MemoryBookRowsCompanion(
+              entriesJson: Value(
+                jsonEncode(entries.map((e) => e.toJson()).toList()),
+              ),
+            ),
+          );
+      await acceptLinkedEvents(secret, speech: true, resultEntry: public);
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer(
+        overrides: [appDbProvider.overrideWithValue(db)],
+      );
+      addTearDown(container.dispose);
+      final builder = container.read(
+        Provider((ref) {
+          Future<void> initialize() async {}
+          Future<List<ChatMessage>> inject({
+            required String sessionId,
+            required List<ChatMessage> messages,
+          }) async => messages;
+          return PromptPayloadBuilder(
+            ref,
+            inputsCollector: PromptInputsCollector(
+              ref,
+              initializeApiConfigs: initialize,
+              readActiveApiConfig: () => null,
+              injectHistory: inject,
+              readRuntimePromptBlocks: (_) => const [],
+            ),
+            initializeApiConfigs: initialize,
+            readActiveApiConfig: () => null,
+            injectHistory: inject,
+            readRuntimePromptBlocks: (_) => const [],
+          );
+        }),
+      );
+      final books = container.read(memoryBookRepoProvider);
+      final book = (await books.getBySessionId('session-1'))!;
+      await books.put(
+        book.copyWith(
+          settings: const MemoryBookSettings(memoryMode: 'memory_links'),
+        ),
+      );
+      for (final name in ['Bob', 'Karl', 'Diana', 'Alice']) {
+        await container
+            .read(characterRepoProvider)
+            .put(Character(id: 'character-1', name: name));
+        final inputs = await builder.collectGenerationContext(
+          charId: 'character-1',
+          session: ChatSession(
+            id: 'session-1',
+            characterId: 'character-1',
+            sessionIndex: 0,
+            messages: history,
+          ),
+          apiConfigOverride: const ApiConfig(id: 'api'),
+          skipVectorSearch: true,
+        );
+        final wire = serializeMemorySelection(inputs.memorySelection);
+        final allowed = name == 'Alice' || name == 'Bob';
+        expect(jsonEncode(wire).contains('ORCHID'), allowed, reason: name);
+        for (final mode in ['full', 'chunk_first']) {
+          final resolved = const MemoryContextResolver().resolve(
+            selection: deserializeMemorySelection(wire)!,
+            visibleMessageIds: const {},
+            disableSourceWindowExclusion: false,
+            excerptingEnabled: mode == 'chunk_first',
+            packingMode: mode,
+            excerptTokensPerChunk: 120,
+            excerptChunksPerEntry: 1,
+            chunkFirstTopEntries: 4,
+            chunkFirstTopChunks: 4,
+          );
+          final content = resolved.content!;
+          for (final text in [content.hardBlockContent, content.macroContent]) {
+            expect(text, contains(publicText), reason: '$name $mode');
+            expect(text.contains('ORCHID'), allowed, reason: '$name $mode');
+            if (!allowed) {
+              expect(text, isNot(contains('The key was returned.')));
+              expect(text, isNot(contains('fulfills')));
+            }
+          }
+        }
+      }
     },
   );
 

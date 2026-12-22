@@ -29,6 +29,10 @@ class _DropboxResponseAdapter implements HttpClientAdapter {
       status,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
+        if (options.extra['revision'] != null)
+          'Dropbox-API-Result': [
+            jsonEncode({'rev': options.extra['revision']}),
+          ],
       },
     );
   }
@@ -64,6 +68,56 @@ void main() {
     addTearDown(auth.dispose);
     return DropboxAdapter(auth, dio: dio);
   }
+
+  test(
+    'conditional Dropbox publication never falls back on conflict',
+    () async {
+      final modes = <Object?>[];
+      final dropbox = await dropboxWithResponse(
+        '{}',
+        inspect: (options) {
+          final args = jsonDecode(options.headers['Dropbox-API-Arg'] as String);
+          expect(args['strict_conflict'], isTrue);
+          expect(args['autorename'], isFalse);
+          modes.add(args['mode']);
+        },
+      );
+      for (final revision in [null, '123456789']) {
+        await expectLater(
+          dropbox.uploadConditional(
+            '/Astoria-dev/manifest.json',
+            '{}',
+            expectedRevision: revision,
+          ),
+          throwsStateError,
+        );
+      }
+      expect(modes, [
+        'add',
+        {'.tag': 'update', 'update': '123456789'},
+      ]);
+    },
+  );
+
+  test('versioned Dropbox read pairs bytes with response revision', () async {
+    final dropbox = await dropboxWithResponse(
+      '{"version":18}',
+      status: 200,
+      inspect: (options) => options.extra['revision'] = 'abc123456',
+    );
+    final snapshot = await dropbox.downloadVersioned(
+      '/Astoria-dev/manifest.json',
+    );
+    expect(snapshot, (data: '{"version":18}', revision: 'abc123456'));
+  });
+
+  test('versioned Dropbox read rejects missing revision', () async {
+    final dropbox = await dropboxWithResponse('{}', status: 200);
+    await expectLater(
+      dropbox.downloadVersioned('/Astoria-dev/manifest.json'),
+      throwsStateError,
+    );
+  });
 
   const missing =
       '{"error_summary":"path/not_found/...",'

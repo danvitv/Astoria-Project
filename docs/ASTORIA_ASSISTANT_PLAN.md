@@ -71,14 +71,17 @@ for the committed baseline, working-tree work and dated evidence.
 
 Build on the accepted event-registry, consolidation-job, sync and Recall owners.
 Memory + Links can attach reviewed episode evidence for participants, subjects,
-witnesses, language and explicit understanding. The prompt receives historical
-annotations; per-character knowledge filtering and live model validation remain
-open. Follow the [cloud upgrade procedure](CLOUD_SYNC_PAYLOADS.md#compatibility-and-deployment)
+witnesses, language and explicit understanding. Memory + Links filters structured
+episodes for the effective character before ranking. Speech requires explicit
+understanding; witness status alone does not grant it. This covers Memory Book
+injection. Independent history, Recall and summaries have separate sources. Live
+model validation remains open. Follow the [cloud upgrade procedure](CLOUD_SYNC_PAYLOADS.md#compatibility-and-deployment)
 before syncing a registry with structured events or replacement history. A
 standalone clear now refuses a cloud entry without a matching accepted manifest
-baseline. Current adapters write by path without a provider-side precondition.
-Safe concurrent destructive registry writes need a precondition or enforced
-single-writer coordination and a durable record of the exact clear for retries.
+baseline. Dropbox publishes the manifest against its recorded revision and
+stages changed registries under unique paths. Queued clears retain their exact
+operation identity for retries. Drive lacks conditional publication; pushes
+with real registry history remain blocked. Live provider verification is open.
 
 On a custom Memory API connection, Memory + Links consolidation can request one
 additional batch of full Memory Book sources from the current branch per
@@ -101,8 +104,9 @@ timestamp units, source-currentness and existing secret exclusions intact.
 Memory fork chronology and sync ownership are covered in
 [Memory temporal context](MEMORY_TEMPORAL_CONTEXT.md#forks-and-generated-memory-book-text)
 and [cloud sync payloads](CLOUD_SYNC_PAYLOADS.md#chat-deletion-restoration-and-missing-journals).
-Accepted-event replacement history is implemented. Per-character knowledge
-filtering remains separate consolidation work.
+Accepted-event replacement history is implemented. The character filter matches
+exact names ignoring case and outer whitespace. It does not resolve aliases or
+infer separate viewpoints for NPCs played by a single narrator card.
 
 Ordinary preset-based Send records bounded ranking and packing decisions. Ranking
 details cover a prefix of prepared candidates, with ordinal positions and reasons

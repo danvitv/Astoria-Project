@@ -61,13 +61,21 @@ class FakeCharacterStore implements SyncCharacterStore {
   }
 
   @override
-  Future<void> updateMatchingGalleryPaths(String id, Map<GalleryEntry, String> paths) async {
+  Future<void> updateMatchingGalleryPaths(
+    String id,
+    Map<GalleryEntry, String> paths,
+  ) async {
     final character = data[id];
     if (character == null) return;
-    data[id] = character.copyWith(gallery: [
-      for (final entry in character.gallery)
-        if (paths[entry] case final path?) entry.copyWith(imagePath: path) else entry,
-    ]);
+    data[id] = character.copyWith(
+      gallery: [
+        for (final entry in character.gallery)
+          if (paths[entry] case final path?)
+            entry.copyWith(imagePath: path)
+          else
+            entry,
+      ],
+    );
   }
 
   @override
@@ -627,7 +635,28 @@ class FakeSessionLorebookOverlayStore
   }
 }
 
-class FakeCloudAdapter implements CloudAdapter {
+class FakeCloudAdapter implements ConditionalCloudAdapter {
+  void Function(String path)? beforeConditional;
+
+  @override
+  Future<({String data, String revision})> downloadVersioned(
+    String path,
+  ) async {
+    final data = await download(path);
+    return (data: data, revision: data);
+  }
+
+  @override
+  Future<void> uploadConditional(
+    String path,
+    String data, {
+    required String? expectedRevision,
+  }) async {
+    beforeConditional?.call(path);
+    if (files[path] != expectedRevision) throw StateError('Revision changed');
+    await upload(path, data);
+  }
+
   final Map<String, String> files = {};
   final List<String> downloadCalls = [];
   final List<String> uploadCalls = [];
@@ -879,10 +908,7 @@ class InMemoryManifestProvider implements SyncManifestProvider {
   }
 
   @override
-  Future<void> clearDeleted() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('gz_sync_deleted_entries');
-  }
+  Future<void> clearDeleted() => _builder.clearDeleted();
 
   @override
   Future<bool> isDeleted(String type, String id) async {
@@ -981,8 +1007,10 @@ class SyncWorld {
   Future<void> Function(Map<String, Set<String>>)?
   _reconcileMemoryConsolidationJobs;
 
-  SyncEngine get engine => SyncEngine(
-    cloud,
+  SyncEngine get engine => engineWith(cloud);
+
+  SyncEngine engineWith(CloudAdapter adapter) => SyncEngine(
+    adapter,
     manifestProvider,
     characters,
     chats,
@@ -2034,7 +2062,9 @@ void main() {
 
     await target.engine.pushEntities(onProgress: (_) {});
 
-    final path = cloudPath('memory_event_registry', sessionId);
+    final path = (await target.manifestProvider.readLocalManifest())
+        .entries[entryKey('memory_event_registry', sessionId)]!
+        .path;
     expect(
       (jsonDecode(target.cloud.files[path]!)['events'] as List).map(
         (event) => event['id'],
@@ -2101,8 +2131,11 @@ void main() {
       );
       expect(a.chats.data.keys, [second]);
       expect(a.memoryBooks.data[second], secondBook);
-      expect(cloud.files, isNot(contains(cloudPath('chat', first))));
-      expect(cloud.files, isNot(contains(cloudPath('memory_book', first))));
+      expect(cloud.files, contains(cloudPath('chat', first)));
+      expect(cloud.files, contains(cloudPath('memory_book', first)));
+      final deleted = await b.manifestProvider.readLocalManifest();
+      expect(deleted.entries[entryKey('chat', first)]!.deleted, isTrue);
+      expect(deleted.entries, isNot(contains(entryKey('memory_book', first))));
       expect(cloud.files, contains(cloudPath('chat', second)));
       expect(cloud.files, contains(cloudPath('memory_book', second)));
     },
@@ -2721,7 +2754,7 @@ void main() {
     final published = cloudManifest.entries[tombstone.key];
     expect(published?.deleted, isFalse);
     expect(published?.hash, SyncSerialization.computeSyncHash(payload));
-    expect(world.cloud.files[tombstone.path], jsonEncode(payload));
+    expect(world.cloud.files[published!.path], jsonEncode(payload));
   });
 
   test('runtime clear records a memory event registry tombstone', () async {
@@ -3479,8 +3512,12 @@ void main() {
       await SyncDeletionTracker.record('reconciliation_state', sessionId);
       await source.engine.pushEntities(onProgress: (_) {});
       await source.engine.pushEntities(onProgress: (_) {});
-      expect(cloud.files, isNot(contains(chatPath)));
-      expect(cloud.files, isNot(contains(journalPath)));
+      expect(cloud.files, contains(chatPath));
+      expect(cloud.files, contains(journalPath));
+      expect(
+        cloudManifest().entries,
+        isNot(contains(entryKey('reconciliation_state', sessionId))),
+      );
       final chatKey = entryKey('chat', sessionId);
       expect(cloudManifest().entries[chatKey]!.deleted, isTrue);
 

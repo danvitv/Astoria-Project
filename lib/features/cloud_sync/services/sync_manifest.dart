@@ -141,7 +141,11 @@ class SyncManifestBuilder implements SyncManifestProvider {
     final entries = <String, SyncManifestEntry>{};
 
     final previous = await readLocalManifest();
-    final deletedEntries = await _readDeletedEntries();
+    // The raw pull rebuild observes concurrent edits, but must not extend the
+    // acknowledgement prefix or assign new clears to an intermediate state.
+    final deletedEntries = applyAcceptedHashes
+        ? await _snapshotDeletions(previous)
+        : await _readDeletedEntries();
     final deletedKeys = deletedEntries
         .map((row) => entryKey(row['type'] as String, row['id'] as String))
         .toSet();
@@ -508,7 +512,9 @@ class SyncManifestBuilder implements SyncManifestProvider {
         entries[key] = SyncManifestEntry(
           type: 'memory_event_registry',
           id: sessionId,
-          path: cloudPath('memory_event_registry', sessionId),
+          path: cloudManifest?.entries[key]?.hash == hash
+              ? cloudManifest!.entries[key]!.path
+              : cloudPath('memory_event_registry', sessionId),
           updatedAt: _resolveUpdatedAt(
             hash: hash,
             prevEntry: previous.entries[key],
@@ -975,6 +981,7 @@ class SyncManifestBuilder implements SyncManifestProvider {
           type: type,
           id: id,
           path: cloudPath(type, id),
+          registryClearId: d['registryClearId'] as String?,
           updatedAt: now,
           hash: '',
           deleted: true,
@@ -1003,6 +1010,38 @@ class SyncManifestBuilder implements SyncManifestProvider {
     );
   }
 
+  // Only acknowledge rows present at build time. A clear appended while the
+  // provider is committing the manifest belongs to the next sync.
+  List<Map<String, dynamic>> _deletionSnapshot = const [];
+
+  Future<List<Map<String, dynamic>>> _snapshotDeletions(
+    SyncManifest previous,
+  ) async {
+    final prefs = await _read(SharedPreferences.getInstance);
+    final raw = prefs.getString(_deletedKey);
+    final rows = raw == null
+        ? <Map<String, dynamic>>[]
+        : (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+    var changed = false;
+    for (final row in rows) {
+      if (row['type'] != 'memory_event_registry') continue;
+      final key = entryKey('memory_event_registry', row['id'] as String);
+      final baseline = previous.entries[key];
+      final target = SyncSerialization.computeSyncHash(baseline?.toJson());
+      if (!row.containsKey('registryClearId')) {
+        final random = Random.secure();
+        final nonce = List.generate(16, (_) => random.nextInt(256));
+        row['registryClearId'] = '$target:${base64Url.encode(nonce)}';
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _write(() => prefs.setString(_deletedKey, jsonEncode(rows)));
+    }
+    _deletionSnapshot = rows;
+    return rows;
+  }
+
   Future<void> markDeleted(String type, String id) async {
     final prefs = await _read(SharedPreferences.getInstance);
     final raw = prefs.getString(_deletedKey);
@@ -1023,7 +1062,19 @@ class SyncManifestBuilder implements SyncManifestProvider {
   @override
   Future<void> clearDeleted() async {
     final prefs = await _read(SharedPreferences.getInstance);
-    await _write(() => prefs.remove(_deletedKey));
+    final raw = prefs.getString(_deletedKey);
+    if (raw == null) return;
+    final rows = jsonDecode(raw) as List;
+    if (jsonEncode(rows.take(_deletionSnapshot.length).toList()) !=
+        jsonEncode(_deletionSnapshot)) {
+      throw StateError('Pending deletions changed; retry sync');
+    }
+    final pending = rows.skip(_deletionSnapshot.length).toList();
+    await _write(
+      () => pending.isEmpty
+          ? prefs.remove(_deletedKey)
+          : prefs.setString(_deletedKey, jsonEncode(pending)),
+    );
   }
 
   @override

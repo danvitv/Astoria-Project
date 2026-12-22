@@ -327,13 +327,26 @@ Map<String, dynamic> serializeResult(PromptResult r) => {
   'recordedRecallFacts': ?r.recordedRecallFacts,
 };
 
+// Isolate messages do not run jsonEncode's recursive toJson conversion.
+Map<String, dynamic> _memoryEntryWire(MemoryEntry entry) => {
+  ...entry.toJson(),
+  'sourceManifest': entry.sourceManifest?.toJson(),
+  'revisions': [
+    for (final revision in entry.revisions)
+      {
+        ...revision.toJson(),
+        'sourceManifest': revision.sourceManifest?.toJson(),
+      },
+  ],
+};
+
 Map<String, dynamic>? serializeMemorySelection(MemorySelection? selection) {
   if (selection == null) return null;
   return {
     'selectionMode': selection.selectionMode,
     if (selection.linksVisibleText != null)
       'linksVisibleText': selection.linksVisibleText,
-    'entries': selection.entries.map((entry) => entry.toJson()).toList(),
+    'entries': selection.entries.map(_memoryEntryWire).toList(),
     'allScores': selection.allScores.map(serializeMemoryScore).toList(),
     'totalTokens': selection.totalTokens,
     'budgetTokens': selection.budgetTokens,
@@ -348,7 +361,7 @@ Map<String, dynamic>? serializeMemorySelection(MemorySelection? selection) {
 }
 
 Map<String, dynamic> serializeMemoryScore(MemoryCandidateScore score) => {
-  'entry': score.entry.toJson(),
+  'entry': _memoryEntryWire(score.entry),
   'score': score.score,
   'keywordScore': score.keywordScore,
   'vectorScore': score.vectorScore,

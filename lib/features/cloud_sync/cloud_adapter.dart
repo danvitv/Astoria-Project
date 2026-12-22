@@ -14,6 +14,17 @@ abstract class CloudAdapter {
   Future<void> invalidateFolderCache();
 }
 
+/// Revision and bytes must come from the same response. A null expected
+/// revision means atomic create-only, never an unconditional overwrite.
+abstract interface class ConditionalCloudAdapter implements CloudAdapter {
+  Future<({String data, String revision})> downloadVersioned(String path);
+  Future<void> uploadConditional(
+    String path,
+    String data, {
+    required String? expectedRevision,
+  });
+}
+
 /// A provider whose `listFolder` creates a folder that does not exist yet.
 abstract interface class CloudListingCreatesFolders {}
 
